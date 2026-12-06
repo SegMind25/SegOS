@@ -325,6 +325,7 @@ fn redraw() {
 }
 
 /// Installs a new cursor image/position and repaints the screen.
+#[allow(clippy::too_many_arguments)]
 fn set_cursor_state(
     file: u64,
     image: Option<Arc<Buffer>>,
