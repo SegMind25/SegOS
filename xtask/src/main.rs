@@ -864,7 +864,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
     println!("xtask: shell session: `{cmd}` -> DRMTEST-SHOWN");
     // The centre column is the first of the right half.
     check_screen("SETCRTC", &["red", "blue", "blue"], &mut child)?;
-    let cmd = "kill -USR1 %2";
+    let cmd = "kill -USR1 $!";
     send(cmd);
     let Some(end) = wait_for("DRMTEST-CURSOR", at, 60) else {
         return fail(
@@ -883,7 +883,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
     // The cursor is an opaque red 64x64 image centred on the screen, so
     // only the middle sample point is covered.
     check_screen("CURSOR", &["green", "red", "green"], &mut child)?;
-    let cmd = "kill -USR1 %2";
+    let cmd = "kill -USR1 $!";
     send(cmd);
     let Some(end) = wait_for("DRMTEST-OK ", at, 60) else {
         return fail(format!("`{cmd}` did not print `DRMTEST-OK`"), &mut child);
@@ -901,7 +901,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         .collect();
     println!("xtask: shell session: `{cmd}` -> DRMTEST-OK {size}");
     check_screen("cursor hidden", &["green", "green", "green"], &mut child)?;
-    let cmd = "kill %2; wait; echo KILLED-$((40 + 2))";
+    let cmd = "kill $!; wait; echo KILLED-$((40 + 2))";
     send(cmd);
     if wait_for("KILLED-42", at, 60).is_none() {
         return fail(format!("`{cmd}` did not print `KILLED-42`"), &mut child);
