@@ -10,6 +10,29 @@ fn put(field: &mut [u8; 65], s: &str) {
     field[..n].copy_from_slice(&s.as_bytes()[..n]);
 }
 
+fn put_bytes(field: &mut [u8; 65], s: &[u8]) {
+    let n = s.len().min(64);
+    field[..n].copy_from_slice(&s[..n]);
+}
+
+/// `sethostname` (or `setdomainname`, `domain`): the name of the caller's
+/// UTS namespace, `len` bytes from `name`.
+pub fn set_uts_name(ctx: &Ctx, domain: bool, name: u64, len: i64) -> KResult<u64> {
+    let p = ctx.process();
+    let ns = p.uts_ns.lock().clone();
+    let caller = p.user_ns.lock().clone();
+    if !caller.is_ancestor_of(&ns.owner) {
+        return Err(Errno::EPERM);
+    }
+    if !(0..=crate::proc::ns::UTS_LEN as i64).contains(&len) {
+        return Err(Errno::EINVAL);
+    }
+    let mut buf = vec![0u8; len as usize];
+    ctx.mm().copy_from(name, &mut buf)?;
+    ns.set(domain, &buf, &caller)?;
+    Ok(0)
+}
+
 /// What `uname` reports. Programs compare `sysname` with "Linux" and parse
 /// `release` for a minimum kernel version (glibc wants 3.2), so SegOS
 /// answers as the Linux version whose interface it targets, and says what
@@ -23,8 +46,9 @@ pub fn uname(ctx: &Ctx, buf: u64) -> KResult<u64> {
         machine: [0; 65],
         domainname: [0; 65],
     };
+    let names = ctx.process().uts_ns.lock().names();
     put(&mut u.sysname, "Linux");
-    put(&mut u.nodename, "segos");
+    put_bytes(&mut u.nodename, &names.hostname);
     put(
         &mut u.release,
         concat!("6.6.0-segos-", env!("CARGO_PKG_VERSION")),
@@ -34,7 +58,7 @@ pub fn uname(ctx: &Ctx, buf: u64) -> KResult<u64> {
         concat!("#1 SegOS ", env!("CARGO_PKG_VERSION")),
     );
     put(&mut u.machine, "x86_64");
-    put(&mut u.domainname, "(none)");
+    put_bytes(&mut u.domainname, &names.domainname);
     let bytes = unsafe {
         core::slice::from_raw_parts(&u as *const Utsname as *const u8, size_of::<Utsname>())
     };

@@ -306,7 +306,8 @@ musl-gcc -static -O2 -o /tmp/t userland/tests/NAME.c && /tmp/t > userland/tests/
 | `bootinfo/` | the boot protocol: what segboot hands the kernel |
 | `kernel/src/hal/` | x86-64: instructions, serial, GDT/TSS, IDT and the trap path, `syscall` entry, ACPI tables (CPUs, I/O APIC, power off), local APIC and timer, I/O APIC, RTC, per-CPU data, starting CPUs |
 | `kernel/src/mm/` | frame allocator with reference counts, page tables, kernel heap allocator, process address spaces with copy-on-write (`vm.rs`) |
-| `kernel/src/proc/` | processes: `fork`/`clone`, `execve` (with `#!`), exit and `wait4`, process groups and sessions, signals, the ELF loader, user faults |
+| `kernel/src/proc/` | processes: `fork`/`clone`, `execve` (with `#!`), exit and `wait4`, process groups and sessions, signals, the ELF loader, user faults, namespaces (user, PID, mount, network, UTS, IPC) |
+| `kernel/src/ipc.rs` | System V shared memory segments, one table per IPC namespace |
 | `kernel/src/syscall/` | the Linux system calls, by Linux number |
 | `kernel/src/fs/` | the VFS with symbolic links, tmpfs, `/dev` devices, pipes, `/proc`, the initramfs (cpio) unpacker |
 | `kernel/src/tty.rs` | the console terminal: line discipline, termios, job control |

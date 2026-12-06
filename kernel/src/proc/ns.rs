@@ -1,5 +1,6 @@
 //! Namespaces (`clone`/`unshare` with CLONE_NEWUSER, CLONE_NEWPID,
-//! CLONE_NEWNET and CLONE_NEWNS), as browser sandboxes use them.
+//! CLONE_NEWNET, CLONE_NEWNS, CLONE_NEWUTS and CLONE_NEWIPC), as browser
+//! sandboxes and container tools use them.
 //!
 //! Every process runs as root (kernel uid and gid 0). A user namespace
 //! only changes how ids look from inside it: through its `uid_map` and
@@ -28,6 +29,8 @@ const MAX_LEVEL: u32 = 32;
 /// PROC_USER_INIT_INO and PROC_PID_INIT_INO).
 const USER_INIT_INO: u64 = 0xeffffffd;
 const PID_INIT_INO: u64 = 0xeffffffc;
+const UTS_INIT_INO: u64 = 0xeffffffe;
+const IPC_INIT_INO: u64 = 0xefffffff;
 /// Later namespaces are numbered from here on, as Linux's are.
 static NEXT_INO: AtomicU64 = AtomicU64::new(0xf000_0000);
 
@@ -376,6 +379,121 @@ pub fn current_mnt() -> Arc<MntNs> {
     crate::task::try_current()
         .and_then(|t| t.user().map(|u| u.process.mnt_ns.lock().clone()))
         .unwrap_or_else(MntNs::initial)
+}
+
+/// `__NEW_UTS_LEN`: the longest host or domain name.
+pub const UTS_LEN: usize = 64;
+
+/// The names a UTS namespace holds: what `uname` reports as `nodename`
+/// and `domainname`, as raw bytes (`sethostname` keeps whatever it is
+/// given, NULs included; readers stop at the first NUL).
+#[derive(Clone)]
+pub struct UtsNames {
+    pub hostname: Vec<u8>,
+    pub domainname: Vec<u8>,
+}
+
+/// A UTS namespace: its own host and domain names. Changing them needs
+/// privilege over `owner`, the user namespace it was created in.
+pub struct UtsNs {
+    pub ino: u64,
+    pub owner: Arc<UserNs>,
+    names: SpinLock<UtsNames>,
+}
+
+static INIT_UTS: SpinLock<Option<Arc<UtsNs>>> = SpinLock::new(None);
+
+impl UtsNs {
+    pub fn initial() -> Arc<UtsNs> {
+        INIT_UTS
+            .lock()
+            .get_or_insert_with(|| {
+                Arc::new(UtsNs {
+                    ino: UTS_INIT_INO,
+                    owner: UserNs::initial(),
+                    names: SpinLock::new(UtsNames {
+                        hostname: b"segos".to_vec(),
+                        domainname: b"(none)".to_vec(),
+                    }),
+                })
+            })
+            .clone()
+    }
+
+    /// A new namespace owned by `owner`, starting with `from`'s names.
+    pub fn copy_of(from: &Arc<UtsNs>, owner: &Arc<UserNs>) -> Arc<UtsNs> {
+        Arc::new(UtsNs {
+            ino: new_ino(),
+            owner: owner.clone(),
+            names: SpinLock::new(from.names()),
+        })
+    }
+
+    pub fn names(&self) -> UtsNames {
+        self.names.lock().clone()
+    }
+
+    /// `sethostname` or `setdomainname` (`domain`) by a process of
+    /// `caller`: EPERM without privilege over the namespace's owner,
+    /// EINVAL for a name longer than 64 bytes (checked in that order, as
+    /// Linux does).
+    pub fn set(&self, domain: bool, name: &[u8], caller: &Arc<UserNs>) -> KResult<()> {
+        if !caller.is_ancestor_of(&self.owner) {
+            return Err(Errno::EPERM);
+        }
+        if name.len() > UTS_LEN {
+            return Err(Errno::EINVAL);
+        }
+        let mut n = self.names.lock();
+        let field = if domain {
+            &mut n.domainname
+        } else {
+            &mut n.hostname
+        };
+        *field = name.to_vec();
+        Ok(())
+    }
+}
+
+/// The UTS namespace of the calling process.
+pub fn current_uts() -> Arc<UtsNs> {
+    crate::task::try_current()
+        .and_then(|t| t.user().map(|u| u.process.uts_ns.lock().clone()))
+        .unwrap_or_else(UtsNs::initial)
+}
+
+/// An IPC namespace: its own System V IPC objects (shared memory
+/// segments). Privilege over `owner` stands in for CAP_IPC_OWNER.
+pub struct IpcNs {
+    pub ino: u64,
+    pub owner: Arc<UserNs>,
+    pub shm: crate::sync::Mutex<crate::ipc::ShmTable>,
+}
+
+static INIT_IPC: SpinLock<Option<Arc<IpcNs>>> = SpinLock::new(None);
+
+impl IpcNs {
+    pub fn initial() -> Arc<IpcNs> {
+        INIT_IPC
+            .lock()
+            .get_or_insert_with(|| {
+                Arc::new(IpcNs {
+                    ino: IPC_INIT_INO,
+                    owner: UserNs::initial(),
+                    shm: crate::sync::Mutex::new(crate::ipc::ShmTable::new()),
+                })
+            })
+            .clone()
+    }
+
+    /// A new, empty namespace owned by `owner`.
+    pub fn new(owner: &Arc<UserNs>) -> Arc<IpcNs> {
+        Arc::new(IpcNs {
+            ino: new_ino(),
+            owner: owner.clone(),
+            shm: crate::sync::Mutex::new(crate::ipc::ShmTable::new()),
+        })
+    }
 }
 
 /// Whether `a..a+n` and `b..b+m` share an id.

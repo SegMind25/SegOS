@@ -422,9 +422,10 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    and real AMD/Intel GPUs. Local QEMU has no virtio-gpu device, so only the
    command layouts are covered by kernel tests; the device path is not
    exercised here.
-2. **What browsers need**: seccomp-BPF, `inotify`, user, PID, network and
-   mount namespaces, `/dev/shm`, fontconfig, a D-Bus session bus, `chroot`
-   and CLONE_FS (all done, below).
+2. **What browsers need**: seccomp-BPF, `inotify`, user, PID, network,
+   mount, UTS and IPC namespaces, `/dev/shm` and System V shared memory,
+   fontconfig, a D-Bus session bus, `chroot` and CLONE_FS (all done,
+   below).
 
    *Done so far.* Firefox renders a page headless (a screenshot), and
    the shell session has a step that runs it on weston (it runs where
@@ -447,9 +448,27 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    namespaces (CLONE_NEWNS with CLONE_FS or CLONE_THREAD is EINVAL, as on
    Linux); `/proc/<pid>/ns/mnt`, the caller's `/proc/mounts` and
    `/proc/<pid>/mounts` show the right table. `tests/namespaces` mounts a
-   tmpfs in one namespace and checks it is invisible in the parent's. Not
-   yet: UTS, IPC and cgroup namespaces (EINVAL), `setns`, `/proc` mounted
-   per PID namespace, capabilities (everything is root). **`/dev/shm`**, **fontconfig**
+   tmpfs in one namespace and checks it is invisible in the parent's.
+   **UTS and IPC namespaces** (CLONE_NEWUTS, CLONE_NEWIPC): a new UTS
+   namespace starts with its parent's names; `sethostname` and
+   `setdomainname` change only it (`uname`, `/proc/sys/kernel/hostname`
+   and `domainname`) and need privilege over the user namespace that owns
+   it, as on Linux. A new IPC namespace has its own, empty set of
+   System V objects; `/proc/<pid>/ns/{uts,ipc}` name them. **System V
+   shared memory** (`ipc.rs`, `syscall/ipc.rs`): `shmget` (keys,
+   IPC_PRIVATE, IPC_CREAT/IPC_EXCL), `shmat` (anywhere or at an address,
+   SHM_RND, SHM_REMAP, SHM_RDONLY), `shmdt` and `shmctl` (IPC_STAT,
+   IPC_SET, IPC_RMID, IPC_INFO, SHM_INFO, SHM_STAT, SHM_LOCK). A
+   segment is an unnamed tmpfs file mapped shared, so `fork` shares it;
+   the attach count is counted from the live address spaces, so `fork`,
+   `munmap` and exit change it as on Linux; IPC_RMID frees the key at
+   once and the memory after the last detach. Ids are allocated as Linux
+   6.x does (cyclic indexes, a sequence number that moves on when an
+   index is reused); `/proc/sysvipc/shm` and `/proc/sys/kernel/shm*`
+   are there. `userland/tests/sysvipc.c` prints the same on Linux, as
+   root or not, and on SegOS. Not yet: cgroup namespaces (EINVAL),
+   `setns`, `/proc` mounted per PID namespace, SysV semaphores and
+   message queues, capabilities (everything is root). **`/dev/shm`**, **fontconfig**
    and **D-Bus**: the shell session creates POSIX shared memory from
    Python, `fc-match` finds DejaVu Sans, and `dbus-run-session` starts
    Ubuntu's `dbus-daemon`, which answers `dbus-send`. **Network
@@ -475,8 +494,8 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    poll). Ubuntu's `aplay` plays through libasound unchanged; QEMU
    records the card's output and `cargo xtask test` measures the 440 Hz
    tone in it. Not yet: capture, mmap transfers, mixer controls,
-   interrupts (the position is followed by a kernel thread), dmix (no
-   SysV shared memory).
+   interrupts (the position is followed by a kernel thread), dmix (SysV
+   shared memory is there now; its semaphores are not).
 4. **USB** (`drivers/xhci.rs`, done): the xHCI controller is taken from
    the firmware, reset, and given a device context array, scratchpads, a
    command ring and an event ring; connected root ports are reset, their

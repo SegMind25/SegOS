@@ -93,7 +93,7 @@ pub fn mmap(
 
 /// `MAP_SHARED`: the file's page-cache pages, or (anonymous) fresh pages
 /// that `fork` shares rather than copies.
-fn map_shared(
+pub(super) fn map_shared(
     ctx: &Ctx,
     addr: u64,
     len: u64,
