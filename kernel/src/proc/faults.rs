@@ -75,6 +75,9 @@ pub fn user_exception(frame: &mut TrapFrame) {
                 frame.rip,
                 frame.error_code
             );
+            if frame.vector == vector::PAGE_FAULT && cr2 < 0x1000 && frame.error_code & 2 != 0 {
+                null_write_details(u, frame);
+            }
         }
     }
     if !handled {
@@ -97,4 +100,40 @@ pub fn user_exception(frame: &mut TrapFrame) {
     signal::force(u, sig, info);
     drop(task);
     x86::disable_interrupts();
+}
+
+/// A write near address 0 is how programs crash on purpose (Firefox's
+/// MOZ_CRASH stores its reason, then writes the source line to address
+/// 0): the registers that carry them, the return address, and any text
+/// they point to.
+fn null_write_details(u: &super::UserThread, frame: &TrapFrame) {
+    let mm = u.mm();
+    let ret: u64 = mm.read(frame.rsp).unwrap_or(0);
+    crate::debug!(
+        "  rax {:#x} rcx {:#x} rdx {:#x} rsi {:#x} rdi {:#x}, [rsp] {ret:#x}",
+        frame.rax,
+        frame.rcx,
+        frame.rdx,
+        frame.rsi,
+        frame.rdi
+    );
+    for (name, v) in [
+        ("rax", frame.rax),
+        ("rcx", frame.rcx),
+        ("rdx", frame.rdx),
+        ("rdi", frame.rdi),
+    ] {
+        // A pointer to text, or a pointer to a pointer to text.
+        for addr in [Some(v), mm.read::<u64>(v).ok()].into_iter().flatten() {
+            let Ok(b) = mm.read::<[u8; 160]>(addr) else {
+                continue;
+            };
+            let n = b.iter().position(|&c| c == 0).unwrap_or(b.len());
+            if n >= 6 && b[..n].iter().all(|&c| (0x20..0x7f).contains(&c)) {
+                let text = core::str::from_utf8(&b[..n]).unwrap_or("");
+                crate::debug!("  {name} -> \"{text}\"");
+                break;
+            }
+        }
+    }
 }
