@@ -455,7 +455,7 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    and `domainname`) and need privilege over the user namespace that owns
    it, as on Linux. A new IPC namespace has its own, empty set of
    System V objects; `/proc/<pid>/ns/{uts,ipc}` name them. **System V
-   shared memory** (`ipc.rs`, `syscall/ipc.rs`): `shmget` (keys,
+   shared memory** (`ipc/shm.rs`, `syscall/ipc.rs`): `shmget` (keys,
    IPC_PRIVATE, IPC_CREAT/IPC_EXCL), `shmat` (anywhere or at an address,
    SHM_RND, SHM_REMAP, SHM_RDONLY), `shmdt` and `shmctl` (IPC_STAT,
    IPC_SET, IPC_RMID, IPC_INFO, SHM_INFO, SHM_STAT, SHM_LOCK). A
@@ -465,10 +465,20 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    once and the memory after the last detach. Ids are allocated as Linux
    6.x does (cyclic indexes, a sequence number that moves on when an
    index is reused); `/proc/sysvipc/shm` and `/proc/sys/kernel/shm*`
-   are there. `userland/tests/sysvipc.c` prints the same on Linux, as
-   root or not, and on SegOS. Not yet: cgroup namespaces (EINVAL),
-   `setns`, `/proc` mounted per PID namespace, SysV semaphores and
-   message queues, capabilities (everything is root). **`/dev/shm`**, **fontconfig**
+   are there. **System V semaphores** (`ipc/sem.rs`): `semget`,
+   `semop` and `semtimedop` (all operations of a call happen at once or
+   not at all, waiting for a value or for zero, IPC_NOWAIT, timeouts,
+   EIDRM when the set goes away, EINTR on a signal), SEM_UNDO with undo
+   lists that CLONE_SYSVSEM shares and exit or `unshare` applies, and
+   `semctl` (GETVAL/SETVAL, GETALL/SETALL, GETPID, GETNCNT/GETZCNT,
+   IPC_STAT/SET/RMID/INFO, SEM_STAT, SEM_INFO). **Message queues**
+   (`ipc/msg.rs`): `msgget`, `msgsnd` (waiting while the queue is full),
+   `msgrcv` (any type, one type, MSG_EXCEPT, the lowest type at or below,
+   MSG_NOERROR, MSG_COPY) and `msgctl`. `/proc/sysvipc/{sem,msg}` and
+   `/proc/sys/kernel/{sem,msgmax,msgmnb,msgmni}` are there.
+   `userland/tests/sysvipc.c` prints the same on Linux, as root or not,
+   and on SegOS. Not yet: cgroup namespaces (EINVAL), `setns`, `/proc`
+   mounted per PID namespace, capabilities (everything is root). **`/dev/shm`**, **fontconfig**
    and **D-Bus**: the shell session creates POSIX shared memory from
    Python, `fc-match` finds DejaVu Sans, and `dbus-run-session` starts
    Ubuntu's `dbus-daemon`, which answers `dbus-send`. **Network
@@ -494,8 +504,9 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    poll). Ubuntu's `aplay` plays through libasound unchanged; QEMU
    records the card's output and `cargo xtask test` measures the 440 Hz
    tone in it. Not yet: capture, mmap transfers, mixer controls,
-   interrupts (the position is followed by a kernel thread), dmix (SysV
-   shared memory is there now; its semaphores are not).
+   interrupts (the position is followed by a kernel thread), and dmix
+   has not been tried (the SysV shared memory and semaphores it uses are
+   there).
 4. **USB** (`drivers/xhci.rs`, done): the xHCI controller is taken from
    the firmware, reset, and given a device context array, scratchpads, a
    command ring and an event ring; connected root ports are reset, their

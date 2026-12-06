@@ -1,5 +1,5 @@
-//! System V IPC: shared memory segments (`shmget`, `shmat`, `shmdt`,
-//! `shmctl`), one table per IPC namespace.
+//! System V shared memory segments (`shmget`, `shmat`, `shmdt`,
+//! `shmctl`).
 //!
 //! A segment's memory is an unnamed tmpfs file, as memfd's is: `shmat`
 //! maps it `MAP_SHARED`, so `fork` shares it and the page cache keeps
@@ -8,22 +8,19 @@
 //! spaces of the live processes (one per mapping that starts at the
 //! segment's beginning), so `fork`, `munmap` and exit change it the way
 //! they do on Linux. A segment removed with IPC_RMID while attached
-//! stays (reachable by id only) until its last mapping goes; tables
-//! drop such segments when they are next looked at.
+//! stays (reachable by id only) until its last mapping goes; the table
+//! drops such segments when it is next looked at.
 
+use super::{Caller, IPC_PRIVATE, IpcPerm, Object, Perm, Table};
 use crate::abi::{Errno, KResult, Pod};
 use crate::fs::{FileType, Inode};
 use crate::mm::vm::{AddressSpace, Kind};
-use crate::proc::ns::{Ids, IpcNs, UserNs};
+use crate::proc::ns::IpcNs;
 use crate::sync::SpinLock;
 use alloc::collections::BTreeMap;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-
-/// `IPC_PRIVATE`: a key that always makes a new object.
-pub const IPC_PRIVATE: i32 = 0;
-pub const IPC_CREAT: u32 = 0o1000;
-pub const IPC_EXCL: u32 = 0o2000;
+use core::ops::{Deref, DerefMut};
 
 /// `shm_perm.mode` bits beyond the permissions.
 pub const SHM_DEST: u32 = 0o1000;
@@ -34,11 +31,6 @@ pub const SHMMIN: u64 = 1;
 pub const SHMMAX: u64 = u64::MAX - (1 << 24);
 pub const SHMALL: u64 = u64::MAX - (1 << 24);
 pub const SHMMNI: u32 = 4096;
-/// Ids are `seq << 15 | index` (IPCMNI_SHIFT), as on Linux.
-const SEQ_SHIFT: u32 = 15;
-const SEQ_MAX: u32 = (i32::MAX as u32) >> SEQ_SHIFT;
-/// Indexes run below this (IPCMNI); SHMMNI bounds how many are in use.
-const IPCMNI: u32 = 1 << SEQ_SHIFT;
 
 const PAGE: u64 = 4096;
 
@@ -53,21 +45,35 @@ pub struct Segment {
 /// What `IPC_STAT` reports (ids are kernel ids, times in seconds).
 #[derive(Clone, Copy)]
 pub struct Meta {
-    /// The key; IPC_PRIVATE once removed.
-    pub key: i32,
-    pub uid: u32,
-    pub gid: u32,
-    pub cuid: u32,
-    pub cgid: u32,
-    /// Permission bits, SHM_DEST and SHM_LOCKED.
-    pub mode: u32,
-    pub seq: u16,
+    pub perm: Perm,
     pub atime: i64,
     pub dtime: i64,
     pub ctime: i64,
     /// Kernel pids of the creator and of the last `shmat`/`shmdt`.
     pub cpid: u32,
     pub lpid: u32,
+}
+
+impl Deref for Meta {
+    type Target = Perm;
+    fn deref(&self) -> &Perm {
+        &self.perm
+    }
+}
+
+impl DerefMut for Meta {
+    fn deref_mut(&mut self) -> &mut Perm {
+        &mut self.perm
+    }
+}
+
+impl Object for Segment {
+    fn id(&self) -> i32 {
+        self.id
+    }
+    fn perm(&self) -> Perm {
+        self.meta.lock().perm
+    }
 }
 
 /// Segments by the inode number of their memory, so that `shmdt` (and
@@ -138,54 +144,8 @@ impl Segment {
     }
 }
 
-pub fn now_secs() -> i64 {
-    (crate::time::realtime_ns() / crate::time::NS_PER_SEC) as i64
-}
-
-/// The caller's credentials, as far as SysV IPC is concerned: every
-/// process runs as kernel uid and gid 0; privilege (CAP_IPC_OWNER,
-/// CAP_SYS_ADMIN) comes from being in the namespace's owner or above.
-pub struct Caller {
-    pub user_ns: Arc<UserNs>,
-    pub pid: u32,
-}
-
-impl Caller {
-    pub fn capable(&self, ns: &IpcNs) -> bool {
-        self.user_ns.is_ancestor_of(&ns.owner)
-    }
-
-    /// `ipcperms`: whether the caller may have access `want` (the 0o7
-    /// bits: 4 read, 2 write) to an object with `meta`.
-    pub fn may(&self, ns: &IpcNs, meta: &Meta, want: u32) -> bool {
-        let granted = if meta.uid == 0 || meta.cuid == 0 {
-            meta.mode >> 6
-        } else if meta.gid == 0 || meta.cgid == 0 {
-            meta.mode >> 3
-        } else {
-            meta.mode
-        };
-        want & !granted & 0o7 == 0 || self.capable(ns)
-    }
-
-    /// Whether the caller owns the object (or is privileged): who may
-    /// IPC_SET and IPC_RMID it.
-    pub fn owns(&self, ns: &IpcNs, meta: &Meta) -> bool {
-        meta.uid == 0 || meta.cuid == 0 || self.capable(ns)
-    }
-
-    pub fn view(&self, which: Ids, kid: u32) -> u32 {
-        self.user_ns.view(which, kid)
-    }
-}
-
 pub struct ShmTable {
-    by_index: BTreeMap<u32, Arc<Segment>>,
-    /// The sequence number (`ipc_ids.seq`): it moves on whenever an
-    /// index at or below the last one handed out is used again, so a
-    /// recycled index gets a new id.
-    seq: u32,
-    last_index: Option<u32>,
+    t: Table<Segment>,
 }
 
 impl Default for ShmTable {
@@ -197,15 +157,13 @@ impl Default for ShmTable {
 impl ShmTable {
     pub const fn new() -> Self {
         Self {
-            by_index: BTreeMap::new(),
-            seq: 0,
-            last_index: None,
+            t: Table::new(SHMMNI),
         }
     }
 
     /// Drops segments that were removed and are no longer attached.
     fn prune(&mut self) {
-        self.by_index.retain(|_, s| !s.is_dead());
+        self.t.retain(|s| !s.is_dead());
     }
 
     /// `shmget`: the id of the segment with `key`, made if need be.
@@ -218,95 +176,50 @@ impl ShmTable {
         flags: u32,
     ) -> KResult<i32> {
         self.prune();
-        if key != IPC_PRIVATE {
-            let found = self
-                .by_index
-                .values()
-                .find(|s| s.meta.lock().key == key)
-                .cloned();
-            if let Some(s) = found {
-                if flags & IPC_CREAT != 0 && flags & IPC_EXCL != 0 {
-                    return Err(Errno::EEXIST);
-                }
-                if s.size < size {
-                    return Err(Errno::EINVAL);
-                }
-                let want = (flags >> 6 | flags >> 3 | flags) & 0o7;
-                if !caller.may(ns, &s.meta.lock(), want) {
-                    return Err(Errno::EACCES);
-                }
-                return Ok(s.id);
+        let check = |s: &Segment| {
+            if s.size < size {
+                Err(Errno::EINVAL)
+            } else {
+                Ok(())
             }
-            if flags & IPC_CREAT == 0 {
-                return Err(Errno::ENOENT);
-            }
+        };
+        if let Some(id) = self.t.lookup(ns, caller, key, flags, check)? {
+            return Ok(id);
         }
         if !(SHMMIN..=SHMMAX).contains(&size) {
             return Err(Errno::EINVAL);
         }
-        if self.by_index.len() >= SHMMNI as usize {
-            return Err(Errno::ENOSPC);
-        }
-        // Cyclic, as `idr_alloc_cyclic`: the first free index after the
-        // last one handed out, wrapping around.
-        let next = self.last_index.map_or(0, |l| l + 1);
-        let index = (next..IPCMNI)
-            .chain(0..next.min(IPCMNI))
-            .find(|i| !self.by_index.contains_key(i))
-            .ok_or(Errno::ENOSPC)?;
-        if self.last_index.is_some_and(|last| index <= last) {
-            self.seq += 1;
-            if self.seq >= SEQ_MAX {
-                self.seq = 0;
-            }
-        }
-        self.last_index = Some(index);
-        let seq = self.seq;
-        let id = (seq << SEQ_SHIFT | index) as i32;
+        let slot = self.t.slot()?;
         // The memory: a file in a private tmpfs directory, unlinked.
         let dir = crate::fs::tmpfs::Dir::new_root(0o700);
         let name = alloc::format!("SYSV{key:08x}");
         let inode = dir.create(&name, FileType::Regular, 0o600)?;
         dir.remove(&name, false)?;
         inode.truncate(size)?;
-        let now = now_secs();
         let seg = Arc::new(Segment {
-            id,
+            id: slot.id,
             size,
             inode: inode.clone(),
             meta: SpinLock::new(Meta {
-                key,
-                uid: 0,
-                gid: 0,
-                cuid: 0,
-                cgid: 0,
-                mode: flags & 0o777,
-                seq: seq as u16,
+                perm: Perm::new(key, flags, slot.seq),
                 atime: 0,
                 dtime: 0,
-                ctime: now,
+                ctime: super::now_secs(),
                 cpid: caller.pid,
                 lpid: 0,
             }),
         });
         BY_INODE.lock().insert(inode.ino(), Arc::downgrade(&seg));
-        self.by_index.insert(index, seg);
-        Ok(id)
+        self.t.insert(slot, seg);
+        Ok(slot.id)
     }
 
-    /// The segment with id `id` (EINVAL if there is none, or its
-    /// sequence number is stale).
+    /// The segment with id `id` (EINVAL if there is none, its sequence
+    /// number is stale, or it is gone).
     pub fn find(&mut self, id: i32) -> KResult<Arc<Segment>> {
-        if id < 0 {
-            return Err(Errno::EINVAL);
-        }
-        let index = id as u32 & ((1 << SEQ_SHIFT) - 1);
-        let s = self.by_index.get(&index).cloned().ok_or(Errno::EINVAL)?;
-        if s.id != id {
-            return Err(Errno::EINVAL);
-        }
+        let s = self.t.find(id)?;
         if s.is_dead() {
-            self.by_index.remove(&index);
+            self.t.remove(id);
             return Err(Errno::EINVAL);
         }
         Ok(s)
@@ -322,46 +235,28 @@ impl ShmTable {
         self.prune();
     }
 
-    /// The highest index in use (`IPC_INFO`/`SHM_INFO` report it), or 0.
     pub fn max_index(&mut self) -> u32 {
         self.prune();
-        self.by_index.keys().next_back().copied().unwrap_or(0)
+        self.t.max_index()
     }
 
-    /// The segment at table index `index` (`SHM_STAT`).
     pub fn at_index(&mut self, index: u32) -> KResult<Arc<Segment>> {
         self.prune();
-        self.by_index.get(&index).cloned().ok_or(Errno::EINVAL)
+        self.t.at_index(index)
     }
 
     /// Segments in use, and the pages they hold (`SHM_INFO`).
     pub fn usage(&mut self) -> (u32, u64) {
         self.prune();
-        let pages = self.by_index.values().map(|s| s.size.div_ceil(PAGE)).sum();
-        (self.by_index.len() as u32, pages)
+        let segs = self.t.objects();
+        let pages = segs.iter().map(|s| s.size.div_ceil(PAGE)).sum();
+        (segs.len() as u32, pages)
     }
 
     pub fn segments(&mut self) -> Vec<Arc<Segment>> {
         self.prune();
-        self.by_index.values().cloned().collect()
+        self.t.objects()
     }
-}
-
-/// `struct ipc64_perm` (x86-64).
-#[repr(C)]
-#[derive(Clone, Copy, Default)]
-pub struct IpcPerm {
-    pub key: i32,
-    pub uid: u32,
-    pub gid: u32,
-    pub cuid: u32,
-    pub cgid: u32,
-    pub mode: u32,
-    pub seq: u16,
-    pub pad2: u16,
-    pub pad3: u32,
-    pub unused1: u64,
-    pub unused2: u64,
 }
 
 /// `struct shmid64_ds` (x86-64).
@@ -409,7 +304,6 @@ unsafe impl Pod for ShmidDs {}
 unsafe impl Pod for ShmInfo64 {}
 unsafe impl Pod for ShmInfo {}
 
-const _: () = assert!(size_of::<IpcPerm>() == 48);
 const _: () = assert!(size_of::<ShmidDs>() == 112);
 const _: () = assert!(size_of::<ShmInfo64>() == 72);
 const _: () = assert!(size_of::<ShmInfo>() == 48);
@@ -419,16 +313,7 @@ const _: () = assert!(size_of::<ShmInfo>() == 48);
 pub fn stat(seg: &Segment, caller: &Caller, pid_ns: &crate::proc::ns::PidNs) -> ShmidDs {
     let m = *seg.meta.lock();
     ShmidDs {
-        perm: IpcPerm {
-            key: m.key,
-            uid: caller.view(Ids::Uid, m.uid),
-            gid: caller.view(Ids::Gid, m.gid),
-            cuid: caller.view(Ids::Uid, m.cuid),
-            cgid: caller.view(Ids::Gid, m.cgid),
-            mode: m.mode,
-            seq: m.seq,
-            ..Default::default()
-        },
+        perm: m.perm.to_user(caller),
         segsz: seg.size,
         atime: m.atime,
         dtime: m.dtime,
@@ -442,9 +327,11 @@ pub fn stat(seg: &Segment, caller: &Caller, pid_ns: &crate::proc::ns::PidNs) -> 
 
 #[cfg(feature = "ktest")]
 pub(crate) mod tests {
+    use super::super::{IPC_CREAT, IPC_EXCL};
     use super::*;
+    use crate::proc::ns::UserNs;
 
-    fn caller() -> Caller {
+    pub(crate) fn caller() -> Caller {
         Caller {
             user_ns: UserNs::initial(),
             pid: 0,
@@ -491,9 +378,9 @@ pub(crate) mod tests {
         assert_eq!(t.get(&ns, &c, 1, 4096, IPC_CREAT), Ok(2));
         // Force a wrap: the next free index after the last is 0 again
         // once the top is reached, with sequence 1.
-        t.last_index = Some(IPCMNI - 1);
+        t.t.set_last_index((1 << 15) - 1);
         let wrapped = t.get(&ns, &c, 3, 4096, IPC_CREAT).unwrap();
-        assert_eq!(wrapped, 1 << SEQ_SHIFT);
+        assert_eq!(wrapped, 1 << 15);
         // A stale id (right index, old sequence) is not found.
         assert_eq!(t.find(0).err(), Some(Errno::EINVAL));
         assert!(t.find(wrapped).is_ok());

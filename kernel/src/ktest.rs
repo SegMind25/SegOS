@@ -101,6 +101,18 @@ const TESTS: &[(&str, fn())] = &[
         crate::ipc::tests::ids_and_removal,
     ),
     ("uts: host and domain names", crate::ipc::tests::uts_names),
+    (
+        "sysv sem: all-or-nothing operations and SEM_UNDO",
+        crate::ipc::tests::sem_atomic_and_undo,
+    ),
+    (
+        "sysv sem: semget and removal",
+        crate::ipc::tests::sem_get_and_remove,
+    ),
+    (
+        "sysv msg: types, sizes and a full queue",
+        crate::ipc::tests::msg_types_and_limits,
+    ),
 ];
 
 pub fn run(boot: &'static BootInfo) -> ! {

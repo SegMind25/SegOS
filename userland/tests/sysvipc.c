@@ -9,7 +9,10 @@
  * IPC_PRIVATE, IPC_CREAT/IPC_EXCL, shmat (anywhere, at an address,
  * SHM_RND, read-only), sharing across fork, shmdt, the attach count,
  * IPC_STAT/IPC_SET/IPC_INFO/SHM_INFO, IPC_RMID while attached, and the
- * segment staying visible only in its own namespace.
+ * segment staying visible only in its own namespace. Semaphores: values,
+ * all-or-nothing semop, waiting (for more, for zero, with a timeout),
+ * SEM_UNDO on exit, EINTR, EIDRM. Message queues: types, sizes, a full
+ * queue, waiting senders and receivers, EIDRM.
  *
  * Everything happens inside new user namespaces (mapping the caller to
  * root), so it prints the same on Linux as root or not, and on SegOS.
@@ -29,6 +32,9 @@
 #include <string.h>
 #include <sys/ipc.h>
 #include <sys/mman.h>
+#include <sys/msg.h>
+#include <sys/sem.h>
+#include <time.h>
 #include <sys/shm.h>
 #include <sys/syscall.h>
 #include <sys/utsname.h>
@@ -368,6 +374,289 @@ static int in_child_ns(void)
 	return in_child(other_ns);
 }
 
+/* Waits until process `pid` sleeps (state S in /proc/<pid>/stat). */
+static void wait_asleep(pid_t pid)
+{
+	char path[64], st[256];
+	snprintf(path, sizeof path, "/proc/%d/stat", (int)pid);
+	for (int i = 0; i < 2000; i++) {
+		int fd = open(path, O_RDONLY);
+		ssize_t n = fd >= 0 ? read(fd, st, sizeof st - 1) : -1;
+		if (fd >= 0)
+			close(fd);
+		if (n > 0) {
+			st[n] = 0;
+			char *e = strrchr(st, ')');
+			if (e && e[1] == ' ' && e[2] == 'S')
+				break;
+		}
+		usleep(5000);
+	}
+	usleep(20000);
+}
+
+union semun {
+	int val;
+	struct semid_ds *buf;
+	unsigned short *array;
+	struct seminfo *__buf;
+};
+
+static int sem_set;
+
+/* Waits until semaphore `num` has `n` callers waiting to decrease
+ * (GETNCNT) or for zero (GETZCNT). */
+static int wait_count(int cmd, int num, int n)
+{
+	for (int i = 0; i < 4000; i++) {
+		if (semctl(sem_set, num, cmd) == n)
+			return 1;
+		usleep(5000);
+	}
+	return 0;
+}
+
+static void on_usr1(int sig)
+{
+	(void)sig;
+}
+
+/* A child that does one semop and exits 0 if it ends with `want_errno`
+ * (0: success). */
+static pid_t sem_child_op(short num, short op, short flg, int want_errno)
+{
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		struct sembuf b = {num, op, flg};
+		int r = semop(sem_set, &b, 1);
+		_exit(want_errno ? !(r == -1 && errno == want_errno) : r != 0);
+	}
+	return pid;
+}
+
+static int reaped_ok(pid_t pid)
+{
+	int status;
+	return waitpid(pid, &status, 0) == pid && child_ok(status);
+}
+
+static void sem_child(void)
+{
+	CHECK(become_root(CLONE_NEWIPC) == 0);
+	CHECK(semget(IPC_PRIVATE, 0, IPC_CREAT | 0600) == -1 && errno == EINVAL);
+	CHECK(semget(0x5e60, 3, 0600) == -1 && errno == ENOENT);
+	int id = semget(0x5e60, 3, IPC_CREAT | 0600);
+	sem_set = id;
+	CHECK(id == 0);
+	CHECK(semget(0x5e60, 0, 0600) == id && semget(0x5e60, 3, 0600) == id);
+	CHECK(semget(0x5e60, 4, 0600) == -1 && errno == EINVAL);
+	CHECK(semget(0x5e60, 3, IPC_CREAT | IPC_EXCL | 0600) == -1 &&
+	      errno == EEXIST);
+	struct semid_ds ds;
+	union semun arg = {.buf = &ds};
+	CHECK(semctl(id, 0, IPC_STAT, arg) == 0 && ds.sem_nsems == 3 &&
+	      (ds.sem_perm.mode & 0777) == 0600 && ds.sem_perm.uid == 0 &&
+	      ds.sem_otime == 0 && ds.sem_ctime > 0);
+
+	/* Values: SETVAL, GETVAL, SETALL, GETALL, GETPID. */
+	CHECK(semctl(id, 0, GETVAL) == 0);
+	CHECK(semctl(id, 0, SETVAL, (union semun){.val = 5}) == 0 &&
+	      semctl(id, 0, GETVAL) == 5);
+	CHECK(semctl(id, 0, SETVAL, (union semun){.val = 32768}) == -1 &&
+	      errno == ERANGE);
+	CHECK(semctl(id, 0, SETVAL, (union semun){.val = -1}) == -1 &&
+	      errno == ERANGE);
+	CHECK(semctl(id, 3, GETVAL) == -1 && errno == EINVAL);
+	unsigned short all[3] = {1, 2, 3}, got[3] = {0};
+	CHECK(semctl(id, 0, SETALL, (union semun){.array = all}) == 0);
+	CHECK(semctl(id, 0, GETALL, (union semun){.array = got}) == 0 &&
+	      got[0] == 1 && got[1] == 2 && got[2] == 3);
+	CHECK(semctl(id, 1, GETPID) == getpid());
+	CHECK(semctl(id, 0, 999) == -1 && errno == EINVAL);
+
+	/* semop: all or nothing, IPC_NOWAIT, the limits. */
+	struct sembuf dec0 = {0, -1, 0};
+	CHECK(semop(id, &dec0, 1) == 0 && semctl(id, 0, GETVAL) == 0);
+	struct sembuf nowait = {0, -1, IPC_NOWAIT};
+	CHECK(semop(id, &nowait, 1) == -1 && errno == EAGAIN);
+	struct sembuf two[2] = {{1, 1, 0}, {0, -1, IPC_NOWAIT}};
+	CHECK(semop(id, two, 2) == -1 && errno == EAGAIN &&
+	      semctl(id, 1, GETVAL) == 2);
+	struct sembuf zero0 = {0, 0, 0};
+	CHECK(semop(id, &zero0, 1) == 0);
+	struct sembuf bad = {3, 1, 0};
+	CHECK(semop(id, &bad, 1) == -1 && errno == EFBIG);
+	CHECK(semop(id, two, 0) == -1 && errno == EINVAL);
+	static struct sembuf many[501];
+	CHECK(semop(id, many, 501) == -1 && errno == E2BIG);
+	struct sembuf huge[2] = {{1, 32767, 0}};
+	CHECK(semop(id, huge, 1) == -1 && errno == ERANGE);
+	CHECK(semctl(id, 0, IPC_STAT, arg) == 0 && ds.sem_otime > 0);
+	struct timespec ts = {0, 50 * 1000 * 1000};
+	CHECK(semtimedop(id, &dec0, 1, &ts) == -1 && errno == EAGAIN);
+	ts.tv_nsec = 1000000000;
+	CHECK(semtimedop(id, &dec0, 1, &ts) == -1 && errno == EINVAL);
+
+	/* A caller that has to wait sleeps (GETNCNT counts it) until
+	 * another raises the value. */
+	pid_t pid = sem_child_op(0, -1, 0, 0);
+	CHECK(wait_count(GETNCNT, 0, 1));
+	struct sembuf inc0 = {0, 1, 0};
+	CHECK(semop(id, &inc0, 1) == 0);
+	CHECK(reaped_ok(pid) && semctl(id, 0, GETVAL) == 0 &&
+	      semctl(id, 0, GETNCNT) == 0);
+
+	/* Waiting for zero (GETZCNT). */
+	CHECK(semctl(id, 1, SETVAL, (union semun){.val = 1}) == 0);
+	pid = sem_child_op(1, 0, 0, 0);
+	CHECK(wait_count(GETZCNT, 1, 1));
+	struct sembuf dec1 = {1, -1, 0};
+	CHECK(semop(id, &dec1, 1) == 0 && reaped_ok(pid));
+
+	/* SEM_UNDO: the child's -2 is given back when it exits. */
+	pid = sem_child_op(2, -2, SEM_UNDO, 0);
+	CHECK(reaped_ok(pid) && semctl(id, 2, GETVAL) == 3);
+
+	/* A signal ends the wait with EINTR, even with SA_RESTART. */
+	fflush(stdout);
+	pid = fork();
+	if (pid == 0) {
+		struct sigaction sa = {.sa_handler = on_usr1,
+				       .sa_flags = SA_RESTART};
+		sigaction(SIGUSR1, &sa, NULL);
+		int r = semop(id, &dec0, 1);
+		_exit(!(r == -1 && errno == EINTR));
+	}
+	CHECK(wait_count(GETNCNT, 0, 1));
+	CHECK(kill(pid, SIGUSR1) == 0 && reaped_ok(pid));
+
+	/* IPC_INFO, SEM_INFO, SEM_STAT. */
+	struct seminfo si;
+	CHECK(semctl(0, 0, IPC_INFO, (union semun){.__buf = &si}) >= 0 &&
+	      si.semmsl == 32000 && si.semvmx == 32767 && si.semopm == 500);
+	CHECK(semctl(0, 0, SEM_INFO, (union semun){.__buf = &si}) == 0 &&
+	      si.semusz == 1 && si.semaem == 3);
+	CHECK(semctl(0, 0, SEM_STAT, arg) == id && ds.sem_nsems == 3);
+	CHECK(read_file("/proc/sysvipc/sem") > 0 &&
+	      strncmp(buf, "       key      semid perms      nsems", 37) == 0);
+
+	/* IPC_SET; IPC_RMID wakes sleepers with EIDRM. */
+	ds.sem_perm.mode = 0640;
+	CHECK(semctl(id, 0, IPC_SET, arg) == 0);
+	CHECK(semctl(id, 0, IPC_STAT, arg) == 0 &&
+	      (ds.sem_perm.mode & 0777) == 0640);
+	pid = sem_child_op(0, -1, 0, EIDRM);
+	CHECK(wait_count(GETNCNT, 0, 1));
+	CHECK(semctl(id, 0, IPC_RMID) == 0 && reaped_ok(pid));
+	CHECK(semctl(id, 0, GETVAL) == -1 && errno == EINVAL);
+	CHECK(semget(0x5e60, 1, 0600) == -1 && errno == ENOENT);
+}
+
+struct message {
+	long mtype;
+	char mtext[64];
+};
+
+static int queue;
+
+static pid_t msg_child_rcv(long type, int want_errno)
+{
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		struct message m;
+		ssize_t n = msgrcv(queue, &m, sizeof m.mtext, type, 0);
+		if (want_errno)
+			_exit(!(n == -1 && errno == want_errno));
+		_exit(!(n == 5 && m.mtype == type && memcmp(m.mtext, "later", 5) == 0));
+	}
+	return pid;
+}
+
+static void msg_child(void)
+{
+	CHECK(become_root(CLONE_NEWIPC) == 0);
+	CHECK(msgget(0x5e61, 0600) == -1 && errno == ENOENT);
+	int id = msgget(0x5e61, IPC_CREAT | 0600);
+	queue = id;
+	CHECK(id == 0);
+	CHECK(msgget(0x5e61, 0) == id);
+	CHECK(msgget(0x5e61, IPC_CREAT | IPC_EXCL) == -1 && errno == EEXIST);
+	CHECK(msgget(IPC_PRIVATE, 0600) == 1);
+
+	struct message m = {0, "x"};
+	CHECK(msgsnd(id, &m, 1, 0) == -1 && errno == EINVAL);
+	m.mtype = 1;
+	CHECK(msgsnd(id, &m, 8193, 0) == -1 && errno == EINVAL);
+	const char *texts[] = {"three", "one", "two"};
+	long types[] = {3, 1, 2};
+	for (int i = 0; i < 3; i++) {
+		m.mtype = types[i];
+		strcpy(m.mtext, texts[i]);
+		CHECK(msgsnd(id, &m, strlen(texts[i]), 0) == 0);
+	}
+	struct msqid_ds ds;
+	CHECK(msgctl(id, IPC_STAT, &ds) == 0 && ds.msg_qnum == 3 &&
+	      ds.msg_cbytes == 11 && ds.msg_qbytes == 16384 &&
+	      ds.msg_lspid == getpid() && ds.msg_lrpid == 0 &&
+	      ds.msg_stime > 0 && ds.msg_rtime == 0);
+
+	/* Which message msgrcv takes. */
+	CHECK(msgrcv(id, &m, 64, 5, IPC_NOWAIT) == -1 && errno == ENOMSG);
+	CHECK(msgrcv(id, &m, 64, -2, 0) == 3 && m.mtype == 1 &&
+	      memcmp(m.mtext, "one", 3) == 0);
+	CHECK(msgrcv(id, &m, 64, 2, MSG_EXCEPT) == 5 && m.mtype == 3);
+	CHECK(msgrcv(id, &m, 2, 0, 0) == -1 && errno == E2BIG);
+	CHECK(msgrcv(id, &m, 2, 0, MSG_NOERROR) == 2 && m.mtype == 2 &&
+	      memcmp(m.mtext, "tw", 2) == 0);
+	CHECK(msgctl(id, IPC_STAT, &ds) == 0 && ds.msg_qnum == 0 &&
+	      ds.msg_cbytes == 0 && ds.msg_lrpid == getpid());
+
+	/* A receiver waits for its type. */
+	pid_t pid = msg_child_rcv(7, 0);
+	wait_asleep(pid);
+	m.mtype = 7;
+	memcpy(m.mtext, "later", 5);
+	CHECK(msgsnd(id, &m, 5, 0) == 0 && reaped_ok(pid));
+
+	/* A full queue: a sender waits until there is room. */
+	CHECK(msgctl(id, IPC_STAT, &ds) == 0);
+	ds.msg_qbytes = 10;
+	CHECK(msgctl(id, IPC_SET, &ds) == 0);
+	CHECK(msgctl(id, IPC_STAT, &ds) == 0 && ds.msg_qbytes == 10);
+	m.mtype = 1;
+	CHECK(msgsnd(id, &m, 8, 0) == 0);
+	CHECK(msgsnd(id, &m, 8, IPC_NOWAIT) == -1 && errno == EAGAIN);
+	fflush(stdout);
+	pid = fork();
+	if (pid == 0)
+		_exit(msgsnd(id, &m, 8, 0) != 0);
+	wait_asleep(pid);
+	CHECK(msgrcv(id, &m, 64, 0, 0) == 8 && reaped_ok(pid));
+	CHECK(msgctl(id, IPC_STAT, &ds) == 0 && ds.msg_qnum == 1);
+	/* More than the default needs CAP_SYS_RESOURCE outside. */
+	ds.msg_qbytes = 20000;
+	CHECK(msgctl(id, IPC_SET, &ds) == -1 && errno == EPERM);
+
+	/* IPC_INFO, MSG_INFO, MSG_STAT, /proc/sysvipc/msg. */
+	struct msginfo mi;
+	CHECK(msgctl(0, IPC_INFO, (struct msqid_ds *)&mi) >= 0 &&
+	      mi.msgmax == 8192 && mi.msgmnb == 16384);
+	CHECK(msgctl(0, MSG_INFO, (struct msqid_ds *)&mi) == 1 &&
+	      mi.msgpool == 2 && mi.msgmap == 1 && mi.msgtql == 8);
+	CHECK(msgctl(1, MSG_STAT, &ds) == 1 && ds.msg_qnum == 0);
+	CHECK(read_file("/proc/sysvipc/msg") > 0 &&
+	      strncmp(buf, "       key      msqid perms      cbytes", 38) == 0);
+
+	/* IPC_RMID wakes a waiting receiver with EIDRM. */
+	pid = msg_child_rcv(9, EIDRM);
+	wait_asleep(pid);
+	CHECK(msgctl(id, IPC_RMID, NULL) == 0 && reaped_ok(pid));
+	CHECK(msgsnd(id, &m, 1, 0) == -1 && errno == EINVAL);
+	CHECK(msgget(0x5e61, 0) == -1 && errno == ENOENT);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
@@ -377,6 +666,10 @@ int main(void)
 	uts();
 	section("ipc namespace and shared memory");
 	CHECK(child_ok(in_child(shm_child)));
+	section("semaphores");
+	CHECK(child_ok(in_child(sem_child)));
+	section("message queues");
+	CHECK(child_ok(in_child(msg_child)));
 	if (failures) {
 		printf("FAILED (%d)\n", failures);
 		return 1;

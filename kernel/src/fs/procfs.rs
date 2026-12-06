@@ -378,6 +378,8 @@ fn sys_dir(proc_dir: &Arc<dyn Inode>) -> Arc<dyn Inode> {
         alloc::vec![(
             "kernel".into(),
             GenDir::create(INO_BASE | 18, Arc::downgrade(sys), |k| {
+                use crate::ipc::msg::{MSGMAX, MSGMNB, MSGMNI};
+                use crate::ipc::sem::{SEMMNI, SEMMNS, SEMMSL, SEMOPM};
                 use crate::ipc::{SHMALL, SHMMAX, SHMMNI};
                 alloc::vec![
                     ("hostname".into(), uts_file(INO_BASE | 19, k, false)),
@@ -401,6 +403,24 @@ fn sys_dir(proc_dir: &Arc<dyn Inode>) -> Arc<dyn Inode> {
                     (
                         "shmmni".into(),
                         file(INO_BASE | 25, k, || format!("{SHMMNI}\n"))
+                    ),
+                    (
+                        "sem".into(),
+                        file(INO_BASE | 28, k, || format!(
+                            "{SEMMSL}\t{SEMMNS}\t{SEMOPM}\t{SEMMNI}\n"
+                        ))
+                    ),
+                    (
+                        "msgmax".into(),
+                        file(INO_BASE | 29, k, || format!("{MSGMAX}\n"))
+                    ),
+                    (
+                        "msgmnb".into(),
+                        file(INO_BASE | 30, k, || format!("{MSGMNB}\n"))
+                    ),
+                    (
+                        "msgmni".into(),
+                        file(INO_BASE | 31, k, || format!("{MSGMNI}\n"))
                     ),
                 ]
             })
@@ -440,7 +460,11 @@ fn uts_file(ino: u64, parent: &Arc<dyn Inode>, domain: bool) -> Arc<dyn Inode> {
 /// segments, in Linux's columns (util-linux `ipcs` reads it).
 fn sysvipc_dir(proc_dir: &Arc<dyn Inode>) -> Arc<dyn Inode> {
     GenDir::create(INO_BASE | 26, Arc::downgrade(proc_dir), |d| {
-        alloc::vec![("shm".into(), file(INO_BASE | 27, d, sysvipc_shm))]
+        alloc::vec![
+            ("shm".into(), file(INO_BASE | 27, d, sysvipc_shm)),
+            ("sem".into(), file(INO_BASE | 32, d, sysvipc_sem)),
+            ("msg".into(), file(INO_BASE | 33, d, sysvipc_msg)),
+        ]
     })
 }
 
@@ -452,13 +476,10 @@ fn sysvipc_shm() -> String {
         return out;
     };
     let ns = p.ipc_ns.lock().clone();
-    let caller = crate::ipc::Caller {
-        user_ns: p.user_ns.lock().clone(),
-        pid: p.pid,
-    };
+    let caller = crate::ipc::Caller::of(&p);
     let segments = ns.shm.lock().segments();
     for seg in segments {
-        let st = crate::ipc::stat(&seg, &caller, &p.pid_ns);
+        let st = crate::ipc::shm::stat(&seg, &caller, &p.pid_ns);
         let rss = seg.size.next_multiple_of(4096);
         let _ = writeln!(
             out,
@@ -479,6 +500,81 @@ fn sysvipc_shm() -> String {
             st.ctime,
             rss,
             0
+        );
+    }
+    out
+}
+
+/// The caller's process, IPC namespace and IPC view, for /proc/sysvipc.
+fn ipc_caller() -> Option<(
+    Arc<Process>,
+    Arc<crate::proc::ns::IpcNs>,
+    crate::ipc::Caller,
+)> {
+    let p = crate::task::current().user().map(|u| u.process.clone())?;
+    let ns = p.ipc_ns.lock().clone();
+    let caller = crate::ipc::Caller::of(&p);
+    Some((p, ns, caller))
+}
+
+/// `/proc/sysvipc/sem`, in Linux's columns.
+fn sysvipc_sem() -> String {
+    let mut out = String::from(
+        "       key      semid perms      nsems   uid   gid  cuid  cgid      otime      ctime\n",
+    );
+    let Some((_, ns, caller)) = ipc_caller() else {
+        return out;
+    };
+    let t = ns.sem.lock();
+    for i in 0..=t.max_index() {
+        let Ok(set) = t.at_index(i) else { continue };
+        let st = crate::ipc::sem::stat(&set, &caller);
+        let _ = writeln!(
+            out,
+            "{:10} {:10}  {:4o} {:10} {:5} {:5} {:5} {:5} {:10} {:10}",
+            st.perm.key,
+            set.id,
+            st.perm.mode,
+            st.nsems,
+            st.perm.uid,
+            st.perm.gid,
+            st.perm.cuid,
+            st.perm.cgid,
+            st.otime,
+            st.ctime
+        );
+    }
+    out
+}
+
+/// `/proc/sysvipc/msg`, in Linux's columns.
+fn sysvipc_msg() -> String {
+    let mut out = String::from(
+        "       key      msqid perms      cbytes       qnum lspid lrpid   uid   gid  cuid  cgid      stime      rtime      ctime\n",
+    );
+    let Some((p, ns, caller)) = ipc_caller() else {
+        return out;
+    };
+    let queues = ns.msg.lock().queues();
+    for q in queues {
+        let st = crate::ipc::msg::stat(&q, &caller, &p.pid_ns);
+        let _ = writeln!(
+            out,
+            "{:10} {:10}  {:4o}  {:10} {:10} {:5} {:5} {:5} {:5} {:5} {:5} {:10} {:10} {:10}",
+            st.perm.key,
+            q.id,
+            st.perm.mode,
+            st.cbytes,
+            st.qnum,
+            st.lspid,
+            st.lrpid,
+            st.perm.uid,
+            st.perm.gid,
+            st.perm.cuid,
+            st.perm.cgid,
+            st.stime,
+            st.rtime,
+            st.ctime
         );
     }
     out

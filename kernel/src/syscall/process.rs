@@ -279,8 +279,8 @@ pub fn sigaltstack(ctx: &Ctx, frame: &TrapFrame, new: u64, old: u64) -> KResult<
 
 /// `unshare(flags)`: a new user, mount, network, UTS or IPC namespace for
 /// the caller, or a new PID namespace for its children; CLONE_FS stops
-/// sharing the filesystem state; CLONE_FILES and CLONE_SYSVSEM change
-/// nothing (descriptor tables are never shared); CLONE_THREAD,
+/// sharing the filesystem state; CLONE_SYSVSEM leaves a shared SEM_UNDO
+/// list; CLONE_FILES changes nothing (descriptor tables are never shared); CLONE_THREAD,
 /// CLONE_SIGHAND and CLONE_VM only for a single-threaded caller.
 pub fn unshare(ctx: &Ctx, flags: u64) -> KResult<u64> {
     use proc::clone_flags::*;
@@ -348,6 +348,11 @@ pub fn unshare(ctx: &Ctx, flags: u64) -> KResult<u64> {
     }
     if flags & CLONE_NEWIPC != 0 {
         *p.ipc_ns.lock() = IpcNs::new(&owner);
+    }
+    // A new IPC namespace leaves the undo list too (its sets are out of
+    // reach now), as CLONE_SYSVSEM does.
+    if flags & (CLONE_SYSVSEM | CLONE_NEWIPC) != 0 {
+        p.detach_sem_undo();
     }
     if let Some(n) = pid {
         *p.child_pid_ns.lock() = n;

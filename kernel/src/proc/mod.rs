@@ -84,6 +84,8 @@ pub struct Process {
     pub uts_ns: SpinLock<Arc<ns::UtsNs>>,
     /// System V IPC objects (a new, empty set after CLONE_NEWIPC).
     pub ipc_ns: SpinLock<Arc<ns::IpcNs>>,
+    /// SEM_UNDO adjustments (shared after CLONE_SYSVSEM).
+    pub sem_undo: SpinLock<Arc<crate::ipc::sem::UndoList>>,
     pub sigactions: SpinLock<[SigAction; signal::NSIG]>,
     pub children: SpinLock<Vec<Arc<Process>>>,
     /// Bumped and woken whenever a child changes state.
@@ -115,6 +117,15 @@ pub struct Process {
 }
 
 impl Process {
+    /// Leaves the SEM_UNDO list (exit, unshare(CLONE_SYSVSEM), a new IPC
+    /// namespace): the last process to leave it applies it.
+    pub fn detach_sem_undo(&self) {
+        let old = core::mem::replace(&mut *self.sem_undo.lock(), crate::ipc::sem::UndoList::new());
+        if Arc::strong_count(&old) == 1 {
+            old.apply(self.pid);
+        }
+    }
+
     pub fn state(&self) -> RunState {
         *self.state.lock()
     }
@@ -403,6 +414,7 @@ fn new_process(
         mnt_ns: SpinLock::new(ns::MntNs::initial()),
         uts_ns: SpinLock::new(ns::UtsNs::initial()),
         ipc_ns: SpinLock::new(ns::IpcNs::initial()),
+        sem_undo: SpinLock::new(crate::ipc::sem::UndoList::new()),
         sigactions: SpinLock::new([SigAction::default(); signal::NSIG]),
         children: SpinLock::new(Vec::new()),
         child_events: AtomicU64::new(0),
@@ -659,6 +671,9 @@ pub fn clone(
     } else {
         parent.ipc_ns.lock().clone()
     };
+    if flags & CLONE_SYSVSEM != 0 {
+        *child.sem_undo.get_mut() = parent.sem_undo.lock().clone();
+    }
     child.trace = AtomicU32::new(parent.trace.load(Ordering::Relaxed));
     *child.sigactions.get_mut() = *parent.sigactions.lock();
     child
@@ -931,6 +946,7 @@ fn exit_thread(status: i32) -> ! {
 
 /// The last thread of `p` has exited: it becomes a zombie for its parent.
 fn end_process(p: &Arc<Process>, status: i32) {
+    p.detach_sem_undo();
     // The init of a PID namespace takes the rest of it along.
     let mut ns = p.pid_ns.clone();
     if ns.level > 0 && ns.reaper() == p.pid {

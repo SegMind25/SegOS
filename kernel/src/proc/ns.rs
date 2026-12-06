@@ -463,11 +463,14 @@ pub fn current_uts() -> Arc<UtsNs> {
 }
 
 /// An IPC namespace: its own System V IPC objects (shared memory
-/// segments). Privilege over `owner` stands in for CAP_IPC_OWNER.
+/// segments, semaphore sets, message queues). Privilege over `owner`
+/// stands in for CAP_IPC_OWNER.
 pub struct IpcNs {
     pub ino: u64,
     pub owner: Arc<UserNs>,
-    pub shm: crate::sync::Mutex<crate::ipc::ShmTable>,
+    pub shm: crate::sync::Mutex<crate::ipc::shm::ShmTable>,
+    pub sem: crate::sync::Mutex<crate::ipc::sem::SemTable>,
+    pub msg: crate::sync::Mutex<crate::ipc::msg::MsgTable>,
 }
 
 static INIT_IPC: SpinLock<Option<Arc<IpcNs>>> = SpinLock::new(None);
@@ -480,7 +483,9 @@ impl IpcNs {
                 Arc::new(IpcNs {
                     ino: IPC_INIT_INO,
                     owner: UserNs::initial(),
-                    shm: crate::sync::Mutex::new(crate::ipc::ShmTable::new()),
+                    shm: crate::sync::Mutex::new(crate::ipc::shm::ShmTable::new()),
+                    sem: crate::sync::Mutex::new(crate::ipc::sem::SemTable::new()),
+                    msg: crate::sync::Mutex::new(crate::ipc::msg::MsgTable::new()),
                 })
             })
             .clone()
@@ -491,7 +496,9 @@ impl IpcNs {
         Arc::new(IpcNs {
             ino: new_ino(),
             owner: owner.clone(),
-            shm: crate::sync::Mutex::new(crate::ipc::ShmTable::new()),
+            shm: crate::sync::Mutex::new(crate::ipc::shm::ShmTable::new()),
+            sem: crate::sync::Mutex::new(crate::ipc::sem::SemTable::new()),
+            msg: crate::sync::Mutex::new(crate::ipc::msg::MsgTable::new()),
         })
     }
 }
