@@ -38,7 +38,12 @@ pub fn mmap(
         None
     } else {
         let f = ctx.process().files.lock().get(fd)?;
+        // Devices (DRM buffers) and io_uring map their own memory, only
+        // when shared.
+        let device_memory =
+            flags & MAP_TYPE != MAP_PRIVATE && f.inode.mmap_frames(off, 0).is_some();
         match f.inode.file_type() {
+            _ if device_memory => {}
             FileType::Regular => {}
             FileType::Directory
             | FileType::Fifo
@@ -56,10 +61,6 @@ pub fn mmap(
         if flags & MAP_TYPE != MAP_PRIVATE && prot & PROT_WRITE != 0 && !f.writable() {
             return Err(Errno::EACCES);
         }
-        // Devices (DRM buffers) and io_uring map their own memory, only
-        // when shared.
-        let device_memory =
-            flags & MAP_TYPE != MAP_PRIVATE && f.inode.mmap_frames(off, 0).is_some();
         (f.inode.file_type() == FileType::Regular || device_memory).then_some(f)
     };
     let mm = ctx.mm();
