@@ -8,6 +8,7 @@
 mod event;
 mod fs;
 mod info;
+mod ipc;
 mod mem;
 mod net;
 mod process;
@@ -234,6 +235,12 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         61 => process::wait4(ctx, a[0] as i32, a[1], a[2] as u32, a[3]),
         62 | 200 | 234 => process::kill(ctx, a, nr),
         63 => info::uname(ctx, a[0]),
+        29 => ipc::shmget(ctx, a[0] as i32, a[1], a[2] as u32),
+        30 => ipc::shmat(ctx, a[0] as i32, a[1], a[2] as u32),
+        31 => ipc::shmctl(ctx, a[0] as i32, a[1] as i32, a[2]),
+        67 => ipc::shmdt(ctx, a[0]),
+        170 => info::set_uts_name(ctx, false, a[0], a[1] as i32 as i64),
+        171 => info::set_uts_name(ctx, true, a[0], a[1] as i32 as i64),
         72 => fs::fcntl(ctx, fd, a[1] as u32, a[2]),
         74 | 75 => fs::fsync(ctx, fd),
         76 => fs::truncate(ctx, a[0], a[1] as i64),

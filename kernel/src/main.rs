@@ -21,6 +21,7 @@ mod font;
 mod fs;
 mod hal;
 mod input;
+mod ipc;
 #[macro_use]
 mod klog;
 #[cfg(feature = "ktest")]

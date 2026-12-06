@@ -180,6 +180,14 @@ fn ns_dir(pid: u32, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
                 "user:[{}]",
                 p.user_ns.lock().ino
             ))),
+            entry("uts", 0x2a, |p| Ok(format!(
+                "uts:[{}]",
+                p.uts_ns.lock().ino
+            ))),
+            entry("ipc", 0x2b, |p| Ok(format!(
+                "ipc:[{}]",
+                p.ipc_ns.lock().ino
+            ))),
         ]
     })
 }
@@ -352,6 +360,8 @@ pub fn root(root: &Arc<dyn Inode>) -> Arc<dyn Inode> {
                     ]
                 })
             ),
+            ("sys".into(), sys_dir(me)),
+            ("sysvipc".into(), sysvipc_dir(me)),
         ];
         for p in proc::all() {
             let pid = p.pid;
@@ -359,6 +369,119 @@ pub fn root(root: &Arc<dyn Inode>) -> Arc<dyn Inode> {
         }
         v
     })
+}
+
+/// `/proc/sys`: the `kernel` settings programs read (host and domain
+/// names, release, SysV shared memory limits).
+fn sys_dir(proc_dir: &Arc<dyn Inode>) -> Arc<dyn Inode> {
+    GenDir::create(INO_BASE | 17, Arc::downgrade(proc_dir), |sys| {
+        alloc::vec![(
+            "kernel".into(),
+            GenDir::create(INO_BASE | 18, Arc::downgrade(sys), |k| {
+                use crate::ipc::{SHMALL, SHMMAX, SHMMNI};
+                alloc::vec![
+                    ("hostname".into(), uts_file(INO_BASE | 19, k, false)),
+                    ("domainname".into(), uts_file(INO_BASE | 20, k, true)),
+                    (
+                        "osrelease".into(),
+                        file(INO_BASE | 21, k, || format!(
+                            "6.6.0-segos-{}\n",
+                            crate::VERSION
+                        ))
+                    ),
+                    ("ostype".into(), file(INO_BASE | 22, k, || "Linux\n".into())),
+                    (
+                        "shmmax".into(),
+                        file(INO_BASE | 23, k, || format!("{SHMMAX}\n"))
+                    ),
+                    (
+                        "shmall".into(),
+                        file(INO_BASE | 24, k, || format!("{SHMALL}\n"))
+                    ),
+                    (
+                        "shmmni".into(),
+                        file(INO_BASE | 25, k, || format!("{SHMMNI}\n"))
+                    ),
+                ]
+            })
+        )]
+    })
+}
+
+/// `/proc/sys/kernel/hostname` or `domainname`: the caller's UTS
+/// namespace's name; a write sets it (up to a newline, at most 64 bytes),
+/// with `sethostname`'s permission rule.
+fn uts_file(ino: u64, parent: &Arc<dyn Inode>, domain: bool) -> Arc<dyn Inode> {
+    Arc::new(RwFile {
+        ino,
+        generate: Box::new(move || {
+            let n = crate::proc::ns::current_uts().names();
+            let mut v = if domain { n.domainname } else { n.hostname };
+            if let Some(i) = v.iter().position(|&b| b == 0) {
+                v.truncate(i);
+            }
+            v.push(b'\n');
+            v
+        }),
+        write: Box::new(move |off, data| {
+            if off != 0 {
+                return Ok(data.len());
+            }
+            let line = data.split(|&b| b == b'\n').next().unwrap_or(&[]);
+            let name = &line[..line.len().min(crate::proc::ns::UTS_LEN)];
+            crate::proc::ns::current_uts().set(domain, name, &caller_user_ns()?)?;
+            Ok(data.len())
+        }),
+        parent: Arc::downgrade(parent),
+    })
+}
+
+/// `/proc/sysvipc/shm`: the caller's IPC namespace's shared memory
+/// segments, in Linux's columns (util-linux `ipcs` reads it).
+fn sysvipc_dir(proc_dir: &Arc<dyn Inode>) -> Arc<dyn Inode> {
+    GenDir::create(INO_BASE | 26, Arc::downgrade(proc_dir), |d| {
+        alloc::vec![("shm".into(), file(INO_BASE | 27, d, sysvipc_shm))]
+    })
+}
+
+fn sysvipc_shm() -> String {
+    let mut out = String::from(
+        "       key      shmid perms                  size  cpid  lpid nattch   uid   gid  cuid  cgid      atime      dtime      ctime                   rss                  swap\n",
+    );
+    let Some(p) = crate::task::current().user().map(|u| u.process.clone()) else {
+        return out;
+    };
+    let ns = p.ipc_ns.lock().clone();
+    let caller = crate::ipc::Caller {
+        user_ns: p.user_ns.lock().clone(),
+        pid: p.pid,
+    };
+    let segments = ns.shm.lock().segments();
+    for seg in segments {
+        let st = crate::ipc::stat(&seg, &caller, &p.pid_ns);
+        let rss = seg.size.next_multiple_of(4096);
+        let _ = writeln!(
+            out,
+            "{:10} {:10}  {:4o} {:21} {:5} {:5}  {:5} {:5} {:5} {:5} {:5} {:10} {:10} {:10} {:21} {:21}",
+            st.perm.key,
+            seg.id,
+            st.perm.mode,
+            st.segsz,
+            st.cpid,
+            st.lpid,
+            st.nattch,
+            st.perm.uid,
+            st.perm.gid,
+            st.perm.cuid,
+            st.perm.cgid,
+            st.atime,
+            st.dtime,
+            st.ctime,
+            rss,
+            0
+        );
+    }
+    out
 }
 
 fn meminfo() -> String {

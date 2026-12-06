@@ -1,0 +1,94 @@
+# uts namespace
+ok   uname(&u) == 0 && strlen(u.nodename) > 0
+ok   strncmp(before, "uts:[", 5) == 0
+ok   unshare(CLONE_NEWUSER) == 0
+ok   sethostname("x", 1) == -1 && errno == EPERM
+ok   unshare(CLONE_NEWUTS) == 0
+ok   strncmp(after, "uts:[", 5) == 0 && strcmp(before, after) != 0
+ok   uname(&u) == 0 && strcmp(u.nodename, outer_host) == 0
+ok   sethostname("segos-uts", 9) == 0
+ok   uname(&u) == 0 && strcmp(u.nodename, "segos-uts") == 0
+ok   gethostname(buf, sizeof buf) == 0 && strcmp(buf, "segos-uts") == 0
+ok   read_file("/proc/sys/kernel/hostname") > 0 && strcmp(buf, "segos-uts\n") == 0
+ok   setdomainname("example.org", 11) == 0
+ok   uname(&u) == 0 && strcmp(u.domainname, "example.org") == 0
+ok   read_file("/proc/sys/kernel/domainname") > 0 && strcmp(buf, "example.org\n") == 0
+ok   sethostname(long_name, 65) == -1 && errno == EINVAL
+ok   sethostname(long_name, 64) == 0
+ok   uname(&u) == 0 && strlen(u.nodename) == 64
+ok   sethostname("short", 5) == 0
+ok   uname(&u) == 0 && strcmp(u.nodename, "short") == 0
+ok   read_file("/proc/sys/kernel/ostype") > 0 && strcmp(buf, "Linux\n") == 0
+ok   uname(&u) == 0 && read_file("/proc/sys/kernel/osrelease") > 0 && strncmp(buf, u.release, strlen(u.release)) == 0
+ok   child_ok(in_child(uts_child))
+ok   uname(&u) == 0 && strcmp(u.nodename, outer_host) == 0
+# ipc namespace and shared memory
+ok   become_root(CLONE_NEWIPC) == 0
+ok   strncmp(after, "ipc:[", 5) == 0 && strcmp(before, after) != 0
+ok   syscall(SYS_clone, CLONE_NEWIPC | CLONE_SYSVSEM | SIGCHLD, 0, 0, 0, 0) == -1 && errno == EINVAL
+ok   shmctl(0, SHM_INFO, (struct shmid_ds *)&info) == 0 && info.used_ids == 0
+ok   shmget(0x5e605, 4096, 0600) == -1 && errno == ENOENT
+ok   shmget(IPC_PRIVATE, 0, IPC_CREAT | 0600) == -1 && errno == EINVAL
+ok   id == 0
+ok   shmget(0x5e605, 4096, 0600) == id
+ok   shmget(0x5e605, 20000, 0600) == -1 && errno == EINVAL
+ok   shmget(0x5e605, 4096, IPC_CREAT | IPC_EXCL | 0600) == -1 && errno == EEXIST
+ok   priv == 1
+ok   shmget(IPC_PRIVATE, 4096, 0600) != priv
+ok   shmctl(id, IPC_STAT, &ds) == 0 && ds.shm_segsz == 10000 && ds.shm_perm.__key == 0x5e605 && (ds.shm_perm.mode & 0777) == 0600 && ds.shm_perm.uid == 0 && ds.shm_perm.cuid == 0 && ds.shm_nattch == 0 && ds.shm_cpid == getpid() && ds.shm_lpid == 0 && ds.shm_atime == 0 && ds.shm_ctime > 0
+ok   shmctl(12345, IPC_STAT, &ds) == -1 && errno == EINVAL
+ok   shmctl(id, 999, &ds) == -1 && errno == EINVAL
+ok   p != (void *)-1 && ((uintptr_t)p & 4095) == 0
+ok   p[0] == 0 && p[9999] == 0 && p[12287] == 0
+ok   nattch(id) == 1
+ok   shmctl(id, IPC_STAT, &ds) == 0 && ds.shm_lpid == getpid() && ds.shm_atime > 0
+ok   q != (void *)-1 && q != p && strcmp(q, "hello") == 0
+ok   strcmp(p, "jello") == 0 && nattch(id) == 2
+ok   named == 2
+ok   shmdt(q) == 0 && nattch(id) == 1
+ok   shmdt(q) == -1 && errno == EINVAL
+ok   shmdt(p + 4096) == -1 && errno == EINVAL
+ok   pipe(ready) == 0 && pipe(go) == 0
+ok   read(ready[0], &c, 1) == 1 && strcmp(p, "from the child") == 0
+ok   nattch(id) == 2
+ok   write(go[1], "g", 1) == 1
+ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status)
+ok   nattch(id) == 1
+ok   shmdt(p) == 0 && nattch(id) == 0
+ok   shmctl(id, IPC_STAT, &ds) == 0 && ds.shm_dtime > 0
+ok   area != MAP_FAILED && munmap(area, 8 * 4096) == 0
+ok   shmat(id, area + 1, 0) == (void *)-1 && errno == EINVAL
+ok   shmat(id, area + 1, SHM_RND) == area
+ok   strcmp(area, "from the child") == 0
+ok   shmat(id, area, 0) == (void *)-1 && errno == EINVAL
+ok   shmat(id, area, SHM_REMAP) == area && nattch(id) == 1
+ok   shmat(id, NULL, SHM_REMAP) == (void *)-1 && errno == EINVAL
+ok   shmdt(area) == 0
+ok   ro != (void *)-1 && strcmp(ro, "from the child") == 0
+ok   faulted == 1
+ok   shmdt(ro) == 0
+ok   shmctl(id, IPC_STAT, &ds) == 0
+ok   shmctl(id, IPC_SET, &ds) == 0
+ok   shmctl(id, IPC_STAT, &ds) == 0 && (ds.shm_perm.mode & 0777) == 0644
+ok   shmctl(id, IPC_SET, &ds) == -1 && errno == EINVAL
+ok   shmctl(0, IPC_INFO, (struct shmid_ds *)&limits) >= 1 && limits.shmmni == 4096 && limits.shmmin == 1 && limits.shmmax >= 0x7fffffff
+ok   shmctl(0, SHM_INFO, (struct shmid_ds *)&info) >= 1 && info.used_ids == 3 && info.shm_tot >= 5
+ok   shmctl(1, SHM_STAT, &ds) == priv && (ds.shm_perm.mode & 0777) == 0640
+ok   p != (void *)-1
+ok   shmctl(id, IPC_RMID, NULL) == 0
+ok   shmget(0x5e605, 4096, 0600) == -1 && errno == ENOENT
+ok   shmctl(id, IPC_STAT, &ds) == 0 && ds.shm_perm.__key == 0 && (ds.shm_perm.mode & SHM_DEST) && ds.shm_nattch == 1
+ok   strcmp(p, "from the child") == 0
+ok   shmdt(p) == 0
+ok   shmctl(id, IPC_STAT, &ds) == -1 && errno == EINVAL
+ok   fresh == 3
+ok   shmctl(fresh, IPC_RMID, NULL) == 0
+ok   shmctl(fresh, IPC_STAT, &ds) == -1 && errno == EINVAL
+ok   read_file("/proc/sysvipc/shm") > 0 && strncmp(buf, "       key      shmid perms", 27) == 0 && strstr(buf, line) != NULL
+ok   unshare(CLONE_NEWIPC) == 0
+ok   shmctl(1, IPC_STAT, &ds) == -1 && errno == EINVAL
+ok   shmctl(0, SHM_INFO, (struct shmid_ds *)&info) == 0 && info.used_ids == 0
+ok   shmget(IPC_PRIVATE, 4096, IPC_CREAT | 0600) == 0
+ok   child_ok(in_child_ns())
+ok   child_ok(in_child(shm_child))
+PASSED

@@ -663,7 +663,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ("echo SEGOS-$((6 * 7))-OK", "SEGOS-42-OK"),
         (
             "ls /tests | grep expected | wc -l | sed 's/^/COUNT=/'",
-            "COUNT=10",
+            "COUNT=11",
         ),
         ("hello | tr a-z A-Z", "HELLO, WORLD!"),
         ("cat /proc/self/comm | tr a-z A-Z", "CAT"),
@@ -741,6 +741,19 @@ fn shell_session(img: &Path) -> Result<(), String> {
         steps.push((
             "cd /tmp && printf 'int main(void){return 7*6;}' > g.c && gcc -O2 -o g g.c; ./g; echo GCC-$?",
             "GCC-42",
+        ));
+    }
+    // Phase 8: a UTS namespace of its own (BusyBox's unshare and
+    // hostname: the name changes inside only), and System V shared memory
+    // through glibc (two attaches of one segment, from Python's ctypes).
+    steps.push((
+        "echo \"UTS-$(unshare -r -u sh -c 'hostname inner; hostname')-$(hostname)\"",
+        "UTS-inner-segos",
+    ));
+    if rootfs.join("python3").exists() {
+        steps.push((
+            "python3 -c \"import ctypes as c; l=c.CDLL(None); l.shmat.restype=c.c_void_p; i=l.shmget(0,4096,0o1600); p=l.shmat(i,None,0); c.memmove(p,b'SYSV-42',8); q=l.shmat(i,None,0); s=c.string_at(q).decode(); l.shmdt(c.c_void_p(p)); l.shmdt(c.c_void_p(q)); print(s+'-'+str(l.shmctl(i,0,None)))\"",
+            "SYSV-42-0",
         ));
     }
     // Phase 8: POSIX shared memory in /dev/shm, fontconfig, and a D-Bus

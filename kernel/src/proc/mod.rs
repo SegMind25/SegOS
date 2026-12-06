@@ -80,6 +80,10 @@ pub struct Process {
     pub net_ns: SpinLock<Arc<ns::NetNs>>,
     /// The mount table this process sees (a private copy after CLONE_NEWNS).
     pub mnt_ns: SpinLock<Arc<ns::MntNs>>,
+    /// Host and domain names (a private copy after CLONE_NEWUTS).
+    pub uts_ns: SpinLock<Arc<ns::UtsNs>>,
+    /// System V IPC objects (a new, empty set after CLONE_NEWIPC).
+    pub ipc_ns: SpinLock<Arc<ns::IpcNs>>,
     pub sigactions: SpinLock<[SigAction; signal::NSIG]>,
     pub children: SpinLock<Vec<Arc<Process>>>,
     /// Bumped and woken whenever a child changes state.
@@ -239,6 +243,11 @@ impl UserThread {
             .expect("user thread without an address space")
     }
 
+    /// The address space, unless the thread has exited and let it go.
+    pub fn try_mm(&self) -> Option<Arc<AddressSpace>> {
+        self.mm.lock().clone()
+    }
+
     /// Makes the thread exit with wait status `status` when the current
     /// system call returns.
     pub fn request_exit(&self, status: i32) {
@@ -392,6 +401,8 @@ fn new_process(
         fs: SpinLock::new(FsState::new(cwd)),
         net_ns: SpinLock::new(ns::NetNs::initial()),
         mnt_ns: SpinLock::new(ns::MntNs::initial()),
+        uts_ns: SpinLock::new(ns::UtsNs::initial()),
+        ipc_ns: SpinLock::new(ns::IpcNs::initial()),
         sigactions: SpinLock::new([SigAction::default(); signal::NSIG]),
         children: SpinLock::new(Vec::new()),
         child_events: AtomicU64::new(0),
@@ -523,8 +534,10 @@ pub mod clone_flags {
     pub const CLONE_NEWUSER: u64 = 0x1000_0000;
     pub const CLONE_NEWPID: u64 = 0x2000_0000;
     pub const CLONE_NEWNET: u64 = 0x4000_0000;
-    /// UTS, IPC and cgroup namespaces: not yet.
-    pub const UNSUPPORTED: u64 = 0x0e00_0000;
+    pub const CLONE_NEWUTS: u64 = 0x0400_0000;
+    pub const CLONE_NEWIPC: u64 = 0x0800_0000;
+    /// cgroup namespaces: not yet.
+    pub const UNSUPPORTED: u64 = 0x0200_0000;
 }
 
 /// `fork`, `vfork` and `clone`. `frame` is the parent's saved user state;
@@ -540,14 +553,20 @@ pub fn clone(
     tls: u64,
 ) -> KResult<u32> {
     use clone_flags::*;
-    if flags & UNSUPPORTED != 0 || (flags & CLONE_SIGHAND != 0 && flags & CLONE_VM == 0) {
+    if flags & UNSUPPORTED != 0
+        || (flags & CLONE_SIGHAND != 0 && flags & CLONE_VM == 0)
+        || (flags & CLONE_NEWIPC != 0 && flags & CLONE_SYSVSEM != 0)
+    {
         return Err(Errno::EINVAL);
     }
     // A new namespace cannot share the caller's thread group, and a new
     // user or mount namespace cannot share its filesystem state; the init
     // of a PID namespace cannot give itself siblings.
     let me = &t.process;
-    if (flags & (CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNS) != 0 && flags & CLONE_THREAD != 0)
+    // (Namespaces are per process here, so a thread cannot have its own
+    // UTS or IPC namespace either.)
+    let new_ns = CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC;
+    if (flags & new_ns != 0 && flags & CLONE_THREAD != 0)
         || (flags & (CLONE_NEWUSER | CLONE_NEWNS) != 0 && flags & CLONE_FS != 0)
         || (flags & CLONE_PARENT != 0 && me.pid_ns.level > 0 && me.pid_ns.reaper() == me.pid)
     {
@@ -626,6 +645,19 @@ pub fn clone(
         ns::MntNs::copy_of(&parent.mnt_ns.lock())
     } else {
         parent.mnt_ns.lock().clone()
+    };
+    // New UTS and IPC namespaces belong to the child's user namespace
+    // (the new one, with CLONE_NEWUSER).
+    let owner = child.user_ns.get_mut().clone();
+    *child.uts_ns.get_mut() = if flags & CLONE_NEWUTS != 0 {
+        ns::UtsNs::copy_of(&parent.uts_ns.lock(), &owner)
+    } else {
+        parent.uts_ns.lock().clone()
+    };
+    *child.ipc_ns.get_mut() = if flags & CLONE_NEWIPC != 0 {
+        ns::IpcNs::new(&owner)
+    } else {
+        parent.ipc_ns.lock().clone()
     };
     child.trace = AtomicU32::new(parent.trace.load(Ordering::Relaxed));
     *child.sigactions.get_mut() = *parent.sigactions.lock();

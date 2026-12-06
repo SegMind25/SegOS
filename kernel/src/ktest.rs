@@ -92,6 +92,15 @@ const TESTS: &[(&str, fn())] = &[
         "fanotify: child and ignored masks",
         crate::fs::event::fan_tests::child_and_ignored_masks,
     ),
+    (
+        "sysv shm: shmget keys, flags and sizes",
+        crate::ipc::tests::get_rules,
+    ),
+    (
+        "sysv shm: ids and removal",
+        crate::ipc::tests::ids_and_removal,
+    ),
+    ("uts: host and domain names", crate::ipc::tests::uts_names),
 ];
 
 pub fn run(boot: &'static BootInfo) -> ! {
