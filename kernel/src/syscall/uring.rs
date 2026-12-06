@@ -449,7 +449,7 @@ impl Inode for Ring {
         Err(Errno::EINVAL)
     }
     fn anon_name(&self) -> Option<&'static str> {
-        Some("anon_inode:[io_uring]")
+        Some("[io_uring]")
     }
     fn as_any(&self) -> Option<&dyn core::any::Any> {
         Some(self)
