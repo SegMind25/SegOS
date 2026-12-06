@@ -239,13 +239,15 @@ pub fn fanotify_init(ctx: &Ctx, flags: u32, event_f_flags: u32) -> KResult<u64> 
     } else {
         0
     };
-    if flags & FAN_CLOEXEC != 0 || event_f_flags & O_CLOEXEC != 0 {
+    if flags & FAN_CLOEXEC != 0 {
         oflags |= O_CLOEXEC;
     }
+    // The group is read (events) and written (permission responses);
+    // event_f_flags is for the descriptors events carry.
     install(
         ctx,
         Fanotify::create(flags & CLASS_MASK, event_f_flags),
-        access,
+        O_RDWR,
         oflags,
     )
 }
