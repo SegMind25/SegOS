@@ -193,6 +193,14 @@ pub fn build() -> Result<Userland, String> {
         expected: None,
         script: false,
     });
+    let fantest = out.join("fantest");
+    compile(&src.join("fanotify/fantest.c"), &fantest)?;
+    programs.push(Program {
+        path: "usr/bin/fantest".into(),
+        file: fantest,
+        expected: None,
+        script: false,
+    });
     let tests = src.join("tests");
     let mut names: Vec<_> = std::fs::read_dir(&tests)
         .map_err(|e| format!("cannot read {}: {e}", tests.display()))?

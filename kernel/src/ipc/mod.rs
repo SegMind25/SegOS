@@ -105,21 +105,33 @@ pub fn now_secs() -> i64 {
 
 /// The caller's credentials, as far as SysV IPC is concerned: every
 /// process runs as kernel uid and gid 0; privilege (CAP_IPC_OWNER,
-/// CAP_SYS_ADMIN) comes from being in the namespace's owner or above.
+/// CAP_SYS_ADMIN) is a capability over the namespace's owner: in the
+/// effective set in that user namespace, or all of them above it.
 pub struct Caller {
     pub user_ns: Arc<UserNs>,
     pub pid: u32,
+    /// The calling thread's effective capabilities.
+    pub effective: u64,
 }
 
 impl Caller {
+    /// Process `p`, with the calling thread's capabilities.
     pub fn of(p: &crate::proc::Process) -> Caller {
+        let effective = crate::task::try_current()
+            .and_then(|t| t.user().map(|u| u.caps.lock().effective))
+            .unwrap_or(crate::proc::cred::CAP_FULL);
         Caller {
             user_ns: p.user_ns.lock().clone(),
             pid: p.pid,
+            effective,
         }
     }
 
-    pub fn capable(&self, ns: &IpcNs) -> bool {
+    /// Whether the caller has capability `cap` over the namespace.
+    pub fn capable(&self, ns: &IpcNs, cap: u32) -> bool {
+        if Arc::ptr_eq(&self.user_ns, &ns.owner) {
+            return self.effective & crate::proc::cred::bit(cap) != 0;
+        }
         self.user_ns.is_ancestor_of(&ns.owner)
     }
 
@@ -133,13 +145,13 @@ impl Caller {
         } else {
             perm.mode
         };
-        want & !granted & 0o7 == 0 || self.capable(ns)
+        want & !granted & 0o7 == 0 || self.capable(ns, crate::proc::cred::CAP_IPC_OWNER)
     }
 
     /// Whether the caller owns the object (or is privileged): who may
     /// IPC_SET and IPC_RMID it.
     pub fn owns(&self, ns: &IpcNs, perm: &Perm) -> bool {
-        perm.uid == 0 || perm.cuid == 0 || self.capable(ns)
+        perm.uid == 0 || perm.cuid == 0 || self.capable(ns, crate::proc::cred::CAP_SYS_ADMIN)
     }
 
     pub fn view(&self, which: Ids, kid: u32) -> u32 {

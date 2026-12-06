@@ -9,7 +9,9 @@
  * their own); mount namespaces (a private mount table, a tmpfs mount
  * invisible outside it); chroot, and CLONE_FS sharing the root, working
  * directory and umask (Chromium chroots its sandbox into a dead process's
- * /proc/<pid>/fdinfo that way). `cargo xtask test` runs it on Linux and on
+ * /proc/<pid>/fdinfo that way); setns with the files /proc/<pid>/ns
+ * links lead to, their NS_GET_* ioctls, cgroup namespaces, and /proc
+ * mounted in a PID namespace (its processes, numbered as there). `cargo xtask test` runs it on Linux and on
  * SegOS; both must print exactly namespaces.expected and exit with 0. It
  * never prints an id, so the output is the same whoever runs it.
  */
@@ -27,6 +29,7 @@
 #include <string.h>
 #include <arpa/inet.h>
 #include <netinet/in.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
@@ -475,8 +478,16 @@ static void mnt_ns_child(int ready, int go)
 	CHECK(read_all("/proc/self/mounts") > 0 && strstr(bigbuf, mnt_dir) != NULL);
 	/* Hold the mount in place until the parent has looked at its own
 	 * table and at ours through /proc/<pid>/mounts. */
-	CHECK(write(ready, &c, 1) == 1);
-	CHECK(read(go, &c, 1) == 1);
+	CHECK(ready >= 0);
+	/* (Printed first: the parent prints once this arrives.) */
+	if (write(ready, &c, 1) != 1) {
+		printf("FAIL write(ready, &c, 1) == 1\n");
+		failures++;
+	}
+	/* (Not printed: it races with the parent's next line. The exit
+	 * status reports it.) */
+	if (read(go, &c, 1) != 1)
+		failures++;
 }
 
 static void mount_ns(void)
@@ -506,6 +517,267 @@ static void mount_ns(void)
 	int status = 0;
 	CHECK(waitpid(pid, &status, 0) == pid);
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+}
+
+/* --- setns and namespace files ------------------------------------- */
+
+#define NS_GET_USERNS 0xb701
+#define NS_GET_PARENT 0xb702
+#define NS_GET_NSTYPE 0xb703
+#define NS_GET_OWNER_UID 0xb704
+#ifndef CLONE_NEWCGROUP
+#define CLONE_NEWCGROUP 0x02000000
+#endif
+
+static int open_ns(const char *name)
+{
+	char path[64];
+	snprintf(path, sizeof path, "/proc/self/ns/%s", name);
+	return open(path, O_RDONLY | O_CLOEXEC);
+}
+
+/* The inode number /proc/self/ns/<name> shows ("uts:[N]"). */
+static unsigned long link_ino(const char *name)
+{
+	char l[64];
+	ns_link(name, l, sizeof l);
+	char *b = strchr(l, '[');
+	return b ? strtoul(b + 1, NULL, 10) : 0;
+}
+
+static unsigned long fd_ino(int fd)
+{
+	struct stat st;
+	return fstat(fd, &st) == 0 ? (unsigned long)st.st_ino : 1;
+}
+
+static int become_root(void)
+{
+	char line[64];
+	if (unshare(CLONE_NEWUSER) != 0)
+		return -1;
+	snprintf(line, sizeof line, "0 %u 1", outer_uid);
+	if (write_file("/proc/self/uid_map", line) != 0 ||
+	    write_file("/proc/self/setgroups", "deny") != 0)
+		return -1;
+	snprintf(line, sizeof line, "0 %u 1", outer_gid);
+	return write_file("/proc/self/gid_map", line);
+}
+
+static int host_is(const char *name)
+{
+	char h[64] = "";
+	return gethostname(h, sizeof h) == 0 && strcmp(h, name) == 0;
+}
+
+/* Inside a PID namespace (pid 1): a namespace above it cannot be
+ * joined, even its own creator's. */
+static int above_fd = -1;
+
+static void pid_below(void)
+{
+	CHECK(getpid() == 1);
+	CHECK(setns(above_fd, CLONE_NEWPID) == -1 && errno == EINVAL);
+}
+
+static void pid_init(void)
+{
+	char a[64], b[64];
+	above_fd = open_ns("pid");
+	CHECK(above_fd >= 0 && unshare(CLONE_NEWPID) == 0);
+	CHECK(in_child(pid_below) == 0);
+	/* Back to its own namespace for later children. */
+	CHECK(setns(above_fd, CLONE_NEWPID) == 0);
+	ns_link("pid", a, sizeof a);
+	ns_link("pid_for_children", b, sizeof b);
+	CHECK(strcmp(a, b) == 0);
+}
+
+static void setns_child(void)
+{
+	int ready[2], go[2];
+	char c, path[64];
+	if (pipe(ready) || pipe(go))
+		_exit(2);
+	fflush(stdout);
+	pid_t pid = fork();
+	if (pid == 0) {
+		if (unshare(CLONE_NEWUSER) != 0)
+			_exit(2);
+		if (write(ready[1], "r", 1) != 1 || read(go[0], &c, 1) != 1)
+			_exit(3);
+		_exit(0);
+	}
+	CHECK(read(ready[0], &c, 1) == 1);
+	snprintf(path, sizeof path, "/proc/%d/ns/user", pid);
+	int u = open(path, O_RDONLY);
+	CHECK(u >= 0 && ioctl(u, NS_GET_NSTYPE) == CLONE_NEWUSER);
+	CHECK(write(go[1], "g", 1) == 1);
+	CHECK(waitpid(pid, NULL, 0) == pid);
+	/* Its child's namespace, where it has every capability, outlives
+	 * the child while the descriptor holds it. */
+	CHECK(setns(u, CLONE_NEWUSER) == 0);
+	CHECK(getuid() == 65534 && fd_ino(u) == link_ino("user"));
+	close(u);
+}
+
+static void setns_test(void)
+{
+	struct stat st, proc;
+	int uts0 = open_ns("uts"), user0 = open_ns("user"), ipc0 = open_ns("ipc");
+	int mnt0 = open_ns("mnt"), net0 = open_ns("net"), cg0 = open_ns("cgroup");
+	CHECK(uts0 >= 0 && user0 >= 0 && ipc0 >= 0 && mnt0 >= 0 && net0 >= 0 && cg0 >= 0);
+	/* A namespace file: read-only, its inode number the namespace's, on
+	 * a file system of its own. */
+	CHECK(fstat(uts0, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 07777) == 0444);
+	CHECK(st.st_ino == link_ino("uts") && fd_ino(user0) == link_ino("user"));
+	CHECK(fd_ino(cg0) == link_ino("cgroup") && fd_ino(net0) == link_ino("net"));
+	CHECK(stat("/proc/self", &proc) == 0 && proc.st_dev != st.st_dev);
+	CHECK(fstat(ipc0, &proc) == 0 && proc.st_dev == st.st_dev);
+	CHECK(stat("/proc/self/ns/ipc", &st) == 0 && st.st_ino == link_ino("ipc"));
+	CHECK(read(uts0, buf, 1) == -1 && errno == EINVAL);
+	CHECK(ioctl(uts0, NS_GET_NSTYPE) == CLONE_NEWUTS);
+	CHECK(ioctl(cg0, NS_GET_NSTYPE) == CLONE_NEWCGROUP);
+	CHECK(ioctl(mnt0, NS_GET_NSTYPE) == CLONE_NEWNS);
+	CHECK(ioctl(uts0, NS_GET_PARENT) == -1 && errno == EINVAL);
+	CHECK(ioctl(user0, NS_GET_PARENT) == -1 && errno == EPERM);
+	int owner = ioctl(uts0, NS_GET_USERNS);
+	CHECK(owner >= 0 && fd_ino(owner) == link_ino("user"));
+	CHECK(fcntl(owner, F_GETFD) == FD_CLOEXEC);
+	close(owner);
+	CHECK(read_file("/proc/self/cgroup") > 0);
+	/* Not a namespace file, a closed descriptor, the wrong kind, one's
+	 * own user namespace. */
+	int f = open("/proc/self/stat", O_RDONLY);
+	CHECK(setns(f, 0) == -1 && errno == EINVAL);
+	close(f);
+	CHECK(setns(999, 0) == -1 && errno == EBADF);
+	CHECK(setns(uts0, CLONE_NEWIPC) == -1 && errno == EINVAL);
+	CHECK(setns(uts0, 1) == -1 && errno == EINVAL);
+	CHECK(setns(user0, CLONE_NEWUSER) == -1 && errno == EINVAL);
+
+	CHECK(become_root() == 0);
+	/* Owned further up: out of reach. */
+	CHECK(setns(uts0, CLONE_NEWUTS) == -1 && errno == EPERM);
+	CHECK(setns(ipc0, 0) == -1 && errno == EPERM);
+	CHECK(setns(mnt0, CLONE_NEWNS) == -1 && errno == EPERM);
+	CHECK(setns(net0, CLONE_NEWNET) == -1 && errno == EPERM);
+	CHECK(setns(cg0, CLONE_NEWCGROUP) == -1 && errno == EPERM);
+	CHECK(setns(user0, CLONE_NEWUSER) == -1 && errno == EPERM);
+	CHECK(ioctl(uts0, NS_GET_USERNS) == -1 && errno == EPERM);
+	int user1 = open_ns("user");
+	unsigned uid = 7;
+	CHECK(ioctl(user1, NS_GET_OWNER_UID, &uid) == 0 && uid == 0);
+	CHECK(ioctl(user1, NS_GET_PARENT) == -1 && errno == EPERM);
+	CHECK(ioctl(uts0, NS_GET_OWNER_UID, &uid) == -1 && errno == EINVAL);
+
+	/* UTS: two namespaces of our own, joined in turn. */
+	CHECK(unshare(CLONE_NEWUTS) == 0 && sethostname("one", 3) == 0);
+	int uts1 = open_ns("uts");
+	CHECK(unshare(CLONE_NEWUTS) == 0 && sethostname("two", 3) == 0);
+	int uts2 = open_ns("uts");
+	CHECK(setns(uts1, CLONE_NEWUTS) == 0 && host_is("one"));
+	CHECK(fd_ino(uts1) == link_ino("uts"));
+	CHECK(setns(uts2, 0) == 0 && host_is("two"));
+	owner = ioctl(uts1, NS_GET_USERNS);
+	CHECK(owner >= 0 && fd_ino(owner) == fd_ino(user1));
+	close(owner);
+
+	/* IPC, network and cgroup namespaces. */
+	CHECK(unshare(CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWCGROUP) == 0);
+	int ipc1 = open_ns("ipc"), net1 = open_ns("net"), cg1 = open_ns("cgroup");
+	CHECK(fd_ino(ipc1) != fd_ino(ipc0) && fd_ino(cg1) != fd_ino(cg0));
+	CHECK(read_file("/proc/self/cgroup") > 0);
+	CHECK(unshare(CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWCGROUP) == 0);
+	CHECK(setns(ipc1, CLONE_NEWIPC) == 0 && fd_ino(ipc1) == link_ino("ipc"));
+	CHECK(setns(net1, CLONE_NEWNET) == 0 && fd_ino(net1) == link_ino("net"));
+	CHECK(setns(cg1, CLONE_NEWCGROUP) == 0 && fd_ino(cg1) == link_ino("cgroup"));
+
+	/* Mount: joining one moves us to its root. */
+	CHECK(unshare(CLONE_NEWNS) == 0);
+	int mnt1 = open_ns("mnt");
+	CHECK(unshare(CLONE_NEWNS) == 0 && chdir("/tmp") == 0);
+	CHECK(setns(mnt1, CLONE_NEWNS) == 0 && fd_ino(mnt1) == link_ino("mnt"));
+	CHECK(getcwd(buf, sizeof buf) && strcmp(buf, "/") == 0);
+
+	/* User: a child's namespace. */
+	setns_child();
+
+	/* PID: our own namespace and the ones below it only (last: the
+	 * namespace ends with its init). */
+	CHECK(unshare(CLONE_NEWPID) == 0);
+	CHECK(in_child(pid_init) == 0);
+}
+
+/* --- /proc mounted in a PID namespace ------------------------------- */
+
+#include <dirent.h>
+
+/* How many processes a proc mount at `dir` lists. */
+static int count_pids(const char *d)
+{
+	DIR *dp = opendir(d);
+	if (!dp)
+		return -1;
+	int n = 0;
+	struct dirent *e;
+	while ((e = readdir(dp)))
+		n += e->d_name[0] >= '1' && e->d_name[0] <= '9';
+	closedir(dp);
+	return n;
+}
+
+static void proc_init(void)
+{
+	char path[128], l[32];
+	int p[2];
+	CHECK(getpid() == 1 && pipe(p) == 0);
+	CHECK(unshare(CLONE_NEWNS) == 0);
+	CHECK(mount("proc", mnt_dir, "proc", 0, NULL) == 0);
+	snprintf(path, sizeof path, "%s/self", mnt_dir);
+	ssize_t n = readlink(path, l, sizeof l - 1);
+	l[n > 0 ? n : 0] = 0;
+	CHECK(strcmp(l, "1") == 0);
+	/* The system's /proc still numbers us as the system does. */
+	n = readlink("/proc/self", l, sizeof l - 1);
+	l[n > 0 ? n : 0] = 0;
+	CHECK(n > 0 && strcmp(l, "1") != 0);
+	CHECK(count_pids(mnt_dir) == 1);
+	fflush(stdout);
+	pid_t kid = fork();
+	if (kid == 0) {
+		char c;
+		close(p[1]);
+		_exit(read(p[0], &c, 1) == 0 ? 0 : 1);
+	}
+	CHECK(kid == 2 && count_pids(mnt_dir) == 2);
+	snprintf(path, sizeof path, "%s/2/stat", mnt_dir);
+	int fd = open(path, O_RDONLY);
+	n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+	buf[n > 0 ? n : 0] = 0;
+	int pid = 0, ppid = 0;
+	char state;
+	CHECK(sscanf(buf, "%d (%*[^)]) %c %d", &pid, &state, &ppid) == 3 && pid == 2 && ppid == 1);
+	close(fd);
+	snprintf(path, sizeof path, "%s/2/status", mnt_dir);
+	fd = open(path, O_RDONLY);
+	n = fd >= 0 ? read(fd, buf, sizeof buf - 1) : -1;
+	buf[n > 0 ? n : 0] = 0;
+	CHECK(strstr(buf, "\nPid:\t2\n") && strstr(buf, "\nPPid:\t1\n"));
+	close(fd);
+	snprintf(path, sizeof path, "%s/2/task/2", mnt_dir);
+	CHECK(access(path, F_OK) == 0);
+	close(p[1]);
+	CHECK(waitpid(kid, NULL, 0) == kid);
+	CHECK(count_pids(mnt_dir) == 1);
+	CHECK(umount(mnt_dir) == 0);
+}
+
+static void proc_mount(void)
+{
+	CHECK(become_root() == 0);
+	CHECK(unshare(CLONE_NEWPID) == 0);
+	CHECK(in_child(proc_init) == 0);
 }
 
 int main(void)
@@ -539,6 +811,12 @@ int main(void)
 	status = in_child(chroot_fs);
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 	status = in_child(chromium_chroot);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	section("setns");
+	status = in_child(setns_test);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	section("proc in a pid namespace");
+	status = in_child(proc_mount);
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 	unlink(file);
 	rmdir(dir);

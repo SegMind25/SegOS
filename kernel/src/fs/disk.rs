@@ -65,7 +65,11 @@ pub fn mount_root() -> Option<alloc::string::String> {
         }
         let mut extra: alloc::vec::Vec<(&str, &str, Arc<dyn Inode>)> = alloc::vec![
             ("dev", "devtmpfs", super::dev_dir()),
-            ("proc", "proc", super::procfs::root(&root)),
+            (
+                "proc",
+                "proc",
+                super::procfs::root(&root, crate::proc::ns::PidNs::initial())
+            ),
             ("tmp", "tmpfs", super::tmpfs::Dir::new_root(0o1777)),
             ("run", "tmpfs", super::tmpfs::Dir::new_root(0o755)),
             ("sys", "sysfs", super::sysfs::create()),

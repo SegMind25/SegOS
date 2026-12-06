@@ -335,6 +335,7 @@ pub(crate) mod tests {
         Caller {
             user_ns: UserNs::initial(),
             pid: 0,
+            effective: crate::proc::cred::CAP_FULL,
         }
     }
 

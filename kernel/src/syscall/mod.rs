@@ -12,6 +12,7 @@ mod ipc;
 mod mem;
 mod net;
 mod process;
+pub(crate) mod uring;
 
 use crate::abi::{AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_NOFOLLOW, Errno, KResult};
 use crate::hal::idt::TrapFrame;
@@ -339,6 +340,8 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         138 => fs::statfs(ctx, a[0], a[1], true),
         140 | 141 => Ok(0), // getpriority, setpriority: everyone at nice 0
         157 => info::prctl(ctx, a),
+        125 => info::capget(ctx, a[0], a[1]),
+        126 => info::capset(ctx, a[0], a[1]),
         317 => process::seccomp(ctx, a[0] as u32, a[1] as u32, a[2]),
         158 => process::arch_prctl(ctx, a[0] as u32, a[1]),
         162 => {
@@ -387,6 +390,10 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         270 => fs::select(ctx, a[0] as i32, [a[1], a[2], a[3]], a[4], Some(a[5])),
         271 => fs::ppoll(ctx, a[0], a[1], a[2], a[3]),
         272 => process::unshare(ctx, a[0]),
+        308 => process::setns(ctx, a[0] as i32, a[1] as i32),
+        425 => uring::setup(ctx, a[0] as u32, a[1]),
+        426 => uring::enter(ctx, a[0] as i32, a[1] as u32, a[2] as u32, a[3] as u32),
+        427 => uring::register(ctx, a[0] as i32, a[1] as u32, a[2], a[3] as u32),
         273 => process::set_robust_list(ctx, a[0], a[1]),
         274 => process::get_robust_list(ctx, a[0] as u32, a[1], a[2]),
         // Event descriptors.

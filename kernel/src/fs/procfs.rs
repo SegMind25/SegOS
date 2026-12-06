@@ -7,7 +7,7 @@
 
 use super::{FileType, Inode, path_of};
 use crate::abi::{Errno, KResult};
-use crate::proc::ns::{Ids, UserNs};
+use crate::proc::ns::{Ids, PidNs, UserNs};
 use crate::proc::{self, Process, RunState};
 use alloc::boxed::Box;
 use alloc::format;
@@ -151,43 +151,40 @@ fn setgroups_file(pid: u32, ino: u64, parent: &Arc<dyn Inode>) -> Arc<dyn Inode>
     })
 }
 
-/// `/proc/<pid>/ns`: links naming the process's namespaces.
+/// `/proc/<pid>/ns`: links naming the process's namespaces. Following
+/// one reaches the namespace file itself (as a "magic" link does), which
+/// `setns` takes.
 fn ns_dir(pid: u32, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
+    use super::nsfs::{Ns, NsFile};
     GenDir::create(ino_of(pid, 0x23), Arc::downgrade(parent), move |_| {
-        let entry = |name: &str, item: u64, f: fn(&Process) -> KResult<String>| {
-            let l = link(ino_of(pid, item), move || f(&*process(pid)?));
+        let entry = |name: &str, item: u64, f: fn(&Process) -> KResult<Ns>| {
+            let ns = process(pid).and_then(|p| f(&p));
+            let target = ns.as_ref().map(Ns::link_text).map_err(|e| *e);
+            let l: Arc<dyn Inode> = Arc::new(Link {
+                ino: ino_of(pid, item),
+                target: Box::new(move || target.clone()),
+                inode: ns.ok().map(NsFile::create),
+            });
             (String::from(name), l)
         };
         alloc::vec![
-            entry("pid", 0x24, |p| Ok(format!("pid:[{}]", p.pid_ns.ino))),
+            entry("cgroup", 0x2c, |p| Ok(Ns::Cgroup(
+                p.cgroup_ns.lock().clone()
+            ))),
+            entry("ipc", 0x2b, |p| Ok(Ns::Ipc(p.ipc_ns.lock().clone()))),
+            entry("mnt", 0x28, |p| Ok(Ns::Mnt(p.mnt_ns.lock().clone()))),
+            entry("net", 0x27, |p| Ok(Ns::Net(p.net_ns.lock().clone()))),
+            entry("pid", 0x24, |p| Ok(Ns::Pid(p.pid_ns.clone()))),
             // Unreadable until the namespace's init exists.
             entry("pid_for_children", 0x25, |p| {
                 let ns = p.child_pid_ns.lock().clone();
                 if ns.reaper() == 0 {
                     return Err(Errno::ENOENT);
                 }
-                Ok(format!("pid:[{}]", ns.ino))
+                Ok(Ns::Pid(ns))
             }),
-            entry("net", 0x27, |p| Ok(format!(
-                "net:[{}]",
-                p.net_ns.lock().ino
-            ))),
-            entry("mnt", 0x28, |p| Ok(format!(
-                "mnt:[{}]",
-                p.mnt_ns.lock().ino
-            ))),
-            entry("user", 0x26, |p| Ok(format!(
-                "user:[{}]",
-                p.user_ns.lock().ino
-            ))),
-            entry("uts", 0x2a, |p| Ok(format!(
-                "uts:[{}]",
-                p.uts_ns.lock().ino
-            ))),
-            entry("ipc", 0x2b, |p| Ok(format!(
-                "ipc:[{}]",
-                p.ipc_ns.lock().ino
-            ))),
+            entry("user", 0x26, |p| Ok(Ns::User(p.user_ns.lock().clone()))),
+            entry("uts", 0x2a, |p| Ok(Ns::Uts(p.uts_ns.lock().clone()))),
         ]
     })
 }
@@ -310,17 +307,21 @@ fn link(ino: u64, target: impl Fn() -> KResult<String> + Send + Sync + 'static) 
     })
 }
 
-/// `/proc`, a child of `root`.
-pub fn root(root: &Arc<dyn Inode>) -> Arc<dyn Inode> {
-    GenDir::create(INO_BASE | 1, Arc::downgrade(root), |me| {
+/// `/proc`, a child of `root`, showing the processes of PID namespace
+/// `ns` (the mounter's), numbered as they are there.
+pub fn root(root: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> {
+    GenDir::create(INO_BASE | 1, Arc::downgrade(root), move |me| {
+        let self_ns = ns.clone();
         let mut v: Vec<(String, Arc<dyn Inode>)> = alloc::vec![
             (
                 "self".into(),
-                link(INO_BASE | 2, || {
+                link(INO_BASE | 2, move || {
                     let t = crate::task::current();
-                    t.user()
-                        .map(|u| u.process.pid.to_string())
-                        .ok_or(Errno::ENOENT)
+                    let nr = t.user().map_or(0, |u| self_ns.nr(u.process.pid));
+                    if nr == 0 {
+                        return Err(Errno::ENOENT);
+                    }
+                    Ok(nr.to_string())
                 })
             ),
             ("meminfo".into(), file(INO_BASE | 3, me, meminfo)),
@@ -364,8 +365,10 @@ pub fn root(root: &Arc<dyn Inode>) -> Arc<dyn Inode> {
             ("sysvipc".into(), sysvipc_dir(me)),
         ];
         for p in proc::all() {
-            let pid = p.pid;
-            v.push((pid.to_string(), pid_dir(pid, me)));
+            let nr = ns.nr(p.pid);
+            if nr != 0 {
+                v.push((nr.to_string(), pid_dir(p.pid, me, ns.clone())));
+            }
         }
         v
     })
@@ -417,6 +420,13 @@ fn sys_dir(proc_dir: &Arc<dyn Inode>) -> Arc<dyn Inode> {
                     (
                         "msgmnb".into(),
                         file(INO_BASE | 30, k, || format!("{MSGMNB}\n"))
+                    ),
+                    (
+                        "cap_last_cap".into(),
+                        file(INO_BASE | 34, k, || format!(
+                            "{}\n",
+                            crate::proc::cred::CAP_LAST_CAP
+                        ))
                     ),
                     (
                         "msgmni".into(),
@@ -708,7 +718,7 @@ fn state_char(p: &Process) -> char {
     }
 }
 
-fn pid_stat(p: &Process) -> String {
+fn pid_stat(p: &Process, ns: &PidNs) -> String {
     let start = p.start_ns / 10_000_000;
     let tty = if p.has_ctty.load(Ordering::Relaxed) {
         0x501
@@ -722,25 +732,25 @@ fn pid_stat(p: &Process) -> String {
     format!(
         "{} ({}) {} {} {} {} {tty} -1 4194304 0 0 0 0 0 0 0 0 20 0 {threads} 0 {start} {vsize} 0 \
          18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
-        p.pid,
+        ns.nr(p.pid),
         p.name.lock().as_str(),
         state_char(p),
-        p.ppid.load(Ordering::Relaxed),
-        p.pgid(),
-        p.sid(),
+        ns.nr(p.ppid.load(Ordering::Relaxed)),
+        ns.nr(p.pgid()),
+        ns.nr(p.sid()),
         threads = p.thread_count().max(1),
     )
 }
 
-fn pid_status(p: &Process) -> String {
+fn pid_status(p: &Process, ns: &PidNs) -> String {
     let state = match state_char(p) {
         'R' => "R (running)",
         'T' => "T (stopped)",
         'Z' => "Z (zombie)",
         _ => "S (sleeping)",
     };
-    // The main (oldest) thread's restrictions.
-    let (nnp, seccomp) = p
+    // The main (oldest) thread's restrictions and capabilities.
+    let (nnp, seccomp, caps) = p
         .threads()
         .first()
         .and_then(|t| {
@@ -748,19 +758,26 @@ fn pid_status(p: &Process) -> String {
                 (
                     u.no_new_privs.load(Ordering::Relaxed) as u32,
                     u.seccomp_mode.load(Ordering::Relaxed),
+                    *u.caps.lock(),
                 )
             })
         })
-        .unwrap_or((0, 0));
+        .unwrap_or((0, 0, crate::proc::cred::Caps::full()));
     format!(
         "Name:\t{}\nUmask:\t{:04o}\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{}\n\
          Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nThreads:\t{}\n\
-         NoNewPrivs:\t{nnp}\nSeccomp:\t{seccomp}\n",
+         CapInh:\t{:016x}\nCapPrm:\t{:016x}\nCapEff:\t{:016x}\nCapBnd:\t{:016x}\n\
+         CapAmb:\t{:016x}\nNoNewPrivs:\t{nnp}\nSeccomp:\t{seccomp}\n",
         p.name.lock().as_str(),
         p.fs().umask.load(Ordering::Relaxed),
-        p.ppid.load(Ordering::Relaxed),
+        ns.nr(p.ppid.load(Ordering::Relaxed)),
         p.thread_count().max(1),
-        pid = p.pid,
+        caps.inheritable,
+        caps.permitted,
+        caps.effective,
+        caps.bounding,
+        caps.ambient,
+        pid = ns.nr(p.pid),
     )
 }
 
@@ -826,13 +843,19 @@ fn fd_target(f: &super::File) -> String {
     }
 }
 
-fn pid_dir(pid: u32, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
+/// `/proc/<pid>` for the process with kernel id `pid`; ids in it are as
+/// `ns` (the mount's PID namespace) numbers them.
+fn pid_dir(pid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> {
     GenDir::create(ino_of(pid, 1), Arc::downgrade(parent), move |me| {
         let with =
             |f: fn(&Process) -> String| move || process(pid).map(|p| f(&p)).unwrap_or_default();
+        let in_ns = |f: fn(&Process, &PidNs) -> String| {
+            let ns = ns.clone();
+            move || process(pid).map(|p| f(&p, &ns)).unwrap_or_default()
+        };
         alloc::vec![
-            ("stat".into(), file(ino_of(pid, 2), me, with(pid_stat))),
-            ("status".into(), file(ino_of(pid, 3), me, with(pid_status))),
+            ("stat".into(), file(ino_of(pid, 2), me, in_ns(pid_stat))),
+            ("status".into(), file(ino_of(pid, 3), me, in_ns(pid_status))),
             (
                 "cmdline".into(),
                 file(
@@ -865,7 +888,7 @@ fn pid_dir(pid: u32, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
                 link(ino_of(pid, 7), move || Ok(path_of(&process(pid)?.cwd())))
             ),
             ("fd".into(), fd_dir(pid, me)),
-            ("task".into(), task_dir(pid, me)),
+            ("task".into(), task_dir(pid, me, ns.clone())),
             ("maps".into(), file(ino_of(pid, 0x10), me, with(pid_maps))),
             (
                 "mounts".into(),
@@ -885,6 +908,12 @@ fn pid_dir(pid: u32, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
             ),
             ("ns".into(), ns_dir(pid, me)),
             ("fdinfo".into(), fdinfo_dir(pid, me)),
+            // One cgroup (the root of the unified hierarchy), which every
+            // cgroup namespace sees as `/`.
+            (
+                "cgroup".into(),
+                file(ino_of(pid, 0x2d), me, with(|_| String::from("0::/\n")))
+            ),
         ]
     })
 }
@@ -898,46 +927,52 @@ fn tids(p: &Process) -> Vec<u32> {
 }
 
 /// `/proc/<pid>/task`: a directory per thread.
-fn task_dir(pid: u32, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
+fn task_dir(pid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> {
     GenDir::create(ino_of(pid, 9), Arc::downgrade(parent), move |me| {
         let Ok(p) = process(pid) else {
             return Vec::new();
         };
         tids(&p)
             .into_iter()
-            .map(|tid| (tid.to_string(), thread_dir(pid, tid, me)))
+            .filter(|&tid| ns.nr(tid) != 0)
+            .map(|tid| (ns.nr(tid).to_string(), thread_dir(pid, tid, me, ns.clone())))
             .collect()
     })
 }
 
 /// `/proc/<pid>/task/<tid>`: the thread's stat, status and comm (the
 /// process's, with the thread's id).
-fn thread_dir(pid: u32, tid: u32, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
+fn thread_dir(pid: u32, tid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> {
     GenDir::create(ino_of(tid, 10), Arc::downgrade(parent), move |me| {
         let alive = move || {
             process(pid)
                 .ok()
                 .filter(|p| tids(p).contains(&tid) || tid == pid)
         };
+        let (nr_pid, nr_tid) = (ns.nr(pid), ns.nr(tid));
+        let (ns1, ns2) = (ns.clone(), ns.clone());
         let replace_pid = move |text: String| {
             // The first field of stat, and the Pid: line of status.
-            if let Some(rest) = text.strip_prefix(&format!("{pid} (")) {
-                format!("{tid} ({rest}")
+            if let Some(rest) = text.strip_prefix(&format!("{nr_pid} (")) {
+                format!("{nr_tid} ({rest}")
             } else {
-                text.replace(&format!("\nPid:\t{pid}\n"), &format!("\nPid:\t{tid}\n"))
+                text.replace(
+                    &format!("\nPid:\t{nr_pid}\n"),
+                    &format!("\nPid:\t{nr_tid}\n"),
+                )
             }
         };
         alloc::vec![
             (
                 "stat".into(),
                 file(ino_of(tid, 11), me, move || alive()
-                    .map(|p| replace_pid(pid_stat(&p)))
+                    .map(|p| replace_pid(pid_stat(&p, &ns1)))
                     .unwrap_or_default())
             ),
             (
                 "status".into(),
                 file(ino_of(tid, 12), me, move || alive()
-                    .map(|p| replace_pid(pid_status(&p)))
+                    .map(|p| replace_pid(pid_status(&p, &ns2)))
                     .unwrap_or_default())
             ),
             (

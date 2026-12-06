@@ -31,6 +31,7 @@ const USER_INIT_INO: u64 = 0xeffffffd;
 const PID_INIT_INO: u64 = 0xeffffffc;
 const UTS_INIT_INO: u64 = 0xeffffffe;
 const IPC_INIT_INO: u64 = 0xefffffff;
+const CGROUP_INIT_INO: u64 = 0xeffffffb;
 /// Later namespaces are numbered from here on, as Linux's are.
 static NEXT_INO: AtomicU64 = AtomicU64::new(0xf000_0000);
 
@@ -300,6 +301,8 @@ impl UserNs {
 /// own.
 pub struct NetNs {
     pub ino: u64,
+    /// The user namespace it was created in (setns needs privilege there).
+    pub owner: Arc<UserNs>,
     initial: bool,
 }
 
@@ -312,15 +315,17 @@ impl NetNs {
             .get_or_insert_with(|| {
                 Arc::new(NetNs {
                     ino: new_ino(),
+                    owner: UserNs::initial(),
                     initial: true,
                 })
             })
             .clone()
     }
 
-    pub fn new() -> Arc<NetNs> {
+    pub fn new(owner: &Arc<UserNs>) -> Arc<NetNs> {
         Arc::new(NetNs {
             ino: new_ino(),
+            owner: owner.clone(),
             initial: false,
         })
     }
@@ -344,6 +349,7 @@ pub fn current_net() -> Arc<NetNs> {
 /// isolation `unshare(CLONE_NEWNS)` gives a browser sandbox.
 pub struct MntNs {
     pub ino: u64,
+    pub owner: Arc<UserNs>,
     pub(crate) mounts: SpinLock<Vec<Arc<Mount>>>,
 }
 
@@ -356,6 +362,7 @@ impl MntNs {
             .get_or_insert_with(|| {
                 Arc::new(MntNs {
                     ino: new_ino(),
+                    owner: UserNs::initial(),
                     mounts: SpinLock::new(Vec::new()),
                 })
             })
@@ -365,9 +372,10 @@ impl MntNs {
     /// A new namespace with a copy of `from`'s mount table. `Mount`s are
     /// immutable: later additions and removals only touch this namespace's
     /// vector, so the two views diverge from here.
-    pub fn copy_of(from: &Arc<MntNs>) -> Arc<MntNs> {
+    pub fn copy_of(from: &Arc<MntNs>, owner: &Arc<UserNs>) -> Arc<MntNs> {
         Arc::new(MntNs {
             ino: new_ino(),
+            owner: owner.clone(),
             mounts: SpinLock::new(from.mounts.lock().clone()),
         })
     }
@@ -462,6 +470,37 @@ pub fn current_uts() -> Arc<UtsNs> {
         .unwrap_or_else(UtsNs::initial)
 }
 
+/// A cgroup namespace. There is one cgroup here (the root of the
+/// unified hierarchy), so a namespace only changes what
+/// `/proc/<pid>/ns/cgroup` names: every process sees itself in `/`.
+pub struct CgroupNs {
+    pub ino: u64,
+    pub owner: Arc<UserNs>,
+}
+
+static INIT_CGROUP: SpinLock<Option<Arc<CgroupNs>>> = SpinLock::new(None);
+
+impl CgroupNs {
+    pub fn initial() -> Arc<CgroupNs> {
+        INIT_CGROUP
+            .lock()
+            .get_or_insert_with(|| {
+                Arc::new(CgroupNs {
+                    ino: CGROUP_INIT_INO,
+                    owner: UserNs::initial(),
+                })
+            })
+            .clone()
+    }
+
+    pub fn new(owner: &Arc<UserNs>) -> Arc<CgroupNs> {
+        Arc::new(CgroupNs {
+            ino: new_ino(),
+            owner: owner.clone(),
+        })
+    }
+}
+
 /// An IPC namespace: its own System V IPC objects (shared memory
 /// segments, semaphore sets, message queues). Privilege over `owner`
 /// stands in for CAP_IPC_OWNER.
@@ -512,6 +551,7 @@ pub struct PidNs {
     pub level: u32,
     pub parent: Option<Arc<PidNs>>,
     pub ino: u64,
+    pub owner: Arc<UserNs>,
     inner: SpinLock<PidNsInner>,
 }
 
@@ -536,13 +576,14 @@ impl PidNs {
                     level: 0,
                     parent: None,
                     ino: PID_INIT_INO,
+                    owner: UserNs::initial(),
                     inner: SpinLock::new(PidNsInner::default()),
                 })
             })
             .clone()
     }
 
-    pub fn new(parent: &Arc<PidNs>) -> KResult<Arc<PidNs>> {
+    pub fn new(parent: &Arc<PidNs>, owner: &Arc<UserNs>) -> KResult<Arc<PidNs>> {
         if parent.level >= MAX_LEVEL {
             return Err(Errno::ENOSPC);
         }
@@ -550,6 +591,7 @@ impl PidNs {
             level: parent.level + 1,
             parent: Some(parent.clone()),
             ino: new_ino(),
+            owner: owner.clone(),
             inner: SpinLock::new(PidNsInner {
                 next: 1,
                 ..Default::default()

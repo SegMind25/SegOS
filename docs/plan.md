@@ -477,8 +477,33 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    MSG_NOERROR, MSG_COPY) and `msgctl`. `/proc/sysvipc/{sem,msg}` and
    `/proc/sys/kernel/{sem,msgmax,msgmnb,msgmni}` are there.
    `userland/tests/sysvipc.c` prints the same on Linux, as root or not,
-   and on SegOS. Not yet: cgroup namespaces (EINVAL), `setns`, `/proc`
-   mounted per PID namespace, capabilities (everything is root). **`/dev/shm`**, **fontconfig**
+   and on SegOS. **`setns` and namespace files** (`fs/nsfs.rs`): the
+   `/proc/<pid>/ns/*` links lead to files of their own (regular, 0444,
+   on nsfs, inode number the namespace's), which `setns` joins with
+   Linux's rules (privilege over the owner, a user namespace never one's
+   own, a PID namespace only at or below one's own, a mount namespace
+   moving the root and working directory to its root) and which answer
+   NS_GET_USERNS, NS_GET_PARENT, NS_GET_NSTYPE and NS_GET_OWNER_UID.
+   **Cgroup namespaces** (CLONE_NEWCGROUP): there is one cgroup, so a
+   namespace only changes what `/proc/<pid>/ns/cgroup` names, and
+   `/proc/<pid>/cgroup` reads `0::/`. **`/proc` per PID namespace**: a
+   proc mount shows the mounter's PID namespace: only its processes,
+   numbered (directory names, `self`, `task/`, the ids in `stat` and
+   `status`) as there, as `unshare -pf --mount-proc` expects.
+   `tests/namespaces` covers all three. Namespaces belong to processes
+   here, not threads. **Capabilities** (`proc/cred.rs`): every thread has
+   Linux's five sets; `capget` and `capset` (versions 1 to 3, the subset
+   rules), PR_CAPBSET_READ/DROP, PR_CAP_AMBIENT, keepcaps and securebits,
+   the `Cap*` lines of `/proc/<pid>/status` and
+   `/proc/sys/kernel/cap_last_cap`. A capability counts in one's own user
+   namespace when it is effective, and below it always; entering a user
+   namespace gives every capability, and execve recomputes the sets as
+   for root (or keeps only the ambient set where uid 0 is not mapped).
+   New namespaces, `setns`, `mount`, `chroot`, `sethostname`, SysV IPC
+   overrides and seccomp filters without no_new_privs check them.
+   `userland/tests/caps.c` prints the same on Linux and SegOS. Ids still
+   never change (every process is kernel uid 0), so file permissions are
+   not checked. **`/dev/shm`**, **fontconfig**
    and **D-Bus**: the shell session creates POSIX shared memory from
    Python, `fc-match` finds DejaVu Sans, and `dbus-run-session` starts
    Ubuntu's `dbus-daemon`, which answers `dbus-send`. **Network
@@ -488,14 +513,33 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    shared), and `/proc/<pid>/fdinfo`, whose lookups fail with ESRCH once
    the process is gone: Chromium's way to chroot its sandbox into an
    empty directory, which `tests/namespaces` repeats. **fanotify**
-   (`fs/event.rs`, `syscall/event.rs`): `fanotify_init` and `fanotify_mark`
-   (ADD/REMOVE/FLUSH, DONT_FOLLOW, ONLYDIR and ignored masks) on
-   FAN_CLASS_NOTIF groups. File-system events reuse inotify's mask bits,
-   and reads return `struct fanotify_event_metadata` (24 bytes,
-   `fd = FAN_NOFD`). CONTENT/PRE_CONTENT groups are accepted but permission
-   events are never generated. Kernel tests cover marks, event encoding,
-   and child/ignored masks; Linux conformance was not run here because
-   `fanotify_init` needs CAP_SYS_ADMIN.
+   (`fs/event.rs`, `syscall/event.rs`): `fanotify_init` (CAP_SYS_ADMIN)
+   and `fanotify_mark` (ADD/REMOVE/FLUSH, DONT_FOLLOW, ONLYDIR and
+   ignored masks; an add adds to a mark's mask). File-system events reuse
+   inotify's mask bits; reads return `struct fanotify_event_metadata`
+   with a descriptor for the file (opened with `event_f_flags` in the
+   reader; its use reports nothing) and the acting process's pid.
+   CONTENT and PRE_CONTENT groups get **permission events**:
+   FAN_OPEN_PERM, FAN_ACCESS_PERM and FAN_OPEN_EXEC_PERM make the opener,
+   reader or execve wait for a `struct fanotify_response`, and FAN_DENY
+   fails it with EPERM; requests nobody answered are allowed when the
+   group goes away. Kernel tests cover marks, the event layout,
+   child/ignored masks and responses; `userland/fanotify/fantest.c`
+   (checked as root on Linux; it needs CAP_SYS_ADMIN, so it is not a
+   conformance test) runs in the shell session. **`io_uring` subset**
+   (`syscall/uring.rs`): `io_uring_setup` (sizes rounded to powers of
+   two, CQSIZE and CLAMP; the rings and the SQE array are mapped at
+   Linux's offsets, one region for both rings), `io_uring_enter`
+   (GETEVENTS waits for completions) and `io_uring_register` (PROBE).
+   Each submitted entry runs synchronously when it is consumed: NOP,
+   READ/WRITE and READV/WRITEV (at an offset or at the file position),
+   FSYNC, OPENAT, CLOSE, STATX, FADVISE, MADVISE, RENAMEAT, UNLINKAT,
+   MKDIRAT, SYMLINKAT and LINKAT, the file operations libuv sends.
+   Errors come back in the completion, IOSQE_IO_LINK chains are
+   cancelled after a failure (ECANCELED), IOSQE_CQE_SKIP_SUCCESS is
+   honoured, completions that do not fit wait in an overflow list
+   (FEAT_NODROP), and the descriptor polls readable while completions
+   wait. `tests/uring` checks all of it against Linux.
 3. **Sound** (done): an Intel HD Audio driver (`drivers/hda.rs`:
    CORB/RIRB, codecs set up for playback, one output stream with a
    buffer descriptor list) behind Linux's ALSA interface (`sound.rs`:

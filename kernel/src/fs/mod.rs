@@ -19,6 +19,7 @@ pub mod ext4;
 pub mod fat;
 pub mod flock;
 pub mod mount;
+pub mod nsfs;
 pub mod pagecache;
 pub mod pipe;
 pub mod procfs;
@@ -320,7 +321,11 @@ fn base_root() -> Arc<dyn Inode> {
         let root = tmpfs::Dir::new_root(0o755);
         let devdir = root.create("dev", FileType::Directory, 0o755).unwrap();
         dev::populate(&devdir);
-        root.insert("proc", procfs::root(&root)).unwrap();
+        root.insert(
+            "proc",
+            procfs::root(&root, crate::proc::ns::PidNs::initial()),
+        )
+        .unwrap();
         root
     })
     .clone()
@@ -549,6 +554,9 @@ pub struct File {
     pub flags: SpinLock<u32>,
     /// Whether it has held a `flock` lock (to release on the last close).
     pub locked: core::sync::atomic::AtomicBool,
+    /// Opened for a fanotify listener: its use reports no events
+    /// (FMODE_NONOTIFY).
+    pub quiet: core::sync::atomic::AtomicBool,
     /// The absolute path it was opened by, if known (for /proc/<pid>/fd
     /// and /proc/<pid>/maps: a regular file's inode knows no name).
     path: SpinLock<Option<Arc<str>>>,
@@ -569,6 +577,7 @@ impl File {
             offset: Mutex::new(0),
             flags: SpinLock::new(flags),
             locked: core::sync::atomic::AtomicBool::new(false),
+            quiet: core::sync::atomic::AtomicBool::new(false),
             path: SpinLock::new(None),
         })
     }

@@ -65,6 +65,28 @@ fn shebang(bytes: &[u8]) -> Option<(String, Option<String>)> {
     (!interp.is_empty()).then(|| (interp.to_string(), arg))
 }
 
+/// fanotify for a file execve opens: the permission marks' verdict on
+/// FAN_OPEN_PERM and FAN_OPEN_EXEC_PERM, then FAN_OPEN and FAN_OPEN_EXEC.
+fn exec_open(
+    cwd: &Arc<dyn Inode>,
+    path: &str,
+    inode: &Arc<dyn Inode>,
+    canonical: &str,
+) -> KResult<()> {
+    use fs::event::{self, fan_mask::*};
+    if !event::watching() {
+        return Ok(());
+    }
+    let dir = fs::lookup_parent(cwd, path).ok().map(|(d, _)| d);
+    let object = event::FanObject {
+        inode: inode.clone(),
+        path: Some(canonical.to_string()),
+    };
+    event::fanotify_permission(&object, dir.as_ref(), FAN_OPEN_PERM | FAN_OPEN_EXEC_PERM)?;
+    event::fanotify_event(&object, dir.as_ref(), FAN_OPEN | FAN_OPEN_EXEC);
+    Ok(())
+}
+
 /// Finds and loads the program at `path` (from `cwd`), following `#!`.
 pub fn prepare(
     cwd: &Arc<dyn Inode>,
@@ -84,6 +106,7 @@ pub fn prepare(
         if inode.perm() & 0o111 == 0 {
             return Err(Errno::EACCES);
         }
+        exec_open(cwd, &path, &inode, &canonical)?;
         let bytes = read_all(&inode)?;
         if let Some((interp, arg)) = shebang(&bytes) {
             // argv becomes: interpreter [arg] script original-args...
@@ -107,6 +130,7 @@ pub fn prepare(
             if ld.file_type() != FileType::Regular {
                 return Err(Errno::ELIBBAD);
             }
+            exec_open(&fs::root(), &interp, &ld, &interp)?;
             let (base, entry) = elf::load_interp(&mm, &read_all(&ld)?)?;
             image.interp_base = base;
             image.start = entry;
@@ -179,6 +203,9 @@ pub fn execve(
         x86::wrmsr(x86::msr::KERNEL_GS_BASE, 0);
     });
     t.reset_fpu();
+    let root = super::cred::is_root_in(&t.process.user_ns.lock());
+    let caps = t.caps.lock().after_exec(root);
+    *t.caps.lock() = caps;
     set_identity(&t.process, &img);
     t.release_vfork_parent();
     *frame = initial_frame(img.entry, img.rsp);

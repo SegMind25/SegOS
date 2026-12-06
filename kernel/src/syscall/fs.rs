@@ -52,7 +52,7 @@ fn notify_path(ctx: &Ctx, dirfd: i32, path: &str, inode: &Arc<dyn Inode>, mask: 
 /// inotify: `mask` about the file open as `f` (its directory found by the
 /// path it was opened by).
 fn notify_file(ctx: &Ctx, f: &File, mask: u32) {
-    if !event::watching() || f.inode.anon_name().is_some() {
+    if !event::watching() || f.inode.anon_name().is_some() || f.quiet.load(Ordering::Relaxed) {
         return;
     }
     match f.path() {
@@ -61,11 +61,45 @@ fn notify_file(ctx: &Ctx, f: &File, mask: u32) {
     }
 }
 
+/// fanotify: the permission marks' verdict on `mask` (FAN_OPEN_PERM,
+/// FAN_ACCESS_PERM, FAN_OPEN_EXEC_PERM) for `inode`, known by `path`.
+pub(super) fn fan_permission(
+    ctx: &Ctx,
+    inode: &Arc<dyn Inode>,
+    path: Option<&str>,
+    mask: u64,
+) -> KResult<()> {
+    if !event::watching() || inode.anon_name().is_some() {
+        return Ok(());
+    }
+    let entry = path.and_then(|p| entry_of(ctx, AT_FDCWD, p, inode));
+    let object = event::FanObject {
+        inode: inode.clone(),
+        path: path.map(alloc::string::String::from),
+    };
+    event::fanotify_permission(&object, entry.as_ref().map(|(d, _)| d), mask)
+}
+
+/// FAN_ACCESS_PERM before a read of `f`.
+fn read_permission(ctx: &Ctx, f: &File) -> KResult<()> {
+    if f.quiet.load(Ordering::Relaxed) || !f.readable() || !event::watching() {
+        return Ok(());
+    }
+    let path = f.path();
+    fan_permission(
+        ctx,
+        &f.inode,
+        path.as_deref(),
+        event::fan_mask::FAN_ACCESS_PERM,
+    )
+}
+
 pub fn read(ctx: &Ctx, fd: i32, buf: u64, count: u64) -> KResult<u64> {
     let f = file(ctx, fd)?;
     if f.inode.file_type() == FileType::Directory {
         return Err(Errno::EISDIR);
     }
+    read_permission(ctx, &f)?;
     let mut kbuf = vec![0u8; count.min(IO_CHUNK) as usize];
     let n = f.read(&mut kbuf)?;
     ctx.mm().copy_to(buf, &kbuf[..n])?;
@@ -103,6 +137,7 @@ pub(super) fn iovecs(ctx: &Ctx, iov: u64, count: u64) -> KResult<Vec<Iovec>> {
 
 pub fn readv(ctx: &Ctx, fd: i32, iov: u64, count: u64) -> KResult<u64> {
     let f = file(ctx, fd)?;
+    read_permission(ctx, &f)?;
     let mut total = 0u64;
     for e in iovecs(ctx, iov, count)? {
         if e.len == 0 {
@@ -158,6 +193,7 @@ pub fn pread(ctx: &Ctx, fd: i32, buf: u64, count: u64, off: i64) -> KResult<u64>
     if !f.readable() {
         return Err(Errno::EBADF);
     }
+    read_permission(ctx, &f)?;
     let mut kbuf = vec![0u8; count.min(IO_CHUNK) as usize];
     let n = fs::pagecache::read_at(&f.inode, off as u64, &mut kbuf)?;
     ctx.mm().copy_to(buf, &kbuf[..n])?;
@@ -312,6 +348,9 @@ pub fn openat(ctx: &Ctx, dirfd: i32, path: u64, flags: u32, mode: u32) -> KResul
     if ty == FileType::Directory && (acc != O_RDONLY || flags & O_CREAT != 0) {
         return Err(Errno::EISDIR);
     }
+    if flags & O_PATH == 0 {
+        fan_permission(ctx, &inode, Some(&name), event::fan_mask::FAN_OPEN_PERM)?;
+    }
     let truncated = flags & O_TRUNC != 0 && ty == FileType::Regular && acc != O_RDONLY;
     if truncated {
         inode.truncate(0)?;
@@ -380,6 +419,9 @@ pub fn chroot(ctx: &Ctx, path: u64) -> KResult<u64> {
     let dir = resolve(ctx, AT_FDCWD, &p, true)?;
     if dir.file_type() != FileType::Directory {
         return Err(Errno::ENOTDIR);
+    }
+    if !crate::proc::cred::capable(ctx.thread(), crate::proc::cred::CAP_SYS_CHROOT) {
+        return Err(Errno::EPERM);
     }
     *ctx.process().fs().root.lock() = Some(dir);
     Ok(0)
@@ -1289,7 +1331,8 @@ fn make_fs(
 ) -> KResult<fs::mount::Mounted> {
     match fstype {
         "tmpfs" | "ramfs" => Ok((fs::tmpfs::Dir::new_root(0o1777), None)),
-        "proc" => Ok((fs::procfs::root(point), None)),
+        // The mounter's PID namespace: its processes, as it numbers them.
+        "proc" => Ok((fs::procfs::root(point, ctx.process().pid_ns.clone()), None)),
         "sysfs" => Ok((fs::sysfs::create(), None)),
         // The kernel's own /dev, wherever it is asked for.
         "devtmpfs" => Ok((fs::dev_dir(), None)),
@@ -1319,6 +1362,7 @@ pub fn mount(ctx: &Ctx, source: u64, target: u64, fstype: u64, flags: u64) -> KR
     const PROPAGATION: u64 = 1 << 17 | 1 << 18 | 1 << 19 | 1 << 20;
     let target = path_arg(ctx, target)?;
     let point = resolve(ctx, AT_FDCWD, &target, true)?;
+    may_mount(ctx)?;
     if point.file_type() != FileType::Directory {
         return Err(Errno::ENOTDIR);
     }
@@ -1361,9 +1405,19 @@ pub fn mount(ctx: &Ctx, source: u64, target: u64, fstype: u64, flags: u64) -> KR
 }
 
 /// `umount2(target, flags)`.
+/// CAP_SYS_ADMIN over the mount namespace (EPERM).
+fn may_mount(ctx: &Ctx) -> KResult<()> {
+    let owner = ctx.process().mnt_ns.lock().owner.clone();
+    if !crate::proc::cred::ns_capable(ctx.thread(), &owner, crate::proc::cred::CAP_SYS_ADMIN) {
+        return Err(Errno::EPERM);
+    }
+    Ok(())
+}
+
 pub fn umount2(ctx: &Ctx, target: u64, _flags: u64) -> KResult<u64> {
     let target = path_arg(ctx, target)?;
     let root = resolve(ctx, AT_FDCWD, &target, true)?;
+    may_mount(ctx)?;
     fs::mount::remove(&root)?;
     crate::block::sync_all();
     Ok(0)

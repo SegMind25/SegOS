@@ -85,12 +85,11 @@ ok   unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0
 ok   strncmp(after, "mnt:[", 5) == 0 && strcmp(before, after) != 0
 ok   mount("tmpfs", mnt_dir, "tmpfs", 0, NULL) == 0
 ok   read_all("/proc/self/mounts") > 0 && strstr(bigbuf, mnt_dir) != NULL
-ok   write(ready, &c, 1) == 1
+ok   ready >= 0
 ok   pid > 0 && read(ready[0], &c, 1) == 1
 ok   read_all("/proc/self/mounts") > 0 && strstr(bigbuf, mnt_dir) == NULL
 ok   read_all(path) > 0 && strstr(bigbuf, mnt_dir) != NULL
 ok   write(go[1], &c, 1) == 1
-ok   read(go, &c, 1) == 1
 ok   waitpid(pid, &status, 0) == pid
 ok   WIFEXITED(status) && WEXITSTATUS(status) == 0
 # chroot and CLONE_FS
@@ -105,5 +104,88 @@ ok   WIFEXITED(status) && WEXITSTATUS(status) == 0
 ok   unshare(CLONE_NEWUSER) == 0
 ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0
 ok   open("/etc/passwd", O_RDONLY) == -1 && errno == ESRCH
+ok   WIFEXITED(status) && WEXITSTATUS(status) == 0
+# setns
+ok   uts0 >= 0 && user0 >= 0 && ipc0 >= 0 && mnt0 >= 0 && net0 >= 0 && cg0 >= 0
+ok   fstat(uts0, &st) == 0 && S_ISREG(st.st_mode) && (st.st_mode & 07777) == 0444
+ok   st.st_ino == link_ino("uts") && fd_ino(user0) == link_ino("user")
+ok   fd_ino(cg0) == link_ino("cgroup") && fd_ino(net0) == link_ino("net")
+ok   stat("/proc/self", &proc) == 0 && proc.st_dev != st.st_dev
+ok   fstat(ipc0, &proc) == 0 && proc.st_dev == st.st_dev
+ok   stat("/proc/self/ns/ipc", &st) == 0 && st.st_ino == link_ino("ipc")
+ok   read(uts0, buf, 1) == -1 && errno == EINVAL
+ok   ioctl(uts0, NS_GET_NSTYPE) == CLONE_NEWUTS
+ok   ioctl(cg0, NS_GET_NSTYPE) == CLONE_NEWCGROUP
+ok   ioctl(mnt0, NS_GET_NSTYPE) == CLONE_NEWNS
+ok   ioctl(uts0, NS_GET_PARENT) == -1 && errno == EINVAL
+ok   ioctl(user0, NS_GET_PARENT) == -1 && errno == EPERM
+ok   owner >= 0 && fd_ino(owner) == link_ino("user")
+ok   fcntl(owner, F_GETFD) == FD_CLOEXEC
+ok   read_file("/proc/self/cgroup") > 0
+ok   setns(f, 0) == -1 && errno == EINVAL
+ok   setns(999, 0) == -1 && errno == EBADF
+ok   setns(uts0, CLONE_NEWIPC) == -1 && errno == EINVAL
+ok   setns(uts0, 1) == -1 && errno == EINVAL
+ok   setns(user0, CLONE_NEWUSER) == -1 && errno == EINVAL
+ok   become_root() == 0
+ok   setns(uts0, CLONE_NEWUTS) == -1 && errno == EPERM
+ok   setns(ipc0, 0) == -1 && errno == EPERM
+ok   setns(mnt0, CLONE_NEWNS) == -1 && errno == EPERM
+ok   setns(net0, CLONE_NEWNET) == -1 && errno == EPERM
+ok   setns(cg0, CLONE_NEWCGROUP) == -1 && errno == EPERM
+ok   setns(user0, CLONE_NEWUSER) == -1 && errno == EPERM
+ok   ioctl(uts0, NS_GET_USERNS) == -1 && errno == EPERM
+ok   ioctl(user1, NS_GET_OWNER_UID, &uid) == 0 && uid == 0
+ok   ioctl(user1, NS_GET_PARENT) == -1 && errno == EPERM
+ok   ioctl(uts0, NS_GET_OWNER_UID, &uid) == -1 && errno == EINVAL
+ok   unshare(CLONE_NEWUTS) == 0 && sethostname("one", 3) == 0
+ok   unshare(CLONE_NEWUTS) == 0 && sethostname("two", 3) == 0
+ok   setns(uts1, CLONE_NEWUTS) == 0 && host_is("one")
+ok   fd_ino(uts1) == link_ino("uts")
+ok   setns(uts2, 0) == 0 && host_is("two")
+ok   owner >= 0 && fd_ino(owner) == fd_ino(user1)
+ok   unshare(CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWCGROUP) == 0
+ok   fd_ino(ipc1) != fd_ino(ipc0) && fd_ino(cg1) != fd_ino(cg0)
+ok   read_file("/proc/self/cgroup") > 0
+ok   unshare(CLONE_NEWIPC | CLONE_NEWNET | CLONE_NEWCGROUP) == 0
+ok   setns(ipc1, CLONE_NEWIPC) == 0 && fd_ino(ipc1) == link_ino("ipc")
+ok   setns(net1, CLONE_NEWNET) == 0 && fd_ino(net1) == link_ino("net")
+ok   setns(cg1, CLONE_NEWCGROUP) == 0 && fd_ino(cg1) == link_ino("cgroup")
+ok   unshare(CLONE_NEWNS) == 0
+ok   unshare(CLONE_NEWNS) == 0 && chdir("/tmp") == 0
+ok   setns(mnt1, CLONE_NEWNS) == 0 && fd_ino(mnt1) == link_ino("mnt")
+ok   getcwd(buf, sizeof buf) && strcmp(buf, "/") == 0
+ok   read(ready[0], &c, 1) == 1
+ok   u >= 0 && ioctl(u, NS_GET_NSTYPE) == CLONE_NEWUSER
+ok   write(go[1], "g", 1) == 1
+ok   waitpid(pid, NULL, 0) == pid
+ok   setns(u, CLONE_NEWUSER) == 0
+ok   getuid() == 65534 && fd_ino(u) == link_ino("user")
+ok   unshare(CLONE_NEWPID) == 0
+ok   above_fd >= 0 && unshare(CLONE_NEWPID) == 0
+ok   getpid() == 1
+ok   setns(above_fd, CLONE_NEWPID) == -1 && errno == EINVAL
+ok   in_child(pid_below) == 0
+ok   setns(above_fd, CLONE_NEWPID) == 0
+ok   strcmp(a, b) == 0
+ok   in_child(pid_init) == 0
+ok   WIFEXITED(status) && WEXITSTATUS(status) == 0
+# proc in a pid namespace
+ok   become_root() == 0
+ok   unshare(CLONE_NEWPID) == 0
+ok   getpid() == 1 && pipe(p) == 0
+ok   unshare(CLONE_NEWNS) == 0
+ok   mount("proc", mnt_dir, "proc", 0, NULL) == 0
+ok   strcmp(l, "1") == 0
+ok   n > 0 && strcmp(l, "1") != 0
+ok   count_pids(mnt_dir) == 1
+ok   kid == 2 && count_pids(mnt_dir) == 2
+ok   sscanf(buf, "%d (%*[^)]) %c %d", &pid, &state, &ppid) == 3 && pid == 2 && ppid == 1
+ok   strstr(buf, "\nPid:\t2\n") && strstr(buf, "\nPPid:\t1\n")
+ok   access(path, F_OK) == 0
+ok   waitpid(kid, NULL, 0) == kid
+ok   count_pids(mnt_dir) == 1
+ok   umount(mnt_dir) == 0
+ok   in_child(proc_init) == 0
 ok   WIFEXITED(status) && WEXITSTATUS(status) == 0
 PASSED

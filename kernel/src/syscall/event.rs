@@ -213,11 +213,16 @@ pub fn inotify_rm_watch(ctx: &Ctx, fd: i32, wd: i32) -> KResult<u64> {
     Ok(0)
 }
 
-/// `fanotify_init`: creates a notification group. Only FAN_CLASS_NOTIF is
-/// meaningful here — permission events are never generated, so a CONTENT or
-/// PRE_CONTENT group behaves exactly like a NOTIF one.
+/// `fanotify_init`: creates a group (CAP_SYS_ADMIN in the initial user
+/// namespace). Events give the reader a descriptor opened with
+/// `event_f_flags`; CONTENT and PRE_CONTENT groups also get permission
+/// events.
 pub fn fanotify_init(ctx: &Ctx, flags: u32, event_f_flags: u32) -> KResult<u64> {
     use event::fan_init::*;
+    let init = crate::proc::ns::UserNs::initial();
+    if !crate::proc::cred::ns_capable(ctx.thread(), &init, crate::proc::cred::CAP_SYS_ADMIN) {
+        return Err(Errno::EPERM);
+    }
     if flags & !ALL != 0 {
         return Err(Errno::EINVAL);
     }
@@ -237,7 +242,12 @@ pub fn fanotify_init(ctx: &Ctx, flags: u32, event_f_flags: u32) -> KResult<u64> 
     if flags & FAN_CLOEXEC != 0 || event_f_flags & O_CLOEXEC != 0 {
         oflags |= O_CLOEXEC;
     }
-    install(ctx, Fanotify::create(), access, oflags)
+    install(
+        ctx,
+        Fanotify::create(flags & CLASS_MASK, event_f_flags),
+        access,
+        oflags,
+    )
 }
 
 /// `fanotify_mark`: adds or removes a mark on the file at `dirfd`/`path`.
@@ -273,6 +283,10 @@ pub fn fanotify_mark(
         return Err(Errno::EINVAL);
     }
     if mask == 0 || mask & !event::fan_mask::FAN_ALL != 0 {
+        return Err(Errno::EINVAL);
+    }
+    // Permission events only for CONTENT and PRE_CONTENT groups.
+    if mask & event::fan_mask::FAN_ALL_PERM != 0 && !fan.permission_class() {
         return Err(Errno::EINVAL);
     }
     let path = super::path_arg(ctx, path)?;

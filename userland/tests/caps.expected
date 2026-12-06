@@ -1,0 +1,91 @@
+# capget and capset versions
+ok   syscall(SYS_capget, &h, NULL) == 0 && h.version == _LINUX_CAPABILITY_VERSION_3
+ok   syscall(SYS_capget, &h, d) == -1 && errno == EINVAL && h.version == _LINUX_CAPABILITY_VERSION_3
+ok   syscall(SYS_capset, &h, d) == -1 && errno == EINVAL
+ok   syscall(SYS_capget, &h, d) == 0 && d[0].effective == 0xffffffffu && d[1].effective == 0x55555555u
+ok   syscall(SYS_capget, &h, d) == 0 && d[1].permitted == 0x1ff
+ok   syscall(SYS_capget, &h, d) == -1 && errno == EINVAL
+ok   syscall(SYS_capset, &h, d) == -1 && errno == EPERM
+ok   in_child(versions)
+# the sets and capset's rules
+ok   is(FULL, FULL, 0)
+ok   status("CapEff") == FULL && status("CapPrm") == FULL
+ok   status("CapBnd") == FULL && status("CapInh") == 0 && status("CapAmb") == 0
+ok   prctl(PR_CAPBSET_READ, CAP_SYS_ADMIN, 0, 0, 0) == 1
+ok   prctl(PR_CAPBSET_READ, 41, 0, 0, 0) == -1 && errno == EINVAL
+ok   set(FULL, FULL & ~BIT(CAP_CHOWN), 0) == -1 && errno == EPERM
+ok   set(FULL & ~BIT(CAP_CHOWN), FULL & ~BIT(CAP_CHOWN), 0) == 0
+ok   set(FULL, FULL, 0) == -1 && errno == EPERM
+ok   is(FULL & ~BIT(CAP_CHOWN), FULL & ~BIT(CAP_CHOWN), 0)
+ok   set(BIT(CAP_KILL), kp, BIT(CAP_CHOWN)) == 0
+ok   is(BIT(CAP_KILL), kp, BIT(CAP_CHOWN))
+ok   set(BIT(CAP_KILL), kp, BIT(CAP_CHOWN) | BIT(CAP_SYS_ADMIN)) == -1 && errno == EPERM
+ok   set(BIT(CAP_KILL), kp, BIT(CAP_CHOWN) | BIT(CAP_KILL)) == 0
+ok   set(BIT(CAP_SETPCAP), kp, BIT(CAP_SYS_ADMIN)) == -1 && errno == EPERM
+ok   set(BIT(CAP_SETPCAP), kp, BIT(CAP_KILL)) == 0
+ok   set(BIT(CAP_SETPCAP), kp, BIT(CAP_KILL) | BIT(CAP_SYS_ADMIN)) == 0
+ok   is(BIT(CAP_SETPCAP), kp, BIT(CAP_KILL) | BIT(CAP_SYS_ADMIN))
+ok   status("CapInh") == (BIT(CAP_KILL) | BIT(CAP_SYS_ADMIN))
+ok   in_child(sets)
+# ambient and bounding sets
+ok   set(BIT(CAP_SETPCAP), BIT(CAP_SETPCAP) | BIT(CAP_KILL), 0) == 0
+ok   ambient(PR_CAP_AMBIENT_RAISE, CAP_KILL) == -1 && errno == EPERM
+ok   set(BIT(CAP_SETPCAP), BIT(CAP_SETPCAP) | BIT(CAP_KILL), BIT(CAP_KILL)) == 0
+ok   ambient(PR_CAP_AMBIENT_RAISE, CAP_KILL) == 0
+ok   ambient(PR_CAP_AMBIENT_IS_SET, CAP_KILL) == 1
+ok   ambient(PR_CAP_AMBIENT_IS_SET, CAP_CHOWN) == 0
+ok   status("CapAmb") == BIT(CAP_KILL)
+ok   ambient(PR_CAP_AMBIENT_RAISE, CAP_CHOWN) == -1 && errno == EPERM
+ok   ambient(PR_CAP_AMBIENT_IS_SET, 99) == -1 && errno == EINVAL
+ok   prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 1, 0, 0) == -1 && errno == EINVAL
+ok   prctl(PR_CAP_AMBIENT, 9, 0, 0, 0) == -1 && errno == EINVAL
+ok   set(BIT(CAP_SETPCAP), BIT(CAP_SETPCAP) | BIT(CAP_KILL), 0) == 0
+ok   ambient(PR_CAP_AMBIENT_IS_SET, CAP_KILL) == 0
+ok   set(BIT(CAP_SETPCAP), BIT(CAP_SETPCAP) | BIT(CAP_KILL), BIT(CAP_KILL)) == 0
+ok   ambient(PR_CAP_AMBIENT_RAISE, CAP_KILL) == 0
+ok   ambient(PR_CAP_AMBIENT_LOWER, CAP_KILL) == 0 && ambient(PR_CAP_AMBIENT_IS_SET, CAP_KILL) == 0
+ok   ambient(PR_CAP_AMBIENT_RAISE, CAP_KILL) == 0
+ok   prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) == 0 && status("CapAmb") == 0
+ok   prctl(PR_CAPBSET_DROP, CAP_CHOWN, 0, 0, 0) == 0
+ok   prctl(PR_CAPBSET_READ, CAP_CHOWN, 0, 0, 0) == 0
+ok   status("CapBnd") == (FULL & ~BIT(CAP_CHOWN))
+ok   prctl(PR_CAPBSET_DROP, 41, 0, 0, 0) == -1 && errno == EINVAL
+ok   set(0, BIT(CAP_SETPCAP), 0) == 0
+ok   prctl(PR_CAPBSET_DROP, CAP_KILL, 0, 0, 0) == -1 && errno == EPERM
+ok   prctl(PR_SET_SECUREBITS, 0, 0, 0, 0) == -1 && errno == EPERM
+ok   prctl(PR_GET_SECUREBITS, 0, 0, 0, 0) == 0
+ok   prctl(PR_SET_KEEPCAPS, 1, 0, 0, 0) == 0 && prctl(PR_GET_KEEPCAPS, 0, 0, 0, 0) == 1
+ok   prctl(PR_SET_KEEPCAPS, 2, 0, 0, 0) == -1 && errno == EINVAL
+ok   in_child(ambient_and_bounding)
+# without CAP_SYS_ADMIN
+ok   unshare(CLONE_NEWUTS | CLONE_NEWNS) == 0
+ok   set(FULL & ~(BIT(CAP_SYS_ADMIN) | BIT(CAP_SYS_CHROOT)), FULL, 0) == 0
+ok   sethostname("x", 1) == -1 && errno == EPERM
+ok   unshare(CLONE_NEWUTS) == -1 && errno == EPERM
+ok   unshare(CLONE_NEWIPC) == -1 && errno == EPERM
+ok   mount("tmpfs", tmp, "tmpfs", 0, NULL) == -1 && errno == EPERM
+ok   chroot("/") == -1 && errno == EPERM
+ok   filter() == -1 && errno == EACCES
+ok   set(FULL, FULL, 0) == 0
+ok   sethostname("y", 1) == 0
+ok   mount("tmpfs", tmp, "tmpfs", 0, NULL) == 0 && umount(tmp) == 0
+ok   chroot("/") == 0
+ok   set(0, 0, 0) == 0 && is(0, 0, 0)
+ok   sethostname("z", 1) == -1 && errno == EPERM
+ok   unshare(CLONE_NEWUSER) == 0
+ok   is(FULL, FULL, 0) && status("CapBnd") == FULL
+ok   unshare(CLONE_NEWUTS) == 0 && sethostname("z", 1) == 0
+ok   in_child(dropped)
+# execve
+ok   prctl(PR_CAPBSET_DROP, CAP_CHOWN, 0, 0, 0) == 0
+ok   set(0, BIT(CAP_KILL), BIT(CAP_KILL)) == 0
+ok   after execve (root)
+ok   reexec("root") == 0
+ok   unshare(CLONE_NEWUSER) == 0 && is(FULL, FULL, 0)
+ok   after execve (nobody)
+ok   reexec("nobody") == 0
+ok   set(FULL, FULL, BIT(CAP_KILL)) == 0 && ambient(PR_CAP_AMBIENT_RAISE, CAP_KILL) == 0
+ok   after execve (ambient)
+ok   reexec("ambient") == 0
+ok   in_child(exec_child)
+PASSED

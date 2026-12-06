@@ -1,0 +1,58 @@
+# setup
+ok   setup(0, &p) == -1 && errno == EINVAL
+ok   setup(40000, &p) == -1 && errno == EINVAL
+ok   fd >= 0 && p.sq_entries == 4 && p.cq_entries == 8
+ok   (p.features & 15) == 15
+ok   fcntl(fd, F_GETFD) == FD_CLOEXEC
+ok   fd >= 0 && p.sq_entries == 32768 && p.cq_entries == 65536
+ok   setup(4, &p) == -1 && errno == EINVAL
+ok   fd >= 0 && p.cq_entries == 128
+ok   setup(4, &p) == -1 && errno == EINVAL
+ok   enter(0, 0, 0, 0) == -1 && errno == EOPNOTSUPP
+# file operations
+ok   ring_init(4) == 0
+ok   U32(r.sq, r.p.sq_off.ring_entries) == 4 && U32(r.cq, r.p.cq_off.ring_entries) == 8
+ok   enter(r.fd, 0, 0, 1u << 15) == -1 && errno == EINVAL
+ok   one(42) == 0
+ok   enter(r.fd, 1, 0, 0) == 0
+ok   fd >= 0
+ok   one(2) == 10
+ok   lseek(fd, 0, SEEK_CUR) == 10
+ok   one(3) == 4 && memcmp(buf, "ring", 4) == 0
+ok   lseek(fd, 0, SEEK_CUR) == 10
+ok   one(4) == 5 && memcmp(buf, "hello", 5) == 0 && lseek(fd, 0, SEEK_CUR) == 5
+ok   one(5) == 8
+ok   one(6) == 10 && memcmp(b1, "ngab", 4) == 0 && memcmp(b2, "cdefgh", 6) == 0
+ok   one(7) == 0
+ok   one(7) == 0
+ok   one(8) == 0 && stx[5] == 18
+ok   one(9) == 0
+ok   fcntl(fd, F_GETFD) == -1 && errno == EBADF
+ok   one(10) == -EBADF
+ok   one(11) == -EINVAL
+ok   one(12) == 0
+ok   one(12) == -EEXIST
+ok   one(13) == 0 && access(path, F_OK) == -1 && access(path2, F_OK) == 0
+ok   one(14) == 0 && access(path2, F_OK) == -1
+ok   one(15) == 0
+# chains, skipped completions, the descriptor
+ok   enter(r.fd, 4, 4, IORING_ENTER_GETEVENTS) == 4
+ok   ready() == 4
+ok   res[0] == -EBADF
+ok   res[1] == -ECANCELED && res[2] == -ECANCELED
+ok   res[3] == 0
+ok   enter(r.fd, 2, 1, IORING_ENTER_GETEVENTS) == 2
+ok   ready() == 1 && reap(25) == 0
+ok   poll(&pf, 1, 0) == 0
+ok   enter(r.fd, 1, 0, 0) == 1
+ok   poll(&pf, 1, 0) == 1 && (pf.revents & POLLIN)
+ok   reap(26) == 0
+ok   strcmp(l, "anon_inode:[io_uring]") == 0
+# probe
+ok   syscall(SYS_io_uring_register, r.fd, IORING_REGISTER_PROBE, pr, 256) == 0
+ok   pr->last_op >= IORING_OP_LINKAT && pr->ops_len == pr->last_op + 1
+ok   pr->ops[IORING_OP_NOP].flags & IO_URING_OP_SUPPORTED
+ok   pr->ops[IORING_OP_READ].flags & IO_URING_OP_SUPPORTED
+ok   pr->ops[IORING_OP_OPENAT].op == IORING_OP_OPENAT
+ok   syscall(SYS_io_uring_register, r.fd, IORING_REGISTER_PROBE, pr, 256) == -1 && errno == EINVAL
+PASSED

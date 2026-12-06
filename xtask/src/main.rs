@@ -663,7 +663,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ("echo SEGOS-$((6 * 7))-OK", "SEGOS-42-OK"),
         (
             "ls /tests | grep expected | wc -l | sed 's/^/COUNT=/'",
-            "COUNT=11",
+            "COUNT=13",
         ),
         ("hello | tr a-z A-Z", "HELLO, WORLD!"),
         ("cat /proc/self/comm | tr a-z A-Z", "CAT"),
@@ -750,6 +750,9 @@ fn shell_session(img: &Path) -> Result<(), String> {
         "echo \"UTS-$(unshare -r -u sh -c 'hostname inner; hostname')-$(hostname)\"",
         "UTS-inner-segos",
     ));
+    // Phase 8: fanotify permission events (an open, a read and an
+    // execve waiting for a listener's answer; see fantest.c).
+    steps.push(("fantest | grep -v '^ok'", "FANTEST-PASSED"));
     if rootfs.join("python3").exists() {
         steps.push((
             "python3 -c \"import ctypes as c; l=c.CDLL(None); l.shmat.restype=c.c_void_p; i=l.shmget(0,4096,0o1600); p=l.shmat(i,None,0); c.memmove(p,b'SYSV-42',8); q=l.shmat(i,None,0); s=c.string_at(q).decode(); l.shmdt(c.c_void_p(p)); l.shmdt(c.c_void_p(q)); print(s+'-'+str(l.shmctl(i,0,None)))\"",
@@ -790,7 +793,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
     if firefox {
         slow.push((
             leak(format!(
-                "HOME=/root MOZ_CRASHREPORTER_DISABLE=1 firefox --headless --screenshot /tmp/ff.png file://{dir}/page.html > /tmp/ff.log 2>&1; python3 {dir}/pngcheck.py /tmp/ff.png",
+                "HOME=/root MOZ_CRASHREPORTER_DISABLE=1 firefox --headless --screenshot /tmp/ff.png file://{dir}/page.html > /tmp/ff.log 2>&1; python3 {dir}/pngcheck.py /tmp/ff.png 2>/dev/null || tail -c 4000 /tmp/ff.log",
                 dir = firefox::TEST_DIR
             )),
             "top=red middle=red bottom=blue",

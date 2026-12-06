@@ -284,13 +284,14 @@ pub fn sigaltstack(ctx: &Ctx, frame: &TrapFrame, new: u64, old: u64) -> KResult<
 /// CLONE_SIGHAND and CLONE_VM only for a single-threaded caller.
 pub fn unshare(ctx: &Ctx, flags: u64) -> KResult<u64> {
     use proc::clone_flags::*;
-    use proc::ns::{IpcNs, MntNs, PidNs, UserNs, UtsNs};
+    use proc::ns::{CgroupNs, IpcNs, MntNs, NetNs, PidNs, UserNs, UtsNs};
     let known = CLONE_NEWUSER
         | CLONE_NEWPID
         | CLONE_NEWNET
         | CLONE_NEWNS
         | CLONE_NEWUTS
         | CLONE_NEWIPC
+        | CLONE_NEWCGROUP
         | CLONE_FILES
         | CLONE_FS
         | CLONE_SYSVSEM
@@ -308,40 +309,53 @@ pub fn unshare(ctx: &Ctx, flags: u64) -> KResult<u64> {
     if flags & (CLONE_THREAD | CLONE_SIGHAND | CLONE_VM) != 0 && p.thread_count() > 1 {
         return Err(Errno::EINVAL);
     }
+    let others =
+        CLONE_NEWPID | CLONE_NEWNET | CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP;
+    if flags & others != 0
+        && flags & CLONE_NEWUSER == 0
+        && !proc::cred::capable(ctx.thread(), proc::cred::CAP_SYS_ADMIN)
+    {
+        return Err(Errno::EPERM);
+    }
     let user = if flags & CLONE_NEWUSER != 0 {
         Some(UserNs::new(&p.user_ns.lock())?)
     } else {
         None
     };
+    // New namespaces are owned by the caller's user namespace (the new
+    // one, if any).
+    let owner = user.clone().unwrap_or_else(|| p.user_ns.lock().clone());
     let pid = if flags & CLONE_NEWPID != 0 {
         // Once only: until then children go to the caller's own namespace.
         let base = p.child_pid_ns.lock().clone();
         if !Arc::ptr_eq(&base, &p.pid_ns) {
             return Err(Errno::EINVAL);
         }
-        Some(PidNs::new(&base)?)
+        Some(PidNs::new(&base, &owner)?)
     } else {
         None
     };
     if let Some(u) = user {
         *p.user_ns.lock() = u;
+        *ctx.thread().caps.lock() = proc::cred::Caps::full();
     }
     if flags & CLONE_FS != 0 {
         let own = p.fs().copy();
         *p.fs.lock() = own;
     }
     if flags & CLONE_NEWNET != 0 {
-        *p.net_ns.lock() = proc::ns::NetNs::new();
+        *p.net_ns.lock() = NetNs::new(&owner);
     }
     if flags & CLONE_NEWNS != 0 {
         let own = {
             let current = p.mnt_ns.lock();
-            MntNs::copy_of(&current)
+            MntNs::copy_of(&current, &owner)
         };
         *p.mnt_ns.lock() = own;
     }
-    // Owned by the caller's user namespace (the new one, if any).
-    let owner = p.user_ns.lock().clone();
+    if flags & CLONE_NEWCGROUP != 0 {
+        *p.cgroup_ns.lock() = CgroupNs::new(&owner);
+    }
     if flags & CLONE_NEWUTS != 0 {
         let own = UtsNs::copy_of(&p.uts_ns.lock(), &owner);
         *p.uts_ns.lock() = own;
@@ -356,6 +370,83 @@ pub fn unshare(ctx: &Ctx, flags: u64) -> KResult<u64> {
     }
     if let Some(n) = pid {
         *p.child_pid_ns.lock() = n;
+    }
+    Ok(0)
+}
+
+/// `setns(fd, nstype)`: joins the namespace an nsfs file (an open
+/// `/proc/<pid>/ns/*`) names. `nstype` 0 takes any kind, otherwise it
+/// must match. Joining needs privilege over the namespace's owner
+/// (EPERM); then, as on Linux: a user namespace cannot be the caller's
+/// own and needs a single-threaded caller not sharing its filesystem
+/// state, a mount namespace the same (and moves the root and working
+/// directory to the namespace's root), a PID namespace must be the
+/// caller's or below it (only children are born there), and joining an
+/// IPC namespace leaves the semaphore undo list.
+///
+/// Namespaces belong to processes here, so a thread's setns moves its
+/// whole process.
+pub fn setns(ctx: &Ctx, fd: i32, nstype: i32) -> KResult<u64> {
+    use crate::fs::nsfs::{self, Ns};
+    let p = ctx.process();
+    let f = p.files.lock().get(fd)?;
+    let nstype = nstype as u32 as u64;
+    if nstype & !proc::clone_flags::CLONE_NEWALL != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let ns = nsfs::ns_of(&f.inode)?;
+    if nstype != 0 && nstype != ns.flag() {
+        return Err(Errno::EINVAL);
+    }
+    let mine = p.user_ns.lock().clone();
+    use proc::cred::{CAP_SYS_ADMIN, CAP_SYS_CHROOT};
+    let ns_capable =
+        |ns: &Arc<proc::ns::UserNs>, cap| proc::cred::ns_capable(ctx.thread(), ns, cap);
+    let alone = || p.thread_count() == 1 && Arc::strong_count(&p.fs.lock()) == 1;
+    if let Ns::User(n) = &ns {
+        if Arc::ptr_eq(n, &mine) || !alone() {
+            return Err(Errno::EINVAL);
+        }
+        if !ns_capable(n, CAP_SYS_ADMIN) {
+            return Err(Errno::EPERM);
+        }
+        *p.user_ns.lock() = n.clone();
+        *ctx.thread().caps.lock() = proc::cred::Caps::full();
+        return Ok(0);
+    }
+    // CAP_SYS_ADMIN over the namespace and in one's own (and
+    // CAP_SYS_CHROOT for a mount namespace).
+    let owner = ns.owner().ok_or(Errno::EINVAL)?;
+    if !ns_capable(&owner, CAP_SYS_ADMIN)
+        || !ns_capable(&mine, CAP_SYS_ADMIN)
+        || (matches!(ns, Ns::Mnt(_)) && !ns_capable(&mine, CAP_SYS_CHROOT))
+    {
+        return Err(Errno::EPERM);
+    }
+    match ns {
+        Ns::User(_) => unreachable!(),
+        Ns::Pid(n) => {
+            if !nsfs::pid_ns_within(&p.pid_ns, &n) {
+                return Err(Errno::EINVAL);
+            }
+            *p.child_pid_ns.lock() = n;
+        }
+        Ns::Mnt(n) => {
+            if !alone() {
+                return Err(Errno::EINVAL);
+            }
+            *p.mnt_ns.lock() = n;
+            let fs = p.fs();
+            *fs.root.lock() = None;
+            *fs.cwd.lock() = crate::fs::root();
+        }
+        Ns::Net(n) => *p.net_ns.lock() = n,
+        Ns::Uts(n) => *p.uts_ns.lock() = n,
+        Ns::Ipc(n) => {
+            *p.ipc_ns.lock() = n;
+            p.detach_sem_undo();
+        }
+        Ns::Cgroup(n) => *p.cgroup_ns.lock() = n,
     }
     Ok(0)
 }
@@ -581,6 +672,12 @@ pub fn set_filter(ctx: &Ctx, prog: u64, tsync: bool, log: bool, esrch: bool) -> 
     let t = ctx.thread();
     if t.seccomp_mode.load(Ordering::Relaxed) == sc::MODE_STRICT {
         return Err(Errno::EINVAL);
+    }
+    // A filter needs no_new_privs or CAP_SYS_ADMIN.
+    if !t.no_new_privs.load(Ordering::Relaxed)
+        && !crate::proc::cred::capable(t, crate::proc::cred::CAP_SYS_ADMIN)
+    {
+        return Err(Errno::EACCES);
     }
     let current = t.seccomp.lock().clone();
     let filter = sc::load(ctx.mm(), prog, current.clone(), log)?;

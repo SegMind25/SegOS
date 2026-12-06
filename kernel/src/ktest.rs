@@ -113,6 +113,18 @@ const TESTS: &[(&str, fn())] = &[
         "sysv msg: types, sizes and a full queue",
         crate::ipc::tests::msg_types_and_limits,
     ),
+    (
+        "fanotify: permission requests and responses",
+        crate::fs::event::fan_tests::permission_requests,
+    ),
+    (
+        "io_uring: completions, overflow and the reader's head",
+        crate::syscall::uring::tests::completion_ring,
+    ),
+    (
+        "capabilities: capset rules and execve",
+        crate::proc::cred::tests::caps_rules,
+    ),
 ];
 
 pub fn run(boot: &'static BootInfo) -> ! {

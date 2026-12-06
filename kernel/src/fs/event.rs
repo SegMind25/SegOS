@@ -924,11 +924,17 @@ pub fn notify(
         // IN_ISDIR and FAN_ONDIR are the same bit, so the inotify mask is
         // also a valid fanotify mask for these events.
         let fan = mask as u64;
+        let object = inode.map(|i| FanObject {
+            inode: i.clone(),
+            path: dir.map(|(d, name)| {
+                alloc::format!("{}/{name}", super::path_of(d).trim_end_matches('/'))
+            }),
+        });
         if let Some((d, _)) = dir {
-            fanotify_notify((d.dev(), d.ino()), fan, true);
+            fanotify_notify((d.dev(), d.ino()), fan, true, object.as_ref());
         }
         if let Some(i) = inode {
-            fanotify_notify((i.dev(), i.ino()), fan, false);
+            fanotify_notify((i.dev(), i.ino()), fan, false, object.as_ref());
         }
     }
 }
@@ -951,7 +957,7 @@ pub fn notify_entry(dir: &Arc<dyn Inode>, name: &str, is_dir: bool, mask: u32, c
         }
     }
     if FAN_MARKS.load(Ordering::Relaxed) != 0 {
-        fanotify_notify((dir.dev(), dir.ino()), mask as u64, true);
+        fanotify_notify((dir.dev(), dir.ino()), mask as u64, true, None);
     }
 }
 
@@ -1065,16 +1071,15 @@ pub mod fan_mask {
     pub const FAN_Q_OVERFLOW: u64 = 0x0000_4000;
     pub const FAN_OPEN_PERM: u64 = 0x0001_0000;
     pub const FAN_ACCESS_PERM: u64 = 0x0002_0000;
+    pub const FAN_OPEN_EXEC_PERM: u64 = 0x0004_0000;
+    /// The permission events.
+    pub const FAN_ALL_PERM: u64 = FAN_OPEN_PERM | FAN_ACCESS_PERM | FAN_OPEN_EXEC_PERM;
     pub const FAN_EVENT_ON_CHILD: u64 = 0x0800_0000;
     pub const FAN_ONDIR: u64 = 0x4000_0000;
 
     /// Everything a user may put in a mark's mask.
-    pub const FAN_ALL: u64 = 0x0000_1fff
-        | FAN_Q_OVERFLOW
-        | FAN_OPEN_PERM
-        | FAN_ACCESS_PERM
-        | FAN_EVENT_ON_CHILD
-        | FAN_ONDIR;
+    pub const FAN_ALL: u64 =
+        0x0000_1fff | FAN_Q_OVERFLOW | FAN_ALL_PERM | FAN_EVENT_ON_CHILD | FAN_ONDIR;
     /// Bits reported back in an event (the flags above are not events).
     pub const FAN_OUT: u64 = FAN_ALL & !(FAN_EVENT_ON_CHILD | FAN_ONDIR);
 }
@@ -1124,22 +1129,64 @@ struct FanMark {
     global: bool,
 }
 
+/// What a permission event waits for: the listener's answer.
+struct PermRequest {
+    /// 0 until answered, then FAN_ALLOW or FAN_DENY.
+    answer: core::sync::atomic::AtomicU32,
+    wait: WaitQueue,
+}
+
+pub const FAN_ALLOW: u32 = 0x01;
+pub const FAN_DENY: u32 = 0x02;
+const FAN_AUDIT: u32 = 0x10;
+
+impl PermRequest {
+    fn answer(&self, response: u32) {
+        let _ = self
+            .answer
+            .compare_exchange(0, response, Ordering::AcqRel, Ordering::Acquire);
+        self.wait.wake_all();
+    }
+}
+
+/// The object an event is about, for the descriptor the reader gets.
+#[derive(Clone)]
+pub struct FanObject {
+    pub inode: Arc<dyn Inode>,
+    pub path: Option<alloc::string::String>,
+}
+
 struct FanEvent {
     mask: u64,
+    /// The file (None: FAN_NOFD).
+    object: Option<FanObject>,
+    /// The kernel pid of the process that caused it (0: unknown).
+    pid: u32,
+    perm: Option<Arc<PermRequest>>,
 }
 
 #[derive(Default)]
 struct FanotifyState {
     marks: Vec<FanMark>,
     queue: alloc::collections::VecDeque<FanEvent>,
+    /// Permission events read but not answered yet, by the descriptor
+    /// the reader got for them.
+    asked: Vec<(i32, Arc<PermRequest>)>,
 }
 
 /// A fanotify group: marks selected with `fanotify_mark` and a queue read
-/// as `struct fanotify_event_metadata` records. Notifications are always
-/// FAN_CLASS_NOTIF, so `fd` is FAN_NOFD and no permission response is
-/// needed (FAN_OPEN_PERM/FAN_ACCESS_PERM marks are accepted but never fired).
+/// as `struct fanotify_event_metadata` records, each with a descriptor
+/// for the file the event is about, opened with the group's
+/// `event_f_flags` in the reader. Groups of class CONTENT and
+/// PRE_CONTENT also get permission events (FAN_OPEN_PERM,
+/// FAN_ACCESS_PERM, FAN_OPEN_EXEC_PERM): the process that opens or reads
+/// waits until the listener writes a `struct fanotify_response`, and
+/// fails with EPERM on FAN_DENY. Requests still unanswered when the group
+/// goes away are allowed.
 pub struct Fanotify {
     ino: u64,
+    class: u32,
+    event_f_flags: u32,
     state: SpinLock<FanotifyState>,
     wait: WaitQueue,
     generation: AtomicU64,
@@ -1149,9 +1196,11 @@ static FAN_INSTANCES: SpinLock<Vec<Weak<Fanotify>>> = SpinLock::new(Vec::new());
 static FAN_MARKS: AtomicU64 = AtomicU64::new(0);
 
 impl Fanotify {
-    pub fn create() -> Arc<dyn Inode> {
+    pub fn create(class: u32, event_f_flags: u32) -> Arc<Fanotify> {
         let me = Arc::new(Self {
             ino: new_ino(),
+            class,
+            event_f_flags,
             state: SpinLock::default(),
             wait: WaitQueue::new(),
             generation: AtomicU64::new(0),
@@ -1162,33 +1211,42 @@ impl Fanotify {
         me
     }
 
-    /// Adds a mark for `key`. Only one mark per inode is kept: as on Linux,
-    /// a later FAN_MARK_ADD replaces the mask of an existing mark.
+    /// Whether the group may have permission marks (FAN_CLASS_CONTENT or
+    /// FAN_CLASS_PRE_CONTENT).
+    pub fn permission_class(&self) -> bool {
+        self.class != fan_init::FAN_CLASS_NOTIF
+    }
+
+    /// Adds `mask` to the mark for `key` (or to its ignored mask), making
+    /// the mark if there is none: one mark per object, as on Linux.
     fn add_mark_key(&self, key: (u64, u64), flags: u32, mask: u64) -> KResult<()> {
         let global = flags & (fan_mark::MOUNT | fan_mark::FILESYSTEM) != 0;
-        let ignored = if flags & fan_mark::IGNORED_MASK != 0 {
-            mask
-        } else {
-            0
-        };
+        let ignore = flags & fan_mark::IGNORED_MASK != 0;
+        let surv = flags & fan_mark::IGNORED_SURV_MODIFY != 0;
         let mut st = self.state.lock();
-        if let Some(m) = st
+        let m = match st
             .marks
-            .iter_mut()
-            .find(|m| m.key == key && m.global == global)
+            .iter()
+            .position(|m| m.key == key && m.global == global)
         {
-            m.mask = mask;
-            m.ignored = ignored;
-            m.ignored_surv = flags & fan_mark::IGNORED_SURV_MODIFY != 0;
+            Some(i) => &mut st.marks[i],
+            None => {
+                st.marks.push(FanMark {
+                    key,
+                    mask: 0,
+                    ignored: 0,
+                    ignored_surv: false,
+                    global,
+                });
+                FAN_MARKS.fetch_add(1, Ordering::Relaxed);
+                st.marks.last_mut().unwrap()
+            }
+        };
+        if ignore {
+            m.ignored |= mask;
+            m.ignored_surv |= surv;
         } else {
-            st.marks.push(FanMark {
-                key,
-                mask,
-                ignored,
-                ignored_surv: flags & fan_mark::IGNORED_SURV_MODIFY != 0,
-                global,
-            });
-            FAN_MARKS.fetch_add(1, Ordering::Relaxed);
+            m.mask |= mask;
         }
         Ok(())
     }
@@ -1207,10 +1265,10 @@ impl Fanotify {
             st.marks[pos].ignored &= !mask;
         } else {
             st.marks[pos].mask &= !mask;
-            if st.marks[pos].mask == 0 && st.marks[pos].ignored == 0 {
-                st.marks.remove(pos);
-                FAN_MARKS.fetch_sub(1, Ordering::Relaxed);
-            }
+        }
+        if st.marks[pos].mask == 0 && st.marks[pos].ignored == 0 {
+            st.marks.remove(pos);
+            FAN_MARKS.fetch_sub(1, Ordering::Relaxed);
         }
         Ok(())
     }
@@ -1229,45 +1287,116 @@ impl Fanotify {
         FAN_MARKS.fetch_sub(n, Ordering::Relaxed);
     }
 
-    /// Reports `mask` about the object `key` (`child` means the event is
-    /// about a child of it, which needs FAN_EVENT_ON_CHILD).
-    fn deliver(&self, key: (u64, u64), mask: u64, child: bool) {
-        let mut events = Vec::new();
+    /// Which bits of `mask` the group's marks want reported about the
+    /// object `key` (`child`: an event about a child of it, which needs
+    /// FAN_EVENT_ON_CHILD). Each matching mark gives one event.
+    fn wanted(st: &mut FanotifyState, key: (u64, u64), mask: u64, child: bool) -> Vec<u64> {
+        let mut out = Vec::new();
+        for m in st.marks.iter_mut() {
+            if !m.global && m.key != key {
+                continue;
+            }
+            if child && m.mask & FAN_EVENT_ON_CHILD == 0 {
+                continue;
+            }
+            let mut report = mask & m.mask & FAN_OUT;
+            // Without FAN_MARK_IGNORED_SURV_MODIFY an ignored mask is
+            // cleared when the object is next modified.
+            if !m.ignored_surv && report & FAN_MODIFY != 0 {
+                m.ignored = 0;
+            }
+            report &= !m.ignored;
+            if report != 0 {
+                out.push(report);
+            }
+        }
+        out
+    }
+
+    fn push(st: &mut FanotifyState, ev: FanEvent) {
+        if st.queue.len() >= FANOTIFY_MAX_EVENTS && ev.perm.is_none() {
+            if st.queue.back().is_none_or(|e| e.mask != FAN_Q_OVERFLOW) {
+                st.queue.push_back(FanEvent {
+                    mask: FAN_Q_OVERFLOW,
+                    object: None,
+                    pid: 0,
+                    perm: None,
+                });
+            }
+            return;
+        }
+        st.queue.push_back(ev);
+    }
+
+    /// Reports `mask` about the object `key`.
+    fn deliver(
+        &self,
+        key: (u64, u64),
+        mask: u64,
+        child: bool,
+        object: Option<&FanObject>,
+        pid: u32,
+    ) {
         {
             let mut st = self.state.lock();
-            for m in st.marks.iter_mut() {
-                if !m.global && m.key != key {
-                    continue;
-                }
-                if child && m.mask & FAN_EVENT_ON_CHILD == 0 {
-                    continue;
-                }
-                let mut report = mask & m.mask & FAN_OUT;
-                // Without FAN_MARK_IGNORED_SURV_MODIFY an ignored mask is
-                // cleared when the object is next modified.
-                if !m.ignored_surv && report & FAN_MODIFY != 0 {
-                    m.ignored = 0;
-                }
-                report &= !m.ignored;
-                if report != 0 {
-                    events.push(report);
-                }
-            }
-            let added = !events.is_empty();
-            for mut report in events {
-                if st.queue.len() >= FANOTIFY_MAX_EVENTS {
-                    report = FAN_Q_OVERFLOW;
-                    if st.queue.back().is_some_and(|e| e.mask == FAN_Q_OVERFLOW) {
-                        continue;
-                    }
-                }
-                st.queue.push_back(FanEvent { mask: report });
-            }
-            if !added {
+            let events = Self::wanted(&mut st, key, mask & !FAN_ALL_PERM, child);
+            if events.is_empty() {
                 return;
+            }
+            for report in events {
+                Self::push(
+                    &mut st,
+                    FanEvent {
+                        mask: report,
+                        object: object.cloned(),
+                        pid,
+                        perm: None,
+                    },
+                );
             }
         }
         self.changed();
+    }
+
+    /// Queues a permission event (`mask`) about `object` if a mark wants
+    /// it; the request to wait on.
+    fn ask(
+        &self,
+        keys: &[((u64, u64), bool)],
+        mask: u64,
+        object: &FanObject,
+        pid: u32,
+    ) -> Option<Arc<PermRequest>> {
+        if !self.permission_class() {
+            return None;
+        }
+        let req = {
+            let mut st = self.state.lock();
+            let report = keys.iter().fold(0, |acc, &(key, child)| {
+                acc | Self::wanted(&mut st, key, mask, child)
+                    .into_iter()
+                    .fold(0, |a, b| a | b)
+            });
+            if report == 0 {
+                return None;
+            }
+            let req = Arc::new(PermRequest {
+                answer: core::sync::atomic::AtomicU32::new(0),
+                wait: WaitQueue::new(),
+            });
+            Self::push(
+                &mut st,
+                FanEvent {
+                    mask: report,
+                    object: Some(object.clone()),
+                    pid,
+                    perm: Some(req.clone()),
+                },
+            );
+            req
+        };
+        self.changed();
+        Some(req)
     }
 
     fn changed(&self) {
@@ -1279,12 +1408,41 @@ impl Fanotify {
     fn pending_bytes(&self) -> usize {
         self.state.lock().queue.len() * FAN_EVENT_METADATA_LEN
     }
+
+    /// The descriptor (in the calling process) an event gives its reader.
+    fn event_fd(&self, object: &FanObject) -> KResult<i32> {
+        use crate::abi::open::{O_ACCMODE, O_APPEND, O_CLOEXEC, O_NONBLOCK};
+        let p = crate::task::current()
+            .user()
+            .map(|u| u.process.clone())
+            .ok_or(Errno::EINVAL)?;
+        let flags = self.event_f_flags;
+        let f = super::File::new(
+            object.inode.clone(),
+            flags & (O_ACCMODE | O_APPEND | O_NONBLOCK),
+        );
+        f.quiet.store(true, Ordering::Relaxed);
+        if let Some(path) = &object.path {
+            f.set_path(path);
+        }
+        let fd = p.files.lock().alloc(0, f, flags & O_CLOEXEC != 0)?;
+        Ok(fd)
+    }
 }
 
 impl Drop for Fanotify {
     fn drop(&mut self) {
-        let n = self.state.get_mut().marks.len() as u64;
-        FAN_MARKS.fetch_sub(n, Ordering::Relaxed);
+        let st = self.state.get_mut();
+        FAN_MARKS.fetch_sub(st.marks.len() as u64, Ordering::Relaxed);
+        // Nobody will answer now: everything waiting is allowed.
+        for e in st.queue.drain(..) {
+            if let Some(r) = e.perm {
+                r.answer(FAN_ALLOW);
+            }
+        }
+        for (_, r) in st.asked.drain(..) {
+            r.answer(FAN_ALLOW);
+        }
     }
 }
 
@@ -1292,34 +1450,48 @@ impl Inode for Fanotify {
     anon_inode!("fanotify");
 
     fn read_stream(&self, buf: &mut [u8], nonblock: bool) -> KResult<usize> {
+        if buf.len() < FAN_EVENT_METADATA_LEN {
+            return Err(Errno::EINVAL);
+        }
         loop {
-            {
-                let mut st = self.state.lock();
-                if !st.queue.is_empty() {
-                    if FAN_EVENT_METADATA_LEN > buf.len() {
-                        return Err(Errno::EINVAL);
-                    }
-                    let mut at = 0;
-                    while st.queue.front().is_some() {
-                        if at + FAN_EVENT_METADATA_LEN > buf.len() {
+            let mut at = 0;
+            while at + FAN_EVENT_METADATA_LEN <= buf.len() {
+                let Some(e) = self.state.lock().queue.pop_front() else {
+                    break;
+                };
+                // The descriptor is made outside the group's lock.
+                let fd = match &e.object {
+                    Some(o) if e.mask != FAN_Q_OVERFLOW => match self.event_fd(o) {
+                        Ok(fd) => fd,
+                        Err(err) => {
+                            self.state.lock().queue.push_front(e);
+                            if at == 0 {
+                                return Err(err);
+                            }
                             break;
                         }
-                        let e = st.queue.pop_front().unwrap();
-                        buf[at..at + 4]
-                            .copy_from_slice(&(FAN_EVENT_METADATA_LEN as u32).to_le_bytes());
-                        buf[at + 4] = FANOTIFY_METADATA_VERSION;
-                        buf[at + 5] = 0;
-                        buf[at + 6..at + 8]
-                            .copy_from_slice(&(FAN_EVENT_METADATA_LEN as u16).to_le_bytes());
-                        buf[at + 8..at + 16].copy_from_slice(&e.mask.to_le_bytes());
-                        buf[at + 16..at + 20].copy_from_slice(&(-1i32).to_le_bytes()); // FAN_NOFD
-                        buf[at + 20..at + 24].copy_from_slice(&(-1i32).to_le_bytes()); // pid unknown
-                        at += FAN_EVENT_METADATA_LEN;
-                    }
-                    drop(st);
-                    self.changed();
-                    return Ok(at);
+                    },
+                    _ => -1, // FAN_NOFD
+                };
+                let pid = crate::task::current()
+                    .user()
+                    .map_or(0, |u| u.process.pid_ns.nr(e.pid) as i32);
+                let rec = &mut buf[at..at + FAN_EVENT_METADATA_LEN];
+                rec[0..4].copy_from_slice(&(FAN_EVENT_METADATA_LEN as u32).to_le_bytes());
+                rec[4] = FANOTIFY_METADATA_VERSION;
+                rec[5] = 0;
+                rec[6..8].copy_from_slice(&(FAN_EVENT_METADATA_LEN as u16).to_le_bytes());
+                rec[8..16].copy_from_slice(&e.mask.to_le_bytes());
+                rec[16..20].copy_from_slice(&fd.to_le_bytes());
+                rec[20..24].copy_from_slice(&pid.to_le_bytes());
+                if let Some(r) = e.perm {
+                    self.state.lock().asked.push((fd, r));
                 }
+                at += FAN_EVENT_METADATA_LEN;
+            }
+            if at > 0 {
+                self.changed();
+                return Ok(at);
             }
             if nonblock {
                 return Err(Errno::EAGAIN);
@@ -1329,15 +1501,36 @@ impl Inode for Fanotify {
         }
     }
 
-    fn write_stream(&self, _data: &[u8], _nonblock: bool) -> KResult<usize> {
-        Err(Errno::EINVAL)
+    /// A `struct fanotify_response` (fd, response): the answer to the
+    /// permission event read with descriptor `fd`.
+    fn write_stream(&self, data: &[u8], _nonblock: bool) -> KResult<usize> {
+        if data.len() < 8 {
+            return Err(Errno::EINVAL);
+        }
+        let fd = i32::from_le_bytes(data[0..4].try_into().unwrap());
+        let response = u32::from_le_bytes(data[4..8].try_into().unwrap());
+        let verdict = response & !FAN_AUDIT;
+        if fd < 0 || (verdict != FAN_ALLOW && verdict != FAN_DENY) {
+            return Err(Errno::EINVAL);
+        }
+        let req = {
+            let mut st = self.state.lock();
+            let i = st
+                .asked
+                .iter()
+                .position(|(f, _)| *f == fd)
+                .ok_or(Errno::ENOENT)?;
+            st.asked.remove(i).1
+        };
+        req.answer(verdict);
+        Ok(8)
     }
 
     fn poll(&self) -> u16 {
         if self.state.lock().queue.is_empty() {
-            0
+            poll::POLLOUT
         } else {
-            poll::POLLIN
+            poll::POLLIN | poll::POLLOUT
         }
     }
 
@@ -1357,19 +1550,80 @@ impl Inode for Fanotify {
     }
 }
 
-/// Reports `mask` about `key` to all fanotify groups with a matching mark.
-fn fanotify_notify(key: (u64, u64), mask: u64, child: bool) {
-    if FAN_MARKS.load(Ordering::Relaxed) == 0 {
-        return;
-    }
-    let all: Vec<Arc<Fanotify>> = FAN_INSTANCES
+fn fan_groups() -> Vec<Arc<Fanotify>> {
+    FAN_INSTANCES
         .lock()
         .iter()
         .filter_map(|w| w.upgrade())
-        .collect();
-    for f in all {
-        f.deliver(key, mask, child);
+        .collect()
+}
+
+fn current_pid() -> u32 {
+    crate::task::try_current()
+        .and_then(|t| t.user().map(|u| u.process.pid))
+        .unwrap_or(0)
+}
+
+/// Reports `mask` about `key` to all fanotify groups with a matching mark.
+fn fanotify_notify(key: (u64, u64), mask: u64, child: bool, object: Option<&FanObject>) {
+    if FAN_MARKS.load(Ordering::Relaxed) == 0 {
+        return;
     }
+    let pid = current_pid();
+    for f in fan_groups() {
+        f.deliver(key, mask, child, object, pid);
+    }
+}
+
+/// Asks every group with a permission mark on `object` (or on `dir`,
+/// with FAN_EVENT_ON_CHILD) whether `mask` (FAN_OPEN_PERM,
+/// FAN_ACCESS_PERM, FAN_OPEN_EXEC_PERM) may happen, and waits for the
+/// answers: EPERM if one denies, EINTR on a signal.
+pub fn fanotify_permission(
+    object: &FanObject,
+    dir: Option<&Arc<dyn Inode>>,
+    mask: u64,
+) -> KResult<()> {
+    if FAN_MARKS.load(Ordering::Relaxed) == 0 {
+        return Ok(());
+    }
+    let i = &object.inode;
+    let isdir = if i.file_type() == FileType::Directory {
+        FAN_ONDIR
+    } else {
+        0
+    };
+    let mut keys = alloc::vec![((i.dev(), i.ino()), false)];
+    if let Some(d) = dir {
+        keys.push(((d.dev(), d.ino()), true));
+    }
+    let pid = current_pid();
+    let asked: Vec<Arc<PermRequest>> = fan_groups()
+        .iter()
+        .filter_map(|f| f.ask(&keys, mask | isdir, object, pid))
+        .collect();
+    for r in asked {
+        r.wait
+            .wait_interruptible(|| r.answer.load(Ordering::Acquire) != 0)
+            .map_err(|_| Errno::EINTR)?;
+        if r.answer.load(Ordering::Acquire) == FAN_DENY {
+            return Err(Errno::EPERM);
+        }
+    }
+    Ok(())
+}
+
+/// Reports `mask` (a fanotify mask) about `object` and its directory
+/// `dir`, for events inotify has no bit for (FAN_OPEN_EXEC).
+pub fn fanotify_event(object: &FanObject, dir: Option<&Arc<dyn Inode>>, mask: u64) {
+    if FAN_MARKS.load(Ordering::Relaxed) == 0 {
+        return;
+    }
+    let i = &object.inode;
+    if let Some(d) = dir {
+        fanotify_notify((d.dev(), d.ino()), mask, true, Some(object));
+    }
+    fanotify_notify((i.dev(), i.ino()), mask, false, Some(object));
 }
 
 #[cfg(feature = "ktest")]
@@ -1379,6 +1633,8 @@ pub(crate) mod fan_tests {
     fn instance() -> Fanotify {
         Fanotify {
             ino: 0,
+            class: fan_init::FAN_CLASS_CONTENT,
+            event_f_flags: 0,
             state: SpinLock::default(),
             wait: WaitQueue::new(),
             generation: AtomicU64::new(0),
@@ -1389,11 +1645,13 @@ pub(crate) mod fan_tests {
         let f = instance();
         f.add_mark_key((7, 8), fan_mark::ADD, FAN_OPEN).unwrap();
         assert_eq!(f.state.lock().marks.len(), 1);
-        // A second add on the same inode replaces the mask, not the mark.
+        // A second add on the same inode adds to its mask.
         f.add_mark_key((7, 8), fan_mark::ADD, FAN_ACCESS).unwrap();
         assert_eq!(f.state.lock().marks.len(), 1);
-        assert_eq!(f.state.lock().marks[0].mask, FAN_ACCESS);
+        assert_eq!(f.state.lock().marks[0].mask, FAN_ACCESS | FAN_OPEN);
         f.rm_mark_key((7, 8), fan_mark::REMOVE, FAN_ACCESS).unwrap();
+        assert_eq!(f.state.lock().marks[0].mask, FAN_OPEN);
+        f.rm_mark_key((7, 8), fan_mark::REMOVE, FAN_OPEN).unwrap();
         assert!(f.state.lock().marks.is_empty());
         f.add_mark_key((7, 8), fan_mark::ADD, FAN_OPEN).unwrap();
         f.flush();
@@ -1403,7 +1661,7 @@ pub(crate) mod fan_tests {
     pub(crate) fn event_metadata_layout() {
         let f = instance();
         f.add_mark_key((1, 2), fan_mark::ADD, FAN_OPEN).unwrap();
-        f.deliver((1, 2), FAN_OPEN, false);
+        f.deliver((1, 2), FAN_OPEN, false, None, 0);
         let mut buf = [0u8; 24];
         assert_eq!(f.read_stream(&mut buf, true).unwrap(), 24);
         assert_eq!(u32::from_le_bytes(buf[..4].try_into().unwrap()), 24);
@@ -1419,12 +1677,12 @@ pub(crate) mod fan_tests {
         let f = instance();
         // Without FAN_EVENT_ON_CHILD the directory mark sees nothing.
         f.add_mark_key((3, 4), fan_mark::ADD, FAN_OPEN).unwrap();
-        f.deliver((3, 4), FAN_OPEN, true);
+        f.deliver((3, 4), FAN_OPEN, true, None, 0);
         assert!(f.state.lock().queue.is_empty());
-        // Re-mark with the child bit: now it is delivered.
-        f.add_mark_key((3, 4), fan_mark::ADD, FAN_OPEN | FAN_EVENT_ON_CHILD)
+        // Mark with the child bit too: now it is delivered.
+        f.add_mark_key((3, 4), fan_mark::ADD, FAN_EVENT_ON_CHILD)
             .unwrap();
-        f.deliver((3, 4), FAN_OPEN, true);
+        f.deliver((3, 4), FAN_OPEN, true, None, 0);
         assert_eq!(f.state.lock().queue.len(), 1);
         // An ignored mask filters the next event.
         f.add_mark_key(
@@ -1433,7 +1691,42 @@ pub(crate) mod fan_tests {
             FAN_ACCESS | FAN_EVENT_ON_CHILD,
         )
         .unwrap();
-        f.deliver((3, 4), FAN_ACCESS, true);
+        f.deliver((3, 4), FAN_ACCESS, true, None, 0);
         assert_eq!(f.state.lock().queue.len(), 1);
+    }
+
+    /// A permission request: queued for a mark that wants it, answered
+    /// by a response to the descriptor it was read with, allowed when the
+    /// group goes away.
+    pub(crate) fn permission_requests() {
+        let f = instance();
+        let object = FanObject {
+            inode: crate::fs::root(),
+            path: None,
+        };
+        let key = (object.inode.dev(), object.inode.ino());
+        assert!(f.ask(&[(key, false)], FAN_OPEN_PERM, &object, 0).is_none());
+        f.add_mark_key(key, fan_mark::ADD, FAN_OPEN_PERM).unwrap();
+        // Notifications never carry permission bits.
+        f.deliver(key, FAN_OPEN_PERM, false, Some(&object), 0);
+        assert!(f.state.lock().queue.is_empty());
+        let req = f.ask(&[(key, false)], FAN_OPEN_PERM, &object, 0).unwrap();
+        let ev = f.state.lock().queue.pop_front().unwrap();
+        assert_eq!(ev.mask, FAN_OPEN_PERM);
+        f.state.lock().asked.push((5, ev.perm.unwrap()));
+        let mut resp = [0u8; 8];
+        resp[0..4].copy_from_slice(&6i32.to_le_bytes());
+        resp[4..8].copy_from_slice(&FAN_DENY.to_le_bytes());
+        assert_eq!(f.write_stream(&resp, false), Err(Errno::ENOENT));
+        resp[0..4].copy_from_slice(&5i32.to_le_bytes());
+        resp[4..8].copy_from_slice(&7u32.to_le_bytes());
+        assert_eq!(f.write_stream(&resp, false), Err(Errno::EINVAL));
+        resp[4..8].copy_from_slice(&FAN_DENY.to_le_bytes());
+        assert_eq!(f.write_stream(&resp, false), Ok(8));
+        assert_eq!(req.answer.load(Ordering::Acquire), FAN_DENY);
+        // Unanswered when the group goes: allowed.
+        let req = f.ask(&[(key, false)], FAN_OPEN_PERM, &object, 0).unwrap();
+        drop(f);
+        assert_eq!(req.answer.load(Ordering::Acquire), FAN_ALLOW);
     }
 }

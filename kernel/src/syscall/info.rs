@@ -21,7 +21,7 @@ pub fn set_uts_name(ctx: &Ctx, domain: bool, name: u64, len: i64) -> KResult<u64
     let p = ctx.process();
     let ns = p.uts_ns.lock().clone();
     let caller = p.user_ns.lock().clone();
-    if !caller.is_ancestor_of(&ns.owner) {
+    if !crate::proc::cred::ns_capable(ctx.thread(), &ns.owner, crate::proc::cred::CAP_SYS_ADMIN) {
         return Err(Errno::EPERM);
     }
     if !(0..=crate::proc::ns::UTS_LEN as i64).contains(&len) {
@@ -344,6 +344,9 @@ pub fn getgroups(_ctx: &Ctx, _size: u64, _list: u64) -> KResult<u64> {
 }
 
 pub fn prctl(ctx: &Ctx, a: [u64; 6]) -> KResult<u64> {
+    if let Some(r) = prctl_caps(ctx, a) {
+        return r;
+    }
     const PR_SET_PDEATHSIG: u64 = 1;
     const PR_GET_DUMPABLE: u64 = 3;
     const PR_SET_DUMPABLE: u64 = 4;
@@ -352,7 +355,6 @@ pub fn prctl(ctx: &Ctx, a: [u64; 6]) -> KResult<u64> {
     const PR_SET_CHILD_SUBREAPER: u64 = 36;
     const PR_SET_NO_NEW_PRIVS: u64 = 38;
     const PR_GET_NO_NEW_PRIVS: u64 = 39;
-    const PR_CAPBSET_READ: u64 = 23;
     const PR_GET_SECCOMP: u64 = 21;
     const PR_SET_SECCOMP: u64 = 22;
     const PR_SET_PTRACER: u64 = 0x5961_6d61;
@@ -387,8 +389,6 @@ pub fn prctl(ctx: &Ctx, a: [u64; 6]) -> KResult<u64> {
             Ok(0)
         }
         PR_GET_DUMPABLE => Ok(1),
-        // Every capability is in the bounding set (CAP_LAST_CAP is 40).
-        PR_CAPBSET_READ if a[1] <= 40 => Ok(1),
         PR_SET_PTRACER => Ok(0),
         PR_SET_PDEATHSIG | PR_SET_DUMPABLE | PR_SET_CHILD_SUBREAPER => Ok(0),
         PR_SET_NO_NEW_PRIVS if a[1] == 1 && a[2..5] == [0, 0, 0] => {
@@ -666,4 +666,158 @@ pub fn get_mempolicy(ctx: &Ctx, mode: u64, nodemask: u64, maxnode: u64) -> KResu
         ctx.mm().write(nodemask, &1u64)?;
     }
     Ok(0)
+}
+
+/// `struct __user_cap_header_struct` and `__user_cap_data_struct`.
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapHeader {
+    version: u32,
+    pid: i32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct CapData {
+    effective: u32,
+    permitted: u32,
+    inheritable: u32,
+}
+
+unsafe impl crate::abi::Pod for CapHeader {}
+unsafe impl crate::abi::Pod for CapData {}
+
+const CAP_V1: u32 = 0x1998_0330;
+const CAP_V2: u32 = 0x2007_1026;
+const CAP_V3: u32 = 0x2008_0522;
+
+/// The header's version: how many 32-bit words each set takes (EINVAL
+/// for an unknown one, after writing the preferred version back, which
+/// is how libcap asks).
+fn cap_words(ctx: &Ctx, hdr: u64) -> KResult<(usize, i32)> {
+    let h: CapHeader = ctx.mm().read(hdr)?;
+    match h.version {
+        CAP_V1 => Ok((1, h.pid)),
+        CAP_V2 | CAP_V3 => Ok((2, h.pid)),
+        _ => {
+            ctx.mm().write(hdr, &CAP_V3)?;
+            Err(Errno::EINVAL)
+        }
+    }
+}
+
+/// `capget(hdr, data)`: a thread's effective, permitted and inheritable
+/// sets (pid 0: the caller's).
+pub fn capget(ctx: &Ctx, hdr: u64, data: u64) -> KResult<u64> {
+    let (words, pid) = match cap_words(ctx, hdr) {
+        Ok(v) => v,
+        Err(Errno::EINVAL) if data == 0 => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    if data == 0 {
+        return Ok(0);
+    }
+    if pid < 0 {
+        return Err(Errno::EINVAL);
+    }
+    let caps = if pid == 0 || pid as u32 == ctx.thread().ns_tid {
+        *ctx.thread().caps.lock()
+    } else {
+        let task = crate::proc::find_thread_in(ctx.process(), pid as u32).ok_or(Errno::ESRCH)?;
+        let u = task.user().ok_or(Errno::ESRCH)?;
+        *u.caps.lock()
+    };
+    for i in 0..words {
+        let d = CapData {
+            effective: (caps.effective >> (32 * i)) as u32,
+            permitted: (caps.permitted >> (32 * i)) as u32,
+            inheritable: (caps.inheritable >> (32 * i)) as u32,
+        };
+        ctx.mm()
+            .write(data + (i * size_of::<CapData>()) as u64, &d)?;
+    }
+    Ok(0)
+}
+
+/// `capset(hdr, data)`: the caller's own sets, by `Caps::set`'s rules.
+pub fn capset(ctx: &Ctx, hdr: u64, data: u64) -> KResult<u64> {
+    let (words, pid) = cap_words(ctx, hdr)?;
+    if pid != 0 && pid as u32 != ctx.thread().ns_tid {
+        return Err(Errno::EPERM);
+    }
+    let (mut e, mut p, mut i) = (0u64, 0u64, 0u64);
+    for w in 0..words {
+        let d: CapData = ctx.mm().read(data + (w * size_of::<CapData>()) as u64)?;
+        e |= (d.effective as u64) << (32 * w);
+        p |= (d.permitted as u64) << (32 * w);
+        i |= (d.inheritable as u64) << (32 * w);
+    }
+    let full = crate::proc::cred::CAP_FULL;
+    let mut caps = ctx.thread().caps.lock();
+    *caps = caps.set(e & full, p & full, i & full).ok_or(Errno::EPERM)?;
+    Ok(0)
+}
+
+/// The capability prctls: PR_CAPBSET_READ/DROP, PR_CAP_AMBIENT,
+/// PR_GET/SET_KEEPCAPS, PR_GET/SET_SECUREBITS. None: not one of them.
+fn prctl_caps(ctx: &Ctx, a: [u64; 6]) -> Option<KResult<u64>> {
+    use crate::proc::cred::{CAP_LAST_CAP, CAP_SETPCAP, bit};
+    const PR_GET_KEEPCAPS: u64 = 7;
+    const PR_SET_KEEPCAPS: u64 = 8;
+    const PR_CAPBSET_READ: u64 = 23;
+    const PR_CAPBSET_DROP: u64 = 24;
+    const PR_GET_SECUREBITS: u64 = 27;
+    const PR_SET_SECUREBITS: u64 = 28;
+    const PR_CAP_AMBIENT: u64 = 47;
+    const SECBIT_NO_CAP_AMBIENT_RAISE: u32 = 1 << 6;
+    let mut caps = ctx.thread().caps.lock();
+    let valid = |c: u64| c <= CAP_LAST_CAP as u64;
+    Some(match a[0] {
+        PR_CAPBSET_READ if valid(a[1]) => Ok((caps.bounding >> a[1]) & 1),
+        PR_CAPBSET_READ => Err(Errno::EINVAL),
+        PR_CAPBSET_DROP if !valid(a[1]) => Err(Errno::EINVAL),
+        PR_CAPBSET_DROP if !caps.has(CAP_SETPCAP) => Err(Errno::EPERM),
+        PR_CAPBSET_DROP => {
+            caps.bounding &= !bit(a[1] as u32);
+            Ok(0)
+        }
+        PR_GET_KEEPCAPS => Ok(caps.keepcaps as u64),
+        PR_SET_KEEPCAPS if a[1] > 1 => Err(Errno::EINVAL),
+        PR_SET_KEEPCAPS => {
+            caps.keepcaps = a[1] == 1;
+            Ok(0)
+        }
+        PR_GET_SECUREBITS => Ok(caps.securebits as u64),
+        PR_SET_SECUREBITS if a[1] > 0xff => Err(Errno::EINVAL),
+        PR_SET_SECUREBITS if !caps.has(CAP_SETPCAP) => Err(Errno::EPERM),
+        PR_SET_SECUREBITS => {
+            caps.securebits = a[1] as u32;
+            Ok(0)
+        }
+        PR_CAP_AMBIENT => match a[1] {
+            4 if a[2] | a[3] | a[4] != 0 => Err(Errno::EINVAL),
+            4 => {
+                caps.ambient = 0;
+                Ok(0)
+            }
+            _ if !valid(a[2]) || a[3] | a[4] != 0 => Err(Errno::EINVAL),
+            1 => Ok((caps.ambient >> a[2]) & 1),
+            2 => {
+                let b = bit(a[2] as u32);
+                if caps.permitted & caps.inheritable & b == 0
+                    || caps.securebits & SECBIT_NO_CAP_AMBIENT_RAISE != 0
+                {
+                    return Some(Err(Errno::EPERM));
+                }
+                caps.ambient |= b;
+                Ok(0)
+            }
+            3 => {
+                caps.ambient &= !bit(a[2] as u32);
+                Ok(0)
+            }
+            _ => Err(Errno::EINVAL),
+        },
+        _ => return None,
+    })
 }

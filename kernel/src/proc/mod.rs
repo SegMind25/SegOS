@@ -17,6 +17,7 @@
 //! `wait4`, and orphans are handed to init (pid 1). Process groups and
 //! sessions are what job control and the terminal use.
 
+pub mod cred;
 pub mod elf;
 pub mod exec;
 pub mod faults;
@@ -84,6 +85,7 @@ pub struct Process {
     pub uts_ns: SpinLock<Arc<ns::UtsNs>>,
     /// System V IPC objects (a new, empty set after CLONE_NEWIPC).
     pub ipc_ns: SpinLock<Arc<ns::IpcNs>>,
+    pub cgroup_ns: SpinLock<Arc<ns::CgroupNs>>,
     /// SEM_UNDO adjustments (shared after CLONE_SYSVSEM).
     pub sem_undo: SpinLock<Arc<crate::ipc::sem::UndoList>>,
     pub sigactions: SpinLock<[SigAction; signal::NSIG]>,
@@ -240,6 +242,8 @@ pub struct UserThread {
     pub seccomp: SpinLock<Option<Arc<seccomp::Filter>>>,
     /// `PR_SET_NO_NEW_PRIVS` (inherited, never cleared).
     pub no_new_privs: AtomicBool,
+    /// Capability sets (`cred.rs`).
+    pub caps: SpinLock<cred::Caps>,
 }
 
 unsafe impl Sync for UserThread {}
@@ -414,6 +418,7 @@ fn new_process(
         mnt_ns: SpinLock::new(ns::MntNs::initial()),
         uts_ns: SpinLock::new(ns::UtsNs::initial()),
         ipc_ns: SpinLock::new(ns::IpcNs::initial()),
+        cgroup_ns: SpinLock::new(ns::CgroupNs::initial()),
         sem_undo: SpinLock::new(crate::ipc::sem::UndoList::new()),
         sigactions: SpinLock::new([SigAction::default(); signal::NSIG]),
         children: SpinLock::new(Vec::new()),
@@ -454,6 +459,7 @@ fn new_thread(process: Arc<Process>, mm: Arc<AddressSpace>) -> UserThread {
         seccomp_mode: AtomicU32::new(seccomp::MODE_DISABLED),
         seccomp: SpinLock::new(None),
         no_new_privs: AtomicBool::new(false),
+        caps: SpinLock::new(cred::Caps::full()),
     }
 }
 
@@ -467,6 +473,7 @@ fn inherit_restrictions(thread: &UserThread, t: &UserThread) {
     thread
         .no_new_privs
         .store(t.no_new_privs.load(Ordering::Relaxed), Ordering::Relaxed);
+    *thread.caps.lock() = *t.caps.lock();
 }
 
 /// Starts `thread` (of `p`) with `frame`, adding it to the process's
@@ -548,8 +555,15 @@ pub mod clone_flags {
     pub const CLONE_NEWNET: u64 = 0x4000_0000;
     pub const CLONE_NEWUTS: u64 = 0x0400_0000;
     pub const CLONE_NEWIPC: u64 = 0x0800_0000;
-    /// cgroup namespaces: not yet.
-    pub const UNSUPPORTED: u64 = 0x0200_0000;
+    pub const CLONE_NEWCGROUP: u64 = 0x0200_0000;
+    /// Every namespace flag (setns's nstype).
+    pub const CLONE_NEWALL: u64 = CLONE_NEWNS
+        | CLONE_NEWCGROUP
+        | CLONE_NEWUTS
+        | CLONE_NEWIPC
+        | CLONE_NEWUSER
+        | CLONE_NEWPID
+        | CLONE_NEWNET;
 }
 
 /// `fork`, `vfork` and `clone`. `frame` is the parent's saved user state;
@@ -565,8 +579,7 @@ pub fn clone(
     tls: u64,
 ) -> KResult<u32> {
     use clone_flags::*;
-    if flags & UNSUPPORTED != 0
-        || (flags & CLONE_SIGHAND != 0 && flags & CLONE_VM == 0)
+    if (flags & CLONE_SIGHAND != 0 && flags & CLONE_VM == 0)
         || (flags & CLONE_NEWIPC != 0 && flags & CLONE_SYSVSEM != 0)
     {
         return Err(Errno::EINVAL);
@@ -577,12 +590,21 @@ pub fn clone(
     let me = &t.process;
     // (Namespaces are per process here, so a thread cannot have its own
     // UTS or IPC namespace either.)
-    let new_ns = CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC;
+    let new_ns =
+        CLONE_NEWUSER | CLONE_NEWPID | CLONE_NEWNS | CLONE_NEWUTS | CLONE_NEWIPC | CLONE_NEWCGROUP;
     if (flags & new_ns != 0 && flags & CLONE_THREAD != 0)
         || (flags & (CLONE_NEWUSER | CLONE_NEWNS) != 0 && flags & CLONE_FS != 0)
         || (flags & CLONE_PARENT != 0 && me.pid_ns.level > 0 && me.pid_ns.reaper() == me.pid)
     {
         return Err(Errno::EINVAL);
+    }
+    // Namespaces other than a user namespace need CAP_SYS_ADMIN (in the
+    // new user namespace, with CLONE_NEWUSER: there it is had).
+    if flags & (new_ns | CLONE_NEWNET) & !CLONE_NEWUSER != 0
+        && flags & CLONE_NEWUSER == 0
+        && !cred::capable(t, cred::CAP_SYS_ADMIN)
+    {
+        return Err(Errno::EPERM);
     }
     if flags & CLONE_THREAD != 0 {
         if flags & CLONE_SIGHAND == 0 {
@@ -602,7 +624,7 @@ pub fn clone(
     let pid_ns = {
         let base = parent.child_pid_ns.lock().clone();
         if flags & CLONE_NEWPID != 0 {
-            ns::PidNs::new(&base)?
+            ns::PidNs::new(&base, &user_ns)?
         } else {
             base
         }
@@ -648,19 +670,24 @@ pub fn clone(
     } else {
         parent.fs().copy()
     };
+    // New namespaces belong to the child's user namespace (the new one,
+    // with CLONE_NEWUSER).
+    let owner = child.user_ns.get_mut().clone();
     *child.net_ns.get_mut() = if flags & CLONE_NEWNET != 0 {
-        ns::NetNs::new()
+        ns::NetNs::new(&owner)
     } else {
         parent.net_ns.lock().clone()
     };
     *child.mnt_ns.get_mut() = if flags & CLONE_NEWNS != 0 {
-        ns::MntNs::copy_of(&parent.mnt_ns.lock())
+        ns::MntNs::copy_of(&parent.mnt_ns.lock(), &owner)
     } else {
         parent.mnt_ns.lock().clone()
     };
-    // New UTS and IPC namespaces belong to the child's user namespace
-    // (the new one, with CLONE_NEWUSER).
-    let owner = child.user_ns.get_mut().clone();
+    *child.cgroup_ns.get_mut() = if flags & CLONE_NEWCGROUP != 0 {
+        ns::CgroupNs::new(&owner)
+    } else {
+        parent.cgroup_ns.lock().clone()
+    };
     *child.uts_ns.get_mut() = if flags & CLONE_NEWUTS != 0 {
         ns::UtsNs::copy_of(&parent.uts_ns.lock(), &owner)
     } else {
@@ -695,6 +722,10 @@ pub fn clone(
         .store(t.gs_base.load(Ordering::Relaxed), Ordering::Relaxed);
     thread.sig.inherit(&t.sig);
     inherit_restrictions(&thread, t);
+    if flags & CLONE_NEWUSER != 0 {
+        // Every capability in the new user namespace.
+        *thread.caps.lock() = cred::Caps::full();
+    }
     // The parent's FPU registers are live in the CPU (the kernel never
     // touches them): copy them.
     x86::fxsave(unsafe { &mut *thread.fpu.get() });
