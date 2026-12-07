@@ -565,7 +565,23 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    cancelled after a failure (ECANCELED), IOSQE_CQE_SKIP_SUCCESS is
    honoured, completions that do not fit wait in an overflow list
    (FEAT_NODROP), and the descriptor polls readable while completions
-   wait. `tests/uring` checks all of it against Linux.
+   wait. `tests/uring` checks all of it against Linux. **Landlock**
+   (`proc/landlock.rs`, ABI 3): `landlock_create_ruleset`,
+   `landlock_add_rule` (path-beneath rules for directories and files) and
+   `landlock_restrict_self` (no_new_privs or CAP_SYS_ADMIN); a thread's
+   domain stacks up to 16 layers, is inherited and survives `execve`, and
+   every open, create, remove, rename, link, symlink, `truncate`,
+   `execve` and socket bind is checked against it (EACCES, or EXDEV
+   without REFER). `tests/landlock` checks it against Linux. Also for
+   Arch: `mlock` and friends; paths (`getcwd`, `/proc` links) start at the
+   caller's root inside a `chroot`; Unix sockets bind on ext4 (a socket
+   inode on disk). **Arch Linux** (`xtask/src/arch.rs`): a second disk
+   with Arch's pinned bootstrap root, a mirror and an AUR on the build
+   machine; the shell session `chroot`s into it and runs `pacman-key
+   --init`/`--populate`, `pacman -Syu base-devel git` (downloads in
+   pacman's Landlock sandbox as user `alpm`, signatures checked),
+   `makepkg -si` of `yay-bin` as an ordinary user with `sudo`, and
+   `yay -S` of a package compiled from source.
 3. **Sound** (done): an Intel HD Audio driver (`drivers/hda.rs`:
    CORB/RIRB, codecs set up for playback, one output stream with a
    buffer descriptor list) behind Linux's ALSA interface (`sound.rs`:
