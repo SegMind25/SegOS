@@ -942,15 +942,12 @@ impl Inode for Ext4Inode {
         });
     }
     fn link_removed(&self) {
-        let _ = self.fs.modify(|st| {
+        let _ = self.fs.modify(|_| {
             let mut s = self.st.lock();
             if s.deleted {
                 return Ok(());
             }
             s.raw.links = s.raw.links.saturating_sub(1);
-            if s.raw.links == 0 && self.ty != FileType::Directory {
-                return s.delete(&self.fs, st, self.ino);
-            }
             s.touch_ctime();
             self.fs.write_raw_inode(self.ino, &s.raw)
         });
@@ -1215,13 +1212,11 @@ impl Inode for Ext4Inode {
                 fs.write_raw_inode(self.ino, &s.raw)?;
                 c.delete(fs, st, ino)
             } else {
+                // With no links left the file goes when its last user
+                // (an open file, a mapping) lets go: see `Drop`.
                 c.raw.links = c.raw.links.saturating_sub(1);
-                if c.raw.links == 0 {
-                    c.delete(fs, st, ino)
-                } else {
-                    c.touch_ctime();
-                    fs.write_raw_inode(ino, &c.raw)
-                }
+                c.touch_ctime();
+                fs.write_raw_inode(ino, &c.raw)
             }
         })
     }
@@ -1326,4 +1321,33 @@ fn child_mode(fs: &Ext4Fs, ino: u32) -> KResult<u16> {
         Some(i) => Ok(i.fmt),
         None => Ok(fs.read_raw_inode(ino)?.mode),
     }
+}
+
+/// A file whose last link went while it was open or mapped is deleted
+/// when its last user drops it, as on Linux. Not here: this may run under
+/// the file system's lock, so the file system deletes it next time it is
+/// free (`Ext4Fs::reap`).
+impl Drop for Ext4Inode {
+    fn drop(&mut self) {
+        let s = self.st.lock();
+        if s.raw.links == 0 && !s.deleted && self.ty != FileType::Directory {
+            self.fs.defer_delete(self.ino, s.raw.clone());
+        }
+    }
+}
+
+/// Deletes inode `ino`, unlinked and no longer in use.
+pub(super) fn delete_unlinked(
+    fs: &Ext4Fs,
+    st: &mut FsState,
+    ino: u32,
+    raw: RawInode,
+) -> KResult<()> {
+    let mut s = IState {
+        raw,
+        tree: None,
+        dir: None,
+        deleted: false,
+    };
+    s.delete(fs, st, ino)
 }

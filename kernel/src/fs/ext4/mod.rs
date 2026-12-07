@@ -326,6 +326,8 @@ pub struct Ext4Fs {
     /// entries: a path walk would otherwise read each directory it passes
     /// through again, all of it, for every path.
     dirs: SpinLock<BTreeMap<u32, Arc<Ext4Inode>>>,
+    /// Unlinked inodes whose last user is gone, to delete (`reap`).
+    unlinked: SpinLock<Vec<(u32, RawInode)>>,
 }
 
 /// How many directories `dirs` keeps.
@@ -455,6 +457,7 @@ impl Ext4Fs {
             }),
             inodes: SpinLock::new(BTreeMap::new()),
             dirs: SpinLock::new(BTreeMap::new()),
+            unlinked: SpinLock::new(Vec::new()),
         };
         // The superblock's free counts are only updated now and then; the
         // group descriptors are exact.
@@ -791,6 +794,7 @@ impl Ext4Fs {
     pub fn forget_dirs(&self) {
         let gone = core::mem::take(&mut *self.dirs.lock());
         drop(gone);
+        self.reap();
     }
 
     /// Stops keeping directory `ino`: it is being deleted, and its number
@@ -863,9 +867,36 @@ impl Ext4Fs {
         let mut st = self.state.lock();
         let r = f(&mut st);
         let w = self.flush_sb(&mut st);
+        drop(st);
+        self.reap();
         let r = r?;
         w?;
         Ok(r)
+    }
+
+    /// Queues an unlinked inode its last user dropped (see `Drop` for
+    /// `Ext4Inode`).
+    fn defer_delete(&self, ino: u32, raw: RawInode) {
+        if self.writable {
+            self.unlinked.lock().push((ino, raw));
+        }
+    }
+
+    /// Deletes the queued unlinked inodes.
+    fn reap(&self) {
+        loop {
+            let batch = core::mem::take(&mut *self.unlinked.lock());
+            if batch.is_empty() {
+                return;
+            }
+            let mut st = self.state.lock();
+            for (ino, raw) in batch {
+                if let Err(e) = node::delete_unlinked(self, &mut st, ino, raw) {
+                    crate::warn!("ext4: deleting unlinked inode {ino}: {e:?}");
+                }
+            }
+            let _ = self.flush_sb(&mut st);
+        }
     }
 
     /// Sets a read-only-compatible feature (large_file when a file grows
