@@ -1,0 +1,12 @@
+[package]
+name = "segdesk"
+description = "SegOS's desktop: a Wayland compositor and shell in one small process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No third-party crates: the Wayland protocol, the font rasteriser and the
+# drawing are all here, over std and the C library's system call wrappers.
+[dependencies]

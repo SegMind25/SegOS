@@ -1505,6 +1505,8 @@ fn make_fs(
         "sysfs" => Ok((fs::sysfs::create(), None)),
         // The kernel's own /dev, wherever it is asked for.
         "devtmpfs" => Ok((fs::dev_dir(), None)),
+        // The one pty directory, wherever devpts is mounted.
+        "devpts" => Ok((fs::dev_dir().lookup("pts")?, None)),
         "ext4" | "ext3" | "ext2" => {
             let node = resolve(ctx, AT_FDCWD, source, true)?;
             let dev = crate::block::device_of(&node).ok_or(Errno::ENOTBLK)?;

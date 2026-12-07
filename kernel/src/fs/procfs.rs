@@ -769,11 +769,7 @@ fn state_char(p: &Process) -> char {
 
 fn pid_stat(p: &Process, ns: &PidNs) -> String {
     let start = p.start_ns / 10_000_000;
-    let tty = if p.has_ctty.load(Ordering::Relaxed) {
-        0x501
-    } else {
-        0
-    };
+    let tty = p.ctty.lock().as_ref().map_or(0, |t| t.rdev());
     let vsize: u64 = p
         .thread()
         .and_then(|t| t.user().map(|u| u.mm()))
@@ -899,6 +895,10 @@ fn fd_target(f: &super::File) -> String {
                 0x501 => "/dev/console".into(),
                 0x500 => "/dev/tty".into(),
                 0x103 => "/dev/null".into(),
+                0x502 => "/dev/ptmx".into(),
+                _ if (rdev >> 8) & 0xfff == 136 => {
+                    format!("/dev/pts/{}", (rdev & 0xff) | ((rdev >> 12) & !0xff))
+                }
                 _ => format!("/dev/char/{}:{}", (rdev >> 8) & 0xfff, rdev & 0xff),
             }
         }

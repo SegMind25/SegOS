@@ -8,6 +8,7 @@
 
 mod arch;
 mod cpio;
+mod desktop;
 mod fat;
 mod firefox;
 mod glibc;
@@ -268,6 +269,7 @@ fn root_disk(u: &userland::Userland) -> Result<PathBuf, String> {
     let target = root().join("target");
     let tree = target.join("rootfs");
     userland::tree(u, &tree)?;
+    desktop::add(&tree)?;
     let firefox_libs = firefox::add(&tree)?;
     let copied = glibc::add(&tree, &firefox_libs)?;
     // Arch Linux's disk needs the test server (its mirror and AUR).
@@ -562,6 +564,9 @@ fn type_usb(text: &str) -> Result<(), String> {
             '(' => ("9".into(), true),
             ')' => ("0".into(), true),
             '*' => ("8".into(), true),
+            '/' => ("slash".into(), false),
+            '.' => ("dot".into(), false),
+            '>' => ("dot".into(), true),
             _ => return Err(format!("cannot type {c:?}")),
         };
         let q = |k: &str| format!("{{\"type\":\"qcode\",\"data\":\"{k}\"}}");
@@ -582,6 +587,18 @@ fn type_usb(text: &str) -> Result<(), String> {
 fn send_key(qcode: &str) -> Result<(), String> {
     qmp(&format!(
         "{{\"execute\":\"send-key\",\"arguments\":{{\"keys\":[{{\"type\":\"qcode\",\"data\":\"{qcode}\"}}]}}}}"
+    ))
+}
+
+/// Presses keys together (e.g. ctrl, alt and backspace).
+fn send_keys(qcodes: &[&str]) -> Result<(), String> {
+    let keys: Vec<String> = qcodes
+        .iter()
+        .map(|q| format!("{{\"type\":\"qcode\",\"data\":\"{q}\"}}"))
+        .collect();
+    qmp(&format!(
+        "{{\"execute\":\"send-key\",\"arguments\":{{\"keys\":[{}]}}}}",
+        keys.join(",")
     ))
 }
 
@@ -1136,6 +1153,94 @@ fn shell_session(img: &Path) -> Result<(), String> {
                 );
             }
             Err(e) => return fail(format!("weston ended: screendump: {e}"), &mut child),
+        }
+    }
+    // SegOS's own desktop: segdesk with segterm in it. The screen must
+    // show the desktop, a command typed on the USB keyboard must reach
+    // the shell in the terminal (keys: evdev, segdesk, Wayland, segterm,
+    // a pseudo-terminal), and Ctrl+Alt+Backspace must bring the console
+    // back.
+    if rootfs.join("segdesk").exists() {
+        send(
+            "segdesk --run 'segterm -e sh' > /tmp/segdesk.log 2>&1 & SD=$!; echo SEGDESK-$((3*3))",
+        );
+        let Some(end) = wait_for("SEGDESK-9", at, 30) else {
+            return fail("segdesk did not start".into(), &mut child);
+        };
+        at = end;
+        let start = std::time::Instant::now();
+        loop {
+            match screen_colours() {
+                Ok((w, h, distinct, top)) if distinct >= 200 && top < 0.6 => {
+                    println!(
+                        "xtask: shell session: segdesk: the {w}x{h} screen shows the desktop ({distinct} colours)"
+                    );
+                    break;
+                }
+                Ok((w, h, distinct, _)) if start.elapsed() > Duration::from_secs(60) => {
+                    return fail(
+                        format!("segdesk: the {w}x{h} screen has {distinct} colours: no desktop"),
+                        &mut child,
+                    );
+                }
+                Ok(_) => std::thread::sleep(Duration::from_secs(1)),
+                Err(e) => return fail(format!("segdesk: screendump: {e}"), &mut child),
+            }
+        }
+        // segterm's window opens with the keyboard's focus.
+        std::thread::sleep(Duration::from_secs(5));
+        let mut typed = false;
+        for _ in 0..3 {
+            if let Err(e) = type_usb("echo TERM-$((6*7)) > /tmp/segterm.txt\n") {
+                return fail(format!("segdesk: send-key: {e}"), &mut child);
+            }
+            send(
+                "for i in $(seq 20); do [ -s /tmp/segterm.txt ] && break; sleep 0.5; done; cat /tmp/segterm.txt; echo TYPED-$((5*5))",
+            );
+            if let Some(end) = wait_for("TYPED-25", at, 30) {
+                let got = text().get(at..end).unwrap_or("").to_string();
+                at = end;
+                if got.contains("TERM-42") {
+                    typed = true;
+                    break;
+                }
+            }
+        }
+        if !typed {
+            send("cat /tmp/segdesk.log; echo SDLOG-$((2*9))");
+            wait_for("SDLOG-18", at, 20);
+            return fail(
+                "segdesk: what was typed did not reach segterm's shell".into(),
+                &mut child,
+            );
+        }
+        println!("xtask: shell session: segdesk: typed in segterm -> TERM-42");
+        if let Err(e) = send_keys(&["ctrl", "alt", "backspace"]) {
+            return fail(format!("segdesk: send-key: {e}"), &mut child);
+        }
+        send("wait $SD; echo SEGDESK-ENDED-$?");
+        if wait_for("SEGDESK-ENDED-0", at, 30).is_none() {
+            return fail(
+                "segdesk did not quit on Ctrl+Alt+Backspace".into(),
+                &mut child,
+            );
+        }
+        println!("xtask: shell session: segdesk: Ctrl+Alt+Backspace -> ended");
+        match screen_colours() {
+            Ok((w, h, distinct, top)) if distinct < 16 && top > 0.8 => {
+                println!(
+                    "xtask: shell session: segdesk ended: the {w}x{h} screen is the console again"
+                );
+            }
+            Ok((w, h, distinct, _)) => {
+                return fail(
+                    format!(
+                        "segdesk ended: the {w}x{h} screen has {distinct} colours: not the console"
+                    ),
+                    &mut child,
+                );
+            }
+            Err(e) => return fail(format!("segdesk ended: screendump: {e}"), &mut child),
         }
     }
     let _ = stdin.write_all(b"poweroff -f\n");

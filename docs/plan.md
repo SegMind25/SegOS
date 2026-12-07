@@ -608,3 +608,30 @@ The demo: Firefox and Chromium run on the Wayland desktop.
     and imports it back as a new GEM handle (`PRIME_FD_TO_HANDLE`). The fd
     accepts `DMA_BUF_IOCTL_SYNC` as a no-op on coherent x86. This is the
     buffer-sharing path Wayland compositors and GPU drivers use.
+6. **The SegOS desktop** (`userland/segdesk`, in progress): SegOS's own
+   desktop in Rust, laid out like Plasma but lighter. One small,
+   statically linked process (`segdesk`) is the Wayland compositor, the
+   window manager and the shell. It drives the screen through legacy
+   KMS (dumb buffers, DIRTYFB, the hardware cursor) and grabs the evdev
+   devices. It serves `wl_compositor`, `wl_shm`, `wl_seat` (an xkb
+   keymap in a memfd), `wl_output`, `xdg_wm_base` (toplevels and
+   popups), `wl_subcompositor`, `wl_data_device_manager` and
+   `zxdg_decoration_manager_v1`. It draws server-side title bars
+   (close, maximise, minimise), a bottom panel with a launcher button,
+   task buttons and a clock, and a launcher menu (`/etc/segdesk/apps`;
+   the logo key, Esc, arrows, Enter). Alt+Tab, Alt+F4 and
+   Ctrl+Alt+Backspace work. Its TrueType rasterizer draws DejaVu fonts.
+   **segterm**, the terminal, is the same program under another name: a
+   Wayland client around a **pseudo-terminal**, with an xterm-compatible
+   screen (`term.rs`: cursor movement, erasing, insert and delete,
+   scroll regions, 16/256/true colour, the alternate screen, DEC line
+   drawing, status replies, window titles, 2000 lines of scrollback on
+   the wheel and Shift+PageUp). **Pseudo-terminals** (`pty.rs`, `tty.rs`):
+   `/dev/ptmx` and `/dev/pts/N` (also mountable as devpts). The slave has
+   the console's line discipline, with OPOST/ONLCR applied to what the
+   master reads. The master supports TIOCGPTN, TIOCSPTLCK and
+   TIOCGPTLCK, and the slave is locked until `unlockpt`. Closing the
+   master hangs the slave up (SIGHUP; reads return 0, writes EIO), and
+   the master reads EIO once every slave is closed. Each process has its
+   own controlling terminal, so `/dev/tty` reaches the right pty.
+   `userland/tests/pty.c` checks all of this against Linux.

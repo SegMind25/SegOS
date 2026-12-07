@@ -18,8 +18,9 @@ use crate::proc::{self, signal, signo};
 use crate::sync::SpinLock;
 use crate::task::wait::WaitQueue;
 use alloc::collections::VecDeque;
+use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 // c_iflag
 const ISTRIP: u32 = 0o40;
@@ -36,6 +37,9 @@ const ECHONL: u32 = 0o100;
 const NOFLSH: u32 = 0o200;
 const ECHOCTL: u32 = 0o1000;
 const IEXTEN: u32 = 0o100000;
+// c_oflag
+const OPOST: u32 = 0o1;
+const ONLCR: u32 = 0o4;
 // c_cc indices
 const VINTR: usize = 0;
 const VQUIT: usize = 1;
@@ -128,71 +132,155 @@ pub struct Tty {
     fg_pgrp: AtomicU32,
     session: AtomicU32,
     winsize: SpinLock<Winsize>,
+    /// The master side, for a pseudo-terminal's slave; none for the console.
+    pub(crate) pty: Option<PtyState>,
 }
 
-static CONSOLE: Tty = Tty {
-    termios: SpinLock::new(Termios::default()),
-    input: SpinLock::new(Input {
-        edit: Vec::new(),
-        lines: VecDeque::new(),
-        raw: VecDeque::new(),
-    }),
-    read_wait: WaitQueue::new(),
-    fg_pgrp: AtomicU32::new(0),
-    session: AtomicU32::new(0),
-    winsize: SpinLock::new(Winsize {
-        rows: 25,
-        cols: 80,
-        xpixel: 0,
-        ypixel: 0,
-    }),
-};
+/// What a pseudo-terminal adds: the output its master reads.
+pub struct PtyState {
+    pub index: u32,
+    /// Output for the master (after OPOST processing).
+    out: SpinLock<VecDeque<u8>>,
+    /// Master readers and slave writers (waiting for room) wait here.
+    out_wait: WaitQueue,
+    /// TIOCSPTLCK: the slave cannot be opened while locked.
+    pub locked: AtomicBool,
+    pub master_open: AtomicBool,
+    /// Open slave files, and whether one ever was opened.
+    slaves: AtomicU32,
+    slave_seen: AtomicBool,
+}
+
+/// Output a pty holds before slave writers wait for the master to read.
+const PTY_BUF: usize = 64 * 1024;
+
+static CONSOLE: crate::sync::Once<Arc<Tty>> = crate::sync::Once::new();
 
 /// The system console: the screen and keyboard, and the serial port.
-pub fn console() -> &'static Tty {
-    &CONSOLE
+pub fn console() -> &'static Arc<Tty> {
+    CONSOLE.call_once(|| Arc::new(Tty::new(None)))
 }
 
 /// Sets the window size from the screen console's character grid.
 pub fn init() {
     let (cols, rows) = crate::console::size();
-    let mut w = CONSOLE.winsize.lock();
+    let mut w = console().winsize.lock();
     w.cols = cols as u16;
     w.rows = rows as u16;
 }
 
-fn echo(bytes: &[u8]) {
-    crate::console::write_bytes(bytes);
-}
+impl PtyState {
+    pub fn new(index: u32) -> Self {
+        Self {
+            index,
+            out: SpinLock::new(VecDeque::new()),
+            out_wait: WaitQueue::new(),
+            locked: AtomicBool::new(true),
+            master_open: AtomicBool::new(true),
+            slaves: AtomicU32::new(0),
+            slave_seen: AtomicBool::new(false),
+        }
+    }
 
-/// How a byte echoes: control characters as `^X` with ECHOCTL.
-fn echo_char(t: &Termios, b: u8) {
-    if t.lflag & ECHO == 0 {
-        return;
+    /// Every slave file was closed (after one was opened).
+    fn slaves_gone(&self) -> bool {
+        self.slave_seen.load(Ordering::Acquire) && self.slaves.load(Ordering::Acquire) == 0
     }
-    if t.lflag & ECHOCTL != 0 && (b < 0x20 && b != b'\n' && b != b'\t' || b == 0x7f) {
-        echo(&[b'^', b ^ 0x40]);
-    } else {
-        echo(&[b]);
-    }
-}
 
-/// Erases one character on the screen (`\b \b`, twice for `^X` forms).
-fn echo_erase(t: &Termios, b: u8) {
-    if t.lflag & ECHO == 0 || t.lflag & ECHOE == 0 {
-        return;
+    pub fn slave_opened(&self) {
+        self.slaves.fetch_add(1, Ordering::AcqRel);
+        self.slave_seen.store(true, Ordering::Release);
     }
-    let width = if t.lflag & ECHOCTL != 0 && (b < 0x20 && b != b'\t' || b == 0x7f) {
-        2
-    } else {
-        1
-    };
-    for _ in 0..width {
-        echo(b"\x08 \x08");
+
+    pub fn slave_closed(&self) {
+        self.slaves.fetch_sub(1, Ordering::AcqRel);
+        self.out_wait.wake_all();
+        crate::fs::poll_notify();
     }
 }
 
 impl Tty {
+    pub fn new(pty: Option<PtyState>) -> Self {
+        Self {
+            termios: SpinLock::new(Termios::default()),
+            input: SpinLock::new(Input {
+                edit: Vec::new(),
+                lines: VecDeque::new(),
+                raw: VecDeque::new(),
+            }),
+            read_wait: WaitQueue::new(),
+            fg_pgrp: AtomicU32::new(0),
+            session: AtomicU32::new(0),
+            winsize: SpinLock::new(Winsize {
+                rows: 25,
+                cols: 80,
+                xpixel: 0,
+                ypixel: 0,
+            }),
+            pty,
+        }
+    }
+
+    /// The device number (`st_rdev`, `/proc/<pid>/stat`'s tty_nr).
+    pub fn rdev(&self) -> u64 {
+        match &self.pty {
+            None => crate::fs::dev::makedev(5, 1),
+            Some(p) => crate::fs::dev::makedev(136, p.index),
+        }
+    }
+
+    /// Output: the screen and serial port, or a pty's master.
+    fn emit(&self, t: &Termios, bytes: &[u8]) {
+        let Some(p) = &self.pty else {
+            crate::console::write_bytes(bytes);
+            return;
+        };
+        let mut out = p.out.lock();
+        for &b in bytes {
+            if b == b'\n' && t.oflag & (OPOST | ONLCR) == OPOST | ONLCR {
+                out.push_back(b'\r');
+            }
+            out.push_back(b);
+        }
+        drop(out);
+        p.out_wait.wake_all();
+        crate::fs::poll_notify();
+    }
+
+    /// How a byte echoes: control characters as `^X` with ECHOCTL.
+    fn echo_char(&self, t: &Termios, b: u8) {
+        if t.lflag & ECHO == 0 {
+            return;
+        }
+        if t.lflag & ECHOCTL != 0 && (b < 0x20 && b != b'\n' && b != b'\t' || b == 0x7f) {
+            self.emit(t, &[b'^', b ^ 0x40]);
+        } else {
+            self.emit(t, &[b]);
+        }
+    }
+
+    /// Erases one character on the screen (`\b \b`, twice for `^X` forms).
+    fn echo_erase(&self, t: &Termios, b: u8) {
+        if t.lflag & ECHO == 0 || t.lflag & ECHOE == 0 {
+            return;
+        }
+        let width = if t.lflag & ECHOCTL != 0 && (b < 0x20 && b != b'\t' || b == 0x7f) {
+            2
+        } else {
+            1
+        };
+        for _ in 0..width {
+            self.emit(t, b"\x08 \x08");
+        }
+    }
+
+    /// The master side of this pty was closed.
+    fn hung_up(&self) -> bool {
+        self.pty
+            .as_ref()
+            .is_some_and(|p| !p.master_open.load(Ordering::Acquire))
+    }
+
     /// Bytes typed (keyboard) or received (serial). Called from interrupt
     /// handlers.
     pub fn input_bytes(&self, bytes: &[u8]) {
@@ -242,9 +330,9 @@ impl Tty {
                     i.lines.clear();
                     i.raw.clear();
                 }
-                echo_char(&t, b);
+                self.echo_char(&t, b);
                 if t.lflag & ECHO != 0 {
-                    echo(b"\n");
+                    self.emit(&t, b"\n");
                 }
                 self.signal_fg(sig);
                 return;
@@ -256,7 +344,7 @@ impl Tty {
                 i.raw.push_back(b);
             }
             drop(i);
-            echo_char(&t, b);
+            self.echo_char(&t, b);
             return;
         }
         let cc = &t.cc;
@@ -264,28 +352,28 @@ impl Tty {
             // One character, UTF-8 continuation bytes included.
             while let Some(c) = i.edit.pop() {
                 if c & 0xc0 != 0x80 {
-                    echo_erase(&t, c);
+                    self.echo_erase(&t, c);
                     break;
                 }
             }
         } else if b == cc[VWERASE] && t.lflag & IEXTEN != 0 {
             while i.edit.last() == Some(&b' ') {
                 let c = i.edit.pop().unwrap();
-                echo_erase(&t, c);
+                self.echo_erase(&t, c);
             }
             while let Some(&c) = i.edit.last() {
                 if c == b' ' {
                     break;
                 }
                 i.edit.pop();
-                echo_erase(&t, c);
+                self.echo_erase(&t, c);
             }
         } else if b == cc[VKILL] {
             while let Some(c) = i.edit.pop() {
-                echo_erase(&t, c);
+                self.echo_erase(&t, c);
             }
             if t.lflag & ECHOK != 0 && t.lflag & ECHOE == 0 {
-                echo(b"\n");
+                self.emit(&t, b"\n");
             }
         } else if b == cc[VEOF] && cc[VEOF] != 0 {
             let line = core::mem::take(&mut i.edit);
@@ -296,12 +384,12 @@ impl Tty {
             i.lines.push_back(line);
             drop(i);
             if t.lflag & (ECHO | ECHONL) != 0 {
-                echo(b"\n");
+                self.emit(&t, b"\n");
             }
         } else if i.edit.len() < MAX_INPUT - 1 {
             i.edit.push(b);
             drop(i);
-            echo_char(&t, b);
+            self.echo_char(&t, b);
         }
     }
 
@@ -345,6 +433,9 @@ impl Tty {
                     return Ok(n);
                 }
             }
+            if self.hung_up() {
+                return Ok(0);
+            }
             if nonblock {
                 return Err(Errno::EAGAIN);
             }
@@ -356,34 +447,141 @@ impl Tty {
                 }
             }
             self.read_wait.wait_interruptible(|| {
-                self.readable() || deadline.is_some_and(|d| crate::time::monotonic_ns() >= d)
+                self.readable()
+                    || self.hung_up()
+                    || deadline.is_some_and(|d| crate::time::monotonic_ns() >= d)
             })?;
         }
     }
 
-    pub fn write(&self, data: &[u8]) -> KResult<usize> {
-        crate::console::write_bytes(data);
-        Ok(data.len())
+    pub fn write(&self, data: &[u8], nonblock: bool) -> KResult<usize> {
+        let Some(p) = &self.pty else {
+            crate::console::write_bytes(data);
+            return Ok(data.len());
+        };
+        let mut done = 0;
+        while done < data.len() {
+            if !p.master_open.load(Ordering::Acquire) {
+                return if done > 0 { Ok(done) } else { Err(Errno::EIO) };
+            }
+            let room = PTY_BUF.saturating_sub(p.out.lock().len());
+            if room == 0 {
+                if done > 0 {
+                    return Ok(done);
+                }
+                if nonblock {
+                    return Err(Errno::EAGAIN);
+                }
+                p.out_wait.wait_interruptible(|| {
+                    p.out.lock().len() < PTY_BUF || !p.master_open.load(Ordering::Acquire)
+                })?;
+                continue;
+            }
+            let n = room.min(data.len() - done);
+            let t = *self.termios.lock();
+            self.emit(&t, &data[done..done + n]);
+            done += n;
+        }
+        Ok(done)
     }
 
     pub fn poll(&self) -> u16 {
+        let mut ev = 0;
         if self.readable() {
-            poll::POLLIN | poll::POLLOUT
-        } else {
-            poll::POLLOUT
+            ev |= poll::POLLIN;
+        }
+        match &self.pty {
+            None => ev |= poll::POLLOUT,
+            Some(p) => {
+                if !p.master_open.load(Ordering::Acquire) {
+                    ev |= poll::POLLHUP | poll::POLLIN;
+                } else if p.out.lock().len() < PTY_BUF {
+                    ev |= poll::POLLOUT;
+                }
+            }
+        }
+        ev
+    }
+
+    /// Reads the slave's output (the master side of a pty).
+    pub fn master_read(&self, buf: &mut [u8], nonblock: bool) -> KResult<usize> {
+        let p = self.pty.as_ref().ok_or(Errno::EIO)?;
+        loop {
+            {
+                let mut out = p.out.lock();
+                if !out.is_empty() {
+                    let n = buf.len().min(out.len());
+                    for (o, b) in buf.iter_mut().zip(out.drain(..n)) {
+                        *o = b;
+                    }
+                    drop(out);
+                    p.out_wait.wake_all();
+                    crate::fs::poll_notify();
+                    return Ok(n);
+                }
+            }
+            if p.slaves_gone() {
+                return Err(Errno::EIO);
+            }
+            if nonblock {
+                return Err(Errno::EAGAIN);
+            }
+            p.out_wait
+                .wait_interruptible(|| !p.out.lock().is_empty() || p.slaves_gone())?;
         }
     }
 
+    /// Typed input, written to the master.
+    pub fn master_write(&self, data: &[u8]) -> KResult<usize> {
+        self.input_bytes(data);
+        Ok(data.len())
+    }
+
+    pub fn master_poll(&self) -> u16 {
+        let Some(p) = &self.pty else { return 0 };
+        let mut ev = poll::POLLOUT;
+        if !p.out.lock().is_empty() {
+            ev |= poll::POLLIN;
+        }
+        if p.slaves_gone() {
+            ev |= poll::POLLHUP;
+        }
+        ev
+    }
+
+    /// Bytes waiting for the master (FIONREAD on it).
+    pub fn master_pending(&self) -> usize {
+        self.pty.as_ref().map_or(0, |p| p.out.lock().len())
+    }
+
+    /// The master was closed: the slave side hangs up.
+    pub fn master_closed(&self) {
+        let Some(p) = &self.pty else { return };
+        p.master_open.store(false, Ordering::Release);
+        for pg in [
+            self.fg_pgrp.load(Ordering::Relaxed),
+            self.session.load(Ordering::Relaxed),
+        ] {
+            if pg != 0 {
+                let _ = signal::send_to_group(pg, signo::SIGHUP, signal::SigInfo::kernel());
+                let _ = signal::send_to_group(pg, signo::SIGCONT, signal::SigInfo::kernel());
+            }
+        }
+        self.read_wait.wake_all();
+        p.out_wait.wake_all();
+        crate::fs::poll_notify();
+    }
+
     /// Makes this terminal the controlling terminal of `p`'s session.
-    pub fn make_controlling(&self, p: &proc::Process) {
+    pub fn make_controlling(self: &Arc<Self>, p: &proc::Process) {
         self.session.store(p.sid(), Ordering::Relaxed);
         self.fg_pgrp.store(p.pgid(), Ordering::Relaxed);
-        p.has_ctty.store(true, Ordering::Relaxed);
+        *p.ctty.lock() = Some(self.clone());
     }
 
     /// On open: a session leader without a terminal gets this one, unless
     /// O_NOCTTY.
-    pub fn opened(&self, flags: u32) {
+    pub fn opened(self: &Arc<Self>, flags: u32) {
         if flags & crate::abi::open::O_NOCTTY != 0 {
             return;
         }
@@ -391,7 +589,7 @@ impl Tty {
         if let Some(u) = t.user() {
             let p = &u.process;
             if p.sid() == p.pid
-                && !p.has_ctty.load(Ordering::Relaxed)
+                && p.ctty.lock().is_none()
                 && self.session.load(Ordering::Relaxed) == 0
             {
                 self.make_controlling(p);
@@ -399,7 +597,7 @@ impl Tty {
         }
     }
 
-    pub fn ioctl(&self, req: u32, arg: u64, mm: &AddressSpace) -> KResult<u64> {
+    pub fn ioctl(self: &Arc<Self>, req: u32, arg: u64, mm: &AddressSpace) -> KResult<u64> {
         use crate::abi::ioctl::*;
         const TCSBRK: u32 = 0x5409;
         const TCXONC: u32 = 0x540a;
@@ -480,7 +678,7 @@ impl Tty {
             }
             TIOCNOTTY => {
                 if let Some(p) = process {
-                    p.has_ctty.store(false, Ordering::Relaxed);
+                    *p.ctty.lock() = None;
                 }
                 Ok(0)
             }

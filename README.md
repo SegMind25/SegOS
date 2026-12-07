@@ -18,7 +18,11 @@ ICMP, UDP, TCP, DHCP, netlink), so Ubuntu's `curl` fetches pages over
 print byte for byte what they print on Linux. And it has **a desktop**:
 Ubuntu's unmodified Wayland compositor, **weston**, runs on SegOS's own
 DRM/KMS device with keyboard and mouse through evdev and libinput, and
-shows Wayland clients. Next is Phase 8: desktop applications.
+shows Wayland clients. SegOS also has **its own desktop in Rust**,
+`segdesk`: a light, Plasma-style Wayland compositor and shell (panel,
+launcher, task buttons, clock, window title bars), with `segterm`, its
+terminal, running on SegOS's pseudo-terminals. Phase 8 (desktop
+applications, and Arch Linux's pacman and yay) is in progress.
 
 The operating system itself is all in this repository: the bootloader, the
 kernel and the build tool use no third-party crates, only Rust's `core`,

@@ -1,0 +1,223 @@
+//! The few C library calls std does not wrap: ioctl, mmap, poll, and
+//! sendmsg/recvmsg with file descriptors attached.
+
+use std::io;
+use std::os::raw::{c_int, c_ulong, c_void};
+
+pub const PROT_READ: c_int = 1;
+pub const PROT_WRITE: c_int = 2;
+pub const MAP_SHARED: c_int = 1;
+pub const POLLIN: i16 = 1;
+pub const POLLERR: i16 = 8;
+pub const POLLHUP: i16 = 0x10;
+const SOL_SOCKET: c_int = 1;
+const SCM_RIGHTS: c_int = 1;
+const MSG_DONTWAIT: c_int = 0x40;
+const MSG_NOSIGNAL: c_int = 0x4000;
+const MSG_CMSG_CLOEXEC: c_int = 0x4000_0000;
+
+#[repr(C)]
+pub struct PollFd {
+    pub fd: c_int,
+    pub events: i16,
+    pub revents: i16,
+}
+
+#[repr(C)]
+struct IoVec {
+    base: *mut c_void,
+    len: usize,
+}
+
+#[repr(C)]
+struct MsgHdr {
+    name: *mut c_void,
+    namelen: u32,
+    iov: *mut IoVec,
+    iovlen: usize,
+    control: *mut c_void,
+    controllen: usize,
+    flags: c_int,
+}
+
+unsafe extern "C" {
+    fn ioctl(fd: c_int, req: c_ulong, arg: *mut c_void) -> c_int;
+    fn mmap(
+        addr: *mut c_void,
+        len: usize,
+        prot: c_int,
+        flags: c_int,
+        fd: c_int,
+        off: i64,
+    ) -> *mut c_void;
+    fn munmap(addr: *mut c_void, len: usize) -> c_int;
+    fn poll(fds: *mut PollFd, n: c_ulong, timeout: c_int) -> c_int;
+    fn sendmsg(fd: c_int, msg: *const MsgHdr, flags: c_int) -> isize;
+    fn recvmsg(fd: c_int, msg: *mut MsgHdr, flags: c_int) -> isize;
+    fn memfd_create(name: *const u8, flags: u32) -> c_int;
+    fn close(fd: c_int) -> c_int;
+}
+
+fn check(r: isize) -> io::Result<usize> {
+    if r < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(r as usize)
+    }
+}
+
+/// `_IOWR(type, nr, size)`, and friends.
+pub const fn iowr(ty: u8, nr: u8, size: usize) -> c_ulong {
+    (3 << 30) | ((size as c_ulong) << 16) | ((ty as c_ulong) << 8) | nr as c_ulong
+}
+pub const fn iow(ty: u8, nr: u8, size: usize) -> c_ulong {
+    (1 << 30) | ((size as c_ulong) << 16) | ((ty as c_ulong) << 8) | nr as c_ulong
+}
+
+/// An ioctl whose argument is the bytes of `arg`, read back after.
+pub fn ioctl_bytes(fd: c_int, req: c_ulong, arg: &mut [u8]) -> io::Result<()> {
+    check(unsafe { ioctl(fd, req, arg.as_mut_ptr().cast()) } as isize).map(|_| ())
+}
+
+pub fn ioctl_int(fd: c_int, req: c_ulong, v: c_ulong) -> io::Result<()> {
+    check(unsafe { ioctl(fd, req, v as *mut c_void) } as isize).map(|_| ())
+}
+
+/// A shared mapping of `len` bytes of `fd` at `off`.
+pub struct Map {
+    pub ptr: *mut u8,
+    pub len: usize,
+}
+
+impl Map {
+    pub fn new(fd: c_int, len: usize, off: i64, writable: bool) -> io::Result<Map> {
+        let prot = if writable {
+            PROT_READ | PROT_WRITE
+        } else {
+            PROT_READ
+        };
+        let p = unsafe { mmap(std::ptr::null_mut(), len, prot, MAP_SHARED, fd, off) };
+        if p as isize == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Map { ptr: p.cast(), len })
+    }
+    pub fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+    pub fn words_mut(&mut self) -> &mut [u32] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr.cast(), self.len / 4) }
+    }
+}
+
+impl Drop for Map {
+    fn drop(&mut self) {
+        unsafe { munmap(self.ptr.cast(), self.len) };
+    }
+}
+
+/// Waits for `fds`; `timeout_ms` < 0 waits for ever.
+pub fn wait(fds: &mut [PollFd], timeout_ms: i32) -> io::Result<usize> {
+    let r = unsafe { poll(fds.as_mut_ptr(), fds.len() as c_ulong, timeout_ms) };
+    if r < 0 {
+        let e = io::Error::last_os_error();
+        if e.kind() == io::ErrorKind::Interrupted {
+            return Ok(0);
+        }
+        return Err(e);
+    }
+    Ok(r as usize)
+}
+
+/// Reads what is there (without blocking) into `buf`, and the descriptors
+/// that came with it into `fds`. Ok(0) is end of file.
+pub fn recv_with_fds(fd: c_int, buf: &mut [u8], fds: &mut Vec<c_int>) -> io::Result<usize> {
+    let mut iov = IoVec {
+        base: buf.as_mut_ptr().cast(),
+        len: buf.len(),
+    };
+    let mut control = [0u64; 32];
+    let mut msg = MsgHdr {
+        name: std::ptr::null_mut(),
+        namelen: 0,
+        iov: &mut iov,
+        iovlen: 1,
+        control: control.as_mut_ptr().cast(),
+        controllen: std::mem::size_of_val(&control),
+        flags: 0,
+    };
+    let n = check(unsafe { recvmsg(fd, &mut msg, MSG_DONTWAIT | MSG_CMSG_CLOEXEC) })?;
+    // Walk the control messages (cmsghdr: len, level, type, data).
+    let bytes: &[u8] =
+        unsafe { std::slice::from_raw_parts(control.as_ptr().cast(), msg.controllen.min(256)) };
+    let mut at = 0;
+    while at + 16 <= bytes.len() {
+        let len = usize::from_ne_bytes(bytes[at..at + 8].try_into().unwrap());
+        if len < 16 || at + len > bytes.len() {
+            break;
+        }
+        let level = i32::from_ne_bytes(bytes[at + 8..at + 12].try_into().unwrap());
+        let ty = i32::from_ne_bytes(bytes[at + 12..at + 16].try_into().unwrap());
+        if level == SOL_SOCKET && ty == SCM_RIGHTS {
+            for c in bytes[at + 16..at + len].chunks_exact(4) {
+                fds.push(i32::from_ne_bytes(c.try_into().unwrap()));
+            }
+        }
+        at += len.next_multiple_of(8);
+    }
+    Ok(n)
+}
+
+/// Sends `data` with `fds` attached; returns how much was sent.
+pub fn send_with_fds(fd: c_int, data: &[u8], fds: &[c_int]) -> io::Result<usize> {
+    let mut iov = IoVec {
+        base: data.as_ptr() as *mut c_void,
+        len: data.len(),
+    };
+    let mut control = [0u64; 32];
+    let clen = if fds.is_empty() {
+        0
+    } else {
+        let bytes: &mut [u8] =
+            unsafe { std::slice::from_raw_parts_mut(control.as_mut_ptr().cast(), 256) };
+        let len = 16 + 4 * fds.len();
+        bytes[..8].copy_from_slice(&len.to_ne_bytes());
+        bytes[8..12].copy_from_slice(&SOL_SOCKET.to_ne_bytes());
+        bytes[12..16].copy_from_slice(&SCM_RIGHTS.to_ne_bytes());
+        for (i, f) in fds.iter().enumerate() {
+            bytes[16 + 4 * i..20 + 4 * i].copy_from_slice(&f.to_ne_bytes());
+        }
+        len.next_multiple_of(8)
+    };
+    let msg = MsgHdr {
+        name: std::ptr::null_mut(),
+        namelen: 0,
+        iov: &mut iov,
+        iovlen: 1,
+        control: if clen == 0 {
+            std::ptr::null_mut()
+        } else {
+            control.as_mut_ptr().cast()
+        },
+        controllen: clen,
+        flags: 0,
+    };
+    check(unsafe { sendmsg(fd, &msg, MSG_DONTWAIT | MSG_NOSIGNAL) })
+}
+
+/// A file in memory holding `data` (the keymap clients map).
+pub fn memfd_with(data: &[u8]) -> io::Result<c_int> {
+    use std::io::Write;
+    use std::os::fd::FromRawFd;
+    let fd = unsafe { memfd_create(c"segdesk-keymap".as_ptr().cast(), 1) }; // MFD_CLOEXEC
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
+    f.write_all(data)?;
+    Ok(std::os::fd::IntoRawFd::into_raw_fd(f))
+}
+
+pub fn close_fd(fd: c_int) {
+    unsafe { close(fd) };
+}

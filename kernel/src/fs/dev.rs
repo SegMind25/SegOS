@@ -14,6 +14,8 @@ enum Kind {
     Console,
     /// `/dev/tty`: the caller's controlling terminal.
     Tty,
+    /// `/dev/ptmx`: opens a new pseudo-terminal.
+    Ptmx,
 }
 
 pub struct Device {
@@ -40,6 +42,7 @@ pub fn populate(dir: &Arc<dyn Inode>) {
         ("urandom", Kind::Random, 1, 9),
         ("tty", Kind::Tty, 5, 0),
         ("console", Kind::Console, 5, 1),
+        ("ptmx", Kind::Ptmx, 5, 2),
         ("tty0", Kind::Console, 4, 0),
         ("tty1", Kind::Console, 4, 1),
         ("ttyS0", Kind::Console, 4, 64),
@@ -51,6 +54,7 @@ pub fn populate(dir: &Arc<dyn Inode>) {
     }
     // POSIX shared memory (`shm_open`) and browsers' shared buffers.
     let _ = dir.create("shm", FileType::Directory, 0o1777);
+    let _ = dir.create("pts", FileType::Directory, 0o755);
     if let Ok(input) = dir.create("input", FileType::Directory, 0o755) {
         for (name, node) in crate::input::nodes() {
             let _ = input.insert(&name, node);
@@ -84,7 +88,11 @@ impl Inode for Device {
         self.ino
     }
     fn perm(&self) -> u32 {
-        if self.is_terminal() { 0o620 } else { 0o666 }
+        if self.is_terminal() && self.kind != Kind::Tty {
+            0o620
+        } else {
+            0o666
+        }
     }
     fn rdev(&self) -> u64 {
         makedev(self.major, self.minor)
@@ -94,11 +102,7 @@ impl Inode for Device {
         match self.kind {
             Kind::Tty => {
                 let t = crate::task::current();
-                let has = t.user().is_some_and(|u| {
-                    u.process
-                        .has_ctty
-                        .load(core::sync::atomic::Ordering::Relaxed)
-                });
+                let has = t.user().is_some_and(|u| u.process.ctty.lock().is_some());
                 if has { Ok(()) } else { Err(Errno::ENXIO) }
             }
             Kind::Console => {
@@ -106,6 +110,19 @@ impl Inode for Device {
                 Ok(())
             }
             _ => Ok(()),
+        }
+    }
+
+    fn open_fifo(&self, _flags: u32) -> Option<Arc<dyn Inode>> {
+        match self.kind {
+            Kind::Ptmx => Some(crate::pty::open_master()),
+            // A pty's slave when that is the controlling terminal.
+            Kind::Tty => {
+                let t = crate::task::current();
+                let tty = t.user()?.process.ctty.lock().clone()?;
+                tty.pty.is_some().then(|| crate::pty::slave(&tty, self.ino))
+            }
+            _ => None,
         }
     }
 
@@ -129,13 +146,15 @@ impl Inode for Device {
                 Ok(buf.len())
             }
             Kind::Console | Kind::Tty => crate::tty::console().read(buf, nonblock),
+            Kind::Ptmx => Err(Errno::EIO),
         }
     }
 
-    fn write_stream(&self, data: &[u8], _nonblock: bool) -> KResult<usize> {
+    fn write_stream(&self, data: &[u8], nonblock: bool) -> KResult<usize> {
         match self.kind {
             Kind::Full => Err(Errno::ENOSPC),
-            Kind::Console | Kind::Tty => crate::tty::console().write(data),
+            Kind::Console | Kind::Tty => crate::tty::console().write(data, nonblock),
+            Kind::Ptmx => Err(Errno::EIO),
             _ => Ok(data.len()),
         }
     }

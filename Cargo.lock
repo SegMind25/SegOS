@@ -14,6 +14,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "segdesk"
+version = "0.1.0"
+
+[[package]]
 name = "segkernel"
 version = "0.1.0"
 dependencies = [

@@ -1,0 +1,37 @@
+# opening a pair
+ok   m >= 0
+ok   strncmp(name, "/dev/pts/", 9) == 0
+ok   open(name, O_RDWR | O_NOCTTY) == -1 && errno == EIO
+ok   unlockpt(m) == 0
+ok   fstat(m, &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 5 && minor(st.st_rdev) == 2
+ok   s >= 0
+ok   fstat(s, &st) == 0 && S_ISCHR(st.st_mode) && major(st.st_rdev) == 136 && minor(st.st_rdev) == (unsigned)atoi(name + 9)
+ok   isatty(s) && isatty(m)
+ok   ttyname(s) && strcmp(ttyname(s), name) == 0
+# the line discipline
+ok   write(m, "hi\n", 3) == 3
+ok   rd(s, buf, 3) == 3 && strcmp(buf, "hi\n") == 0
+ok   rd(m, buf, 4) == 4 && strcmp(buf, "hi\r\n") == 0
+ok   write(s, "out\n", 4) == 4
+ok   rd(m, buf, 5) == 5 && strcmp(buf, "out\r\n") == 0
+ok   tcgetattr(s, &t) == 0 && (t.c_lflag & ICANON) && (t.c_lflag & ECHO)
+ok   tcsetattr(s, TCSANOW, &t) == 0
+ok   write(m, "x\r", 2) == 2
+ok   rd(s, buf, 2) == 2 && strcmp(buf, "x\r") == 0
+ok   poll(&p, 1, 200) == 0
+ok   write(s, "a\nb", 3) == 3
+ok   rd(m, buf, 3) == 3 && strcmp(buf, "a\nb") == 0
+# window size
+ok   ioctl(m, TIOCSWINSZ, &w) == 0
+ok   ioctl(s, TIOCGWINSZ, &w2) == 0 && w2.ws_row == 30 && w2.ws_col == 100
+# hangups
+ok   poll(&p, 1, 1000) == 1 && (p.revents & POLLHUP)
+ok   read(m, buf, 8) == -1 && errno == EIO
+ok   m >= 0 && s >= 0
+ok   read(s, buf, 8) == 0
+ok   write(s, "x", 1) == -1 && errno == EIO
+# a controlling terminal
+ok   m >= 0
+ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0
+ok   rd(m, buf, 9) == 9 && strcmp(buf, "via tty\r\n") == 0
+PASSED

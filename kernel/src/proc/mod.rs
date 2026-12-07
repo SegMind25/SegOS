@@ -101,8 +101,8 @@ pub struct Process {
     pub(crate) stop_wait: WaitQueue,
     /// Signal sent to the parent on exit (normally SIGCHLD).
     exit_signal: i32,
-    /// Whether the process has the console as its controlling terminal.
-    pub has_ctty: AtomicBool,
+    /// The controlling terminal (the console or a pty).
+    pub ctty: SpinLock<Option<Arc<crate::tty::Tty>>>,
     /// The live threads (the first is the oldest).
     threads: SpinLock<Vec<Weak<Task>>>,
     /// Woken whenever a thread of the group exits.
@@ -432,7 +432,7 @@ fn new_process(
         continued: AtomicBool::new(false),
         stop_wait: WaitQueue::new(),
         exit_signal: signo::SIGCHLD,
-        has_ctty: AtomicBool::new(false),
+        ctty: SpinLock::new(None),
         threads: SpinLock::new(Vec::new()),
         thread_exit_wait: WaitQueue::new(),
         group_exit: AtomicI32::new(NO_EXIT),
@@ -712,9 +712,7 @@ pub fn clone(
     }
     child.trace = AtomicU32::new(parent.trace.load(Ordering::Relaxed));
     *child.sigactions.get_mut() = *parent.sigactions.lock();
-    child
-        .has_ctty
-        .store(parent.has_ctty.load(Ordering::Relaxed), Ordering::Relaxed);
+    *child.ctty.get_mut() = parent.ctty.lock().clone();
     let child = Arc::new(child);
 
     let thread = new_thread(child.clone(), mm.clone());
@@ -1200,7 +1198,7 @@ pub fn setsid(me: &Arc<Process>) -> KResult<u32> {
     }
     me.sid.store(me.pid, Ordering::Relaxed);
     me.pgid.store(me.pid, Ordering::Relaxed);
-    me.has_ctty.store(false, Ordering::Relaxed);
+    *me.ctty.lock() = None;
     Ok(me.pid)
 }
 

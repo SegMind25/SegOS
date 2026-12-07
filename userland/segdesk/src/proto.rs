@@ -1,0 +1,696 @@
+//! Wayland requests: the core protocol (compositor, shm, seat, output,
+//! data device, subsurfaces), xdg-shell and xdg-decoration.
+
+use crate::desk::*;
+use crate::gfx::Rect;
+use crate::sys::Map;
+use crate::wire::{Args, Event};
+use std::cell::RefCell;
+use std::rc::Rc;
+
+/// The globals offered: name (index + 1), interface, version.
+pub const GLOBALS: &[(&str, u32)] = &[
+    ("wl_compositor", 4),
+    ("wl_shm", 1),
+    ("wl_seat", 5),
+    ("wl_output", 3),
+    ("xdg_wm_base", 2),
+    ("wl_data_device_manager", 3),
+    ("wl_subcompositor", 1),
+    ("zxdg_decoration_manager_v1", 1),
+];
+
+const SHM_ARGB: u32 = 0;
+const SHM_XRGB: u32 = 1;
+
+impl Desk {
+    fn add_obj(&mut self, c: Cid, id: u32, kind: Kind, ver: u32) {
+        if let Some(cl) = self.clients.get_mut(&c) {
+            cl.objs.insert(id, Obj { kind, ver });
+        }
+    }
+
+    fn remove_obj(&mut self, c: Cid, id: u32) {
+        if let Some(cl) = self.clients.get_mut(&c) {
+            cl.objs.remove(&id);
+        }
+        self.delete_id(c, id);
+    }
+
+    /// Handles one request; Err ends the client.
+    pub fn request(&mut self, c: Cid, obj: u32, op: u16, args: &[u8]) -> Result<(), String> {
+        let Some(o) = self
+            .clients
+            .get(&c)
+            .and_then(|cl| cl.objs.get(&obj))
+            .copied()
+        else {
+            // Requests to objects already destroyed are ignored, as the
+            // client may not have seen delete_id yet.
+            return Ok(());
+        };
+        let mut a = Args::new(args);
+        let key = |s: u32| SKey { c, s };
+        match (o.kind, op) {
+            (Kind::Display, 0) => {
+                // sync
+                let id = a.u32();
+                let serial = self.next_serial();
+                self.send(c, Event::new(id, 0).u32(serial));
+                self.delete_id(c, id);
+            }
+            (Kind::Display, 1) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::Registry, 1);
+                for (i, (name, ver)) in GLOBALS.iter().enumerate() {
+                    self.send(
+                        c,
+                        Event::new(id, 0).u32(i as u32 + 1).string(name).u32(*ver),
+                    );
+                }
+            }
+            (Kind::Registry, 0) => {
+                let name = a.u32();
+                let _iface = a.string();
+                let ver = a.u32();
+                let id = a.u32();
+                let Some(&(iface, max)) = GLOBALS.get(name.wrapping_sub(1) as usize) else {
+                    return Err(format!("bind to unknown global {name}"));
+                };
+                self.bind(c, iface, ver.clamp(1, max), id);
+            }
+            (Kind::Compositor, 0) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::Surface, o.ver);
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.surfaces.insert(id, Surface::default());
+                }
+            }
+            (Kind::Compositor, 1) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::Region, 1);
+            }
+            (Kind::Region, 0) => self.remove_obj(c, obj),
+            (Kind::Region, _) => {}
+            (Kind::Surface, 0) => {
+                self.destroy_surface(key(obj));
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.surfaces.remove(&obj);
+                }
+                self.remove_obj(c, obj);
+            }
+            (Kind::Surface, 1) => {
+                let b = a.u32();
+                if let Some(s) = self.surface_mut(key(obj)) {
+                    s.attach = Some((b != 0).then_some(b));
+                }
+            }
+            (Kind::Surface, 3) => {
+                let id = a.u32();
+                if let Some(s) = self.surface_mut(key(obj)) {
+                    s.frames_pending.push(id);
+                }
+            }
+            (Kind::Surface, 6) => self.commit(key(obj)),
+            (Kind::Surface, _) => {}
+            (Kind::Shm, 0) => {
+                let id = a.u32();
+                let size = a.i32();
+                let fd = self
+                    .clients
+                    .get_mut(&c)
+                    .and_then(|cl| cl.infds.pop_front())
+                    .ok_or("create_pool without a file descriptor")?;
+                let map = Map::new(fd, size.max(1) as usize, 0, false).ok();
+                let pool = Rc::new(RefCell::new(Pool { map, fd }));
+                self.add_obj(c, id, Kind::Pool, 1);
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.pools.insert(id, pool);
+                }
+            }
+            (Kind::Pool, 0) => {
+                let id = a.u32();
+                let (offset, w, h, stride, format) = (a.i32(), a.i32(), a.i32(), a.i32(), a.u32());
+                if format != SHM_ARGB && format != SHM_XRGB {
+                    return Err(format!("unsupported shm format {format}"));
+                }
+                let cl = self.clients.get_mut(&c).ok_or("gone")?;
+                let pool = cl.pools.get(&obj).cloned().ok_or("no pool")?;
+                cl.buffers.insert(
+                    id,
+                    Buffer {
+                        pool,
+                        offset: offset.max(0) as usize,
+                        w,
+                        h,
+                        stride: stride.max(0) as usize,
+                        format,
+                    },
+                );
+                self.add_obj(c, id, Kind::Buffer, 1);
+            }
+            (Kind::Pool, 1) => {
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.pools.remove(&obj);
+                }
+                self.remove_obj(c, obj);
+            }
+            (Kind::Pool, 2) => {
+                let size = a.i32().max(1) as usize;
+                if let Some(pool) = self.clients.get(&c).and_then(|cl| cl.pools.get(&obj)) {
+                    let mut p = pool.borrow_mut();
+                    p.map = None;
+                    p.map = Map::new(p.fd, size, 0, false).ok();
+                }
+            }
+            (Kind::Buffer, 0) => {
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.buffers.remove(&obj);
+                }
+                self.remove_obj(c, obj);
+            }
+            (Kind::Seat, 0) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::Pointer, o.ver);
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.pointers.push(id);
+                }
+            }
+            (Kind::Seat, 1) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::Keyboard, o.ver);
+                self.new_keyboard(c, id, o.ver);
+            }
+            (Kind::Seat, 2) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::Touch, o.ver);
+            }
+            (Kind::Seat | Kind::Output | Kind::Touch, _) => self.remove_obj(c, obj),
+            (Kind::Pointer, 1) | (Kind::Keyboard, 0) => {
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.pointers.retain(|&p| p != obj);
+                    cl.keyboards.retain(|&k| k != obj);
+                }
+                self.remove_obj(c, obj);
+            }
+            (Kind::Pointer | Kind::Keyboard, _) => {}
+            (Kind::DataManager, 0) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::DataSource, o.ver);
+            }
+            (Kind::DataManager, 1) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::DataDevice, o.ver);
+            }
+            (Kind::DataSource, 1) | (Kind::DataDevice, 2) => self.remove_obj(c, obj),
+            (Kind::DataSource | Kind::DataDevice | Kind::DataManager, _) => {}
+            (Kind::Subcompositor, 1) => {
+                let (id, surf, parent) = (a.u32(), a.u32(), a.u32());
+                self.add_obj(c, id, Kind::Subsurface(surf), 1);
+                if let Some(s) = self.surface_mut(key(surf)) {
+                    s.role = Role::Sub;
+                    s.parent = Some(parent);
+                    s.mapped = true;
+                }
+                if let Some(p) = self.surface_mut(key(parent)) {
+                    p.children.push(surf);
+                }
+            }
+            (Kind::Subcompositor, _) => self.remove_obj(c, obj),
+            (Kind::Subsurface(s), 0) => {
+                self.unlink_sub(key(s));
+                self.remove_obj(c, obj);
+            }
+            (Kind::Subsurface(s), 1) => {
+                let (x, y) = (a.i32(), a.i32());
+                if let Some(s) = self.surface_mut(key(s)) {
+                    s.sub_pos = (x, y);
+                }
+                self.dirty = true;
+            }
+            (Kind::Subsurface(_), _) => {}
+            (Kind::WmBase, 1) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::Positioner, o.ver);
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.positioners.insert(id, Positioner::default());
+                }
+            }
+            (Kind::WmBase, 2) => {
+                let (id, surf) = (a.u32(), a.u32());
+                self.add_obj(c, id, Kind::XdgSurface(surf), o.ver);
+                if let Some(s) = self.surface_mut(key(surf)) {
+                    s.xdg = id;
+                }
+            }
+            (Kind::WmBase, 0) => self.remove_obj(c, obj),
+            (Kind::WmBase, _) => {}
+            (Kind::Positioner, 0) => {
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.positioners.remove(&obj);
+                }
+                self.remove_obj(c, obj);
+            }
+            (Kind::Positioner, op) => {
+                let Some(p) = self
+                    .clients
+                    .get_mut(&c)
+                    .and_then(|cl| cl.positioners.get_mut(&obj))
+                else {
+                    return Ok(());
+                };
+                match op {
+                    1 => (p.w, p.h) = (a.i32(), a.i32()),
+                    2 => p.anchor_rect = (a.i32(), a.i32(), a.i32(), a.i32()),
+                    3 => p.anchor = a.u32(),
+                    4 => p.gravity = a.u32(),
+                    6 => p.offset = (a.i32(), a.i32()),
+                    _ => {}
+                }
+            }
+            (Kind::XdgSurface(_), 0) => self.remove_obj(c, obj),
+            (Kind::XdgSurface(s), 1) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::Toplevel(s), o.ver);
+                if let Some(sf) = self.surface_mut(key(s)) {
+                    sf.role = Role::Toplevel;
+                    sf.toplevel = id;
+                }
+            }
+            (Kind::XdgSurface(s), 2) => {
+                let (id, parent_xdg, positioner) = (a.u32(), a.u32(), a.u32());
+                self.add_obj(c, id, Kind::Popup(s), o.ver);
+                self.new_popup(c, s, id, parent_xdg, positioner);
+            }
+            (Kind::XdgSurface(s), 3) => {
+                let r = Rect::new(a.i32(), a.i32(), a.i32(), a.i32());
+                if let Some(sf) = self.surface_mut(key(s)) {
+                    sf.geometry = (r.w > 0 && r.h > 0).then_some(r);
+                }
+                self.dirty = true;
+            }
+            (Kind::XdgSurface(s), 4) => {
+                if let Some(sf) = self.surface_mut(key(s)) {
+                    sf.acked = true;
+                }
+            }
+            (Kind::XdgSurface(_), _) => {}
+            (Kind::Toplevel(s), 0) => {
+                self.unmap(key(s));
+                if let Some(sf) = self.surface_mut(key(s)) {
+                    sf.role = Role::None;
+                    sf.toplevel = 0;
+                }
+                self.remove_obj(c, obj);
+            }
+            (Kind::Toplevel(s), 2) => {
+                let t = a.string().unwrap_or_default();
+                if let Some(sf) = self.surface_mut(key(s)) {
+                    sf.title = t;
+                }
+                self.dirty = true;
+            }
+            (Kind::Toplevel(s), 3) => {
+                let t = a.string().unwrap_or_default();
+                if let Some(sf) = self.surface_mut(key(s)) {
+                    sf.app_id = t;
+                }
+            }
+            (Kind::Toplevel(s), 5) => self.begin_move(key(s)),
+            (Kind::Toplevel(s), 9 | 11) => self.maximize(key(s), true),
+            (Kind::Toplevel(s), 10 | 12) => self.maximize(key(s), false),
+            (Kind::Toplevel(s), 13) => self.minimize(key(s)),
+            (Kind::Toplevel(_), _) => {}
+            (Kind::Popup(s), 0) => {
+                self.pops.retain(|p| p.key != key(s));
+                if let Some(sf) = self.surface_mut(key(s)) {
+                    sf.role = Role::None;
+                    sf.popup = 0;
+                }
+                self.dirty = true;
+                self.remove_obj(c, obj);
+            }
+            (Kind::Popup(_), _) => {}
+            (Kind::DecoManager, 1) => {
+                let (id, toplevel) = (a.u32(), a.u32());
+                let surf = match self.clients.get(&c).and_then(|cl| cl.objs.get(&toplevel)) {
+                    Some(Obj {
+                        kind: Kind::Toplevel(s),
+                        ..
+                    }) => *s,
+                    _ => return Err("decoration for a non-toplevel".into()),
+                };
+                self.add_obj(c, id, Kind::Deco(surf), 1);
+                self.set_deco(c, id, surf, true);
+            }
+            (Kind::DecoManager, _) => self.remove_obj(c, obj),
+            (Kind::Deco(s), 1) => {
+                let mode = a.u32();
+                self.set_deco(c, obj, s, mode != 1);
+            }
+            (Kind::Deco(s), 2) => self.set_deco(c, obj, s, true),
+            (Kind::Deco(s), _) => {
+                if let Some(sf) = self.surface_mut(key(s)) {
+                    sf.ssd = None;
+                }
+                self.remove_obj(c, obj);
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn set_deco(&mut self, c: Cid, deco: u32, surf: u32, server: bool) {
+        if let Some(sf) = self.surface_mut(SKey { c, s: surf }) {
+            sf.ssd = Some(server);
+        }
+        self.send(c, Event::new(deco, 0).u32(if server { 2 } else { 1 }));
+        self.dirty = true;
+    }
+
+    fn bind(&mut self, c: Cid, iface: &str, ver: u32, id: u32) {
+        let kind = match iface {
+            "wl_compositor" => Kind::Compositor,
+            "wl_shm" => Kind::Shm,
+            "wl_seat" => Kind::Seat,
+            "wl_output" => Kind::Output,
+            "xdg_wm_base" => Kind::WmBase,
+            "wl_data_device_manager" => Kind::DataManager,
+            "wl_subcompositor" => Kind::Subcompositor,
+            _ => Kind::DecoManager,
+        };
+        self.add_obj(c, id, kind, ver);
+        match kind {
+            Kind::Shm => {
+                self.send(c, Event::new(id, 0).u32(SHM_ARGB));
+                self.send(c, Event::new(id, 0).u32(SHM_XRGB));
+            }
+            Kind::Seat => {
+                self.send(c, Event::new(id, 0).u32(3)); // pointer | keyboard
+                if ver >= 2 {
+                    self.send(c, Event::new(id, 1).string("seat0"));
+                }
+            }
+            Kind::Output => {
+                let (w, h) = (self.w, self.h);
+                self.send(
+                    c,
+                    Event::new(id, 0)
+                        .i32(0)
+                        .i32(0)
+                        .i32(w * 254 / 960)
+                        .i32(h * 254 / 960)
+                        .i32(0)
+                        .string("SegOS")
+                        .string("Screen")
+                        .i32(0),
+                );
+                self.send(c, Event::new(id, 1).u32(3).i32(w).i32(h).i32(60_000));
+                if ver >= 2 {
+                    self.send(c, Event::new(id, 3).i32(1));
+                    self.send(c, Event::new(id, 2));
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn new_keyboard(&mut self, c: Cid, id: u32, ver: u32) {
+        let keymap = self.keymap;
+        let Some(cl) = self.clients.get_mut(&c) else {
+            return;
+        };
+        cl.keyboards.push(id);
+        if let Some((fd, size)) = keymap {
+            cl.send(Event::new(id, 0).u32(1).u32(size));
+            cl.outfds.push(fd);
+        }
+        if ver >= 4 {
+            cl.send(Event::new(id, 5).i32(30).i32(500));
+        }
+        if let Some(f) = self.focus
+            && f.c == c
+        {
+            let serial = self.next_serial();
+            let m = self.mods;
+            if let Some(cl) = self.clients.get_mut(&c) {
+                cl.send(Event::new(id, 1).u32(serial).u32(f.s).array(&[]));
+                cl.send(
+                    Event::new(id, 4)
+                        .u32(serial)
+                        .u32(m.depressed())
+                        .u32(0)
+                        .u32(m.locked())
+                        .u32(0),
+                );
+            }
+        }
+    }
+
+    fn new_popup(&mut self, c: Cid, s: u32, _id: u32, parent_xdg: u32, positioner: u32) {
+        let Some(cl) = self.clients.get(&c) else {
+            return;
+        };
+        let parent = match cl.objs.get(&parent_xdg) {
+            Some(Obj {
+                kind: Kind::XdgSurface(p),
+                ..
+            }) => *p,
+            _ => return,
+        };
+        let p = cl.positioners.get(&positioner).copied().unwrap_or_default();
+        let (ax, ay, aw, ah) = p.anchor_rect;
+        // Anchor point on the anchor rectangle, then the popup placed
+        // from it by gravity (1 top, 2 bottom, 3 left, 4 right, then the
+        // corners top-left, bottom-left, top-right, bottom-right).
+        let left = |v: u32| matches!(v, 3 | 5 | 6);
+        let right = |v: u32| matches!(v, 4 | 7 | 8);
+        let top = |v: u32| matches!(v, 1 | 5 | 7);
+        let bottom = |v: u32| matches!(v, 2 | 6 | 8);
+        let px = if left(p.anchor) {
+            ax
+        } else if right(p.anchor) {
+            ax + aw
+        } else {
+            ax + aw / 2
+        };
+        let py = if top(p.anchor) {
+            ay
+        } else if bottom(p.anchor) {
+            ay + ah
+        } else {
+            ay + ah / 2
+        };
+        let mut x = if left(p.gravity) {
+            px - p.w
+        } else if right(p.gravity) {
+            px
+        } else {
+            px - p.w / 2
+        } + p.offset.0;
+        let mut y = if top(p.gravity) {
+            py - p.h
+        } else if bottom(p.gravity) {
+            py
+        } else {
+            py - p.h / 2
+        } + p.offset.1;
+        // Keep it on the screen (slide).
+        let pk = SKey { c, s: parent };
+        if let (Some((ox, oy)), Some(ps)) = (self.origin(pk), self.surface(pk)) {
+            let g = ps.geo();
+            let (sx, sy) = (ox + g.x + x, oy + g.y + y);
+            let max_x = self.w - p.w;
+            let max_y = self.h - crate::shell::PANEL - p.h;
+            x += sx.clamp(0, max_x.max(0)) - sx;
+            y += sy.clamp(0, max_y.max(0)) - sy;
+        }
+        if let Some(sf) = self.surface_mut(SKey { c, s }) {
+            sf.role = Role::Popup;
+            sf.popup = _id;
+        }
+        self.pops.push(Pop {
+            key: SKey { c, s },
+            parent: pk,
+            x,
+            y,
+        });
+        // Remember the size the positioner asked for, for the configure.
+        let serial = self.next_serial();
+        let xdg = self.surface(SKey { c, s }).map_or(0, |sf| sf.xdg);
+        self.send(c, Event::new(_id, 0).i32(x).i32(y).i32(p.w).i32(p.h));
+        self.send(c, Event::new(xdg, 0).u32(serial));
+        if let Some(sf) = self.surface_mut(SKey { c, s }) {
+            sf.configured = true;
+        }
+    }
+
+    fn commit(&mut self, k: SKey) {
+        let Some(cl) = self.clients.get_mut(&k.c) else {
+            return;
+        };
+        let Some(s) = cl.surfaces.get_mut(&k.s) else {
+            return;
+        };
+        let mut release = None;
+        if let Some(att) = s.attach.take() {
+            match att.and_then(|b| cl.buffers.get(&b).map(|buf| (b, buf))) {
+                Some((id, buf)) => {
+                    copy_buffer(buf, s);
+                    release = Some(id);
+                }
+                None => {
+                    s.pix.clear();
+                    s.w = 0;
+                    s.h = 0;
+                }
+            }
+        }
+        let pending = std::mem::take(&mut s.frames_pending);
+        s.frames.extend(pending);
+        let (role, configured, has, acked) = (s.role, s.configured, s.w > 0, s.acked);
+        if let Some(b) = release {
+            cl.send(Event::new(b, 0));
+        }
+        self.dirty = true;
+        match role {
+            Role::Toplevel if !configured => {
+                if let Some(s) = self.surface_mut(k) {
+                    s.configured = true;
+                }
+                let w = self.default_size();
+                self.configure(k, w.0, w.1);
+            }
+            Role::Toplevel if has && acked && self.win_index(k).is_none() => self.map_window(k),
+            Role::Toplevel if !has && self.win_index(k).is_some() => self.unmap(k),
+            _ => {}
+        }
+    }
+
+    /// Size suggested to a new window: 0 x 0, its choice.
+    fn default_size(&self) -> (i32, i32) {
+        (0, 0)
+    }
+
+    /// Sends a toplevel its size and states (activated, maximized).
+    pub fn configure(&mut self, k: SKey, w: i32, h: i32) {
+        let Some(s) = self.surface(k) else {
+            return;
+        };
+        let (toplevel, xdg) = (s.toplevel, s.xdg);
+        if toplevel == 0 {
+            return;
+        }
+        let mut states = Vec::new();
+        if self
+            .win_index(k)
+            .is_some_and(|i| self.wins[i].saved.is_some())
+        {
+            states.push(1);
+        }
+        if self.focus == Some(k) {
+            states.push(4);
+        }
+        let serial = self.next_serial();
+        self.send(k.c, Event::new(toplevel, 0).i32(w).i32(h).array(&states));
+        self.send(k.c, Event::new(xdg, 0).u32(serial));
+    }
+
+    fn destroy_surface(&mut self, k: SKey) {
+        self.unmap(k);
+        self.pops.retain(|p| p.key != k && p.parent != k);
+        self.unlink_sub(k);
+        if self.ptr_focus == Some(k) {
+            self.ptr_focus = None;
+        }
+        self.dirty = true;
+    }
+
+    fn unlink_sub(&mut self, k: SKey) {
+        let parent = self.surface(k).and_then(|s| s.parent);
+        if let Some(p) = parent
+            && let Some(ps) = self.surface_mut(SKey { c: k.c, s: p })
+        {
+            ps.children.retain(|&c| c != k.s);
+        }
+        if let Some(s) = self.surface_mut(k) {
+            s.parent = None;
+            if s.role == Role::Sub {
+                s.role = Role::None;
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// Reads a client's requests; false when it has gone.
+    pub fn read_client(&mut self, c: Cid) -> bool {
+        let mut msgs = Vec::new();
+        {
+            let Some(cl) = self.clients.get_mut(&c) else {
+                return false;
+            };
+            let mut buf = [0u8; 16384];
+            let mut fds = Vec::new();
+            match crate::sys::recv_with_fds(cl.fd(), &mut buf, &mut fds) {
+                Ok(0) => return false,
+                Ok(n) => cl.inbuf.extend_from_slice(&buf[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {}
+                Err(_) => return false,
+            }
+            cl.infds.extend(fds);
+            let (m, used) = crate::wire::messages(&cl.inbuf);
+            cl.inbuf.drain(..used);
+            msgs.extend(m);
+        }
+        for (obj, op, args) in msgs {
+            if let Err(e) = self.request(c, obj, op, &args) {
+                eprintln!("segdesk: client {c}: {e}");
+                return false;
+            }
+        }
+        true
+    }
+
+    pub fn drop_client(&mut self, c: Cid) {
+        let keys: Vec<SKey> = self
+            .clients
+            .get(&c)
+            .map(|cl| cl.surfaces.keys().map(|&s| SKey { c, s }).collect())
+            .unwrap_or_default();
+        for k in keys {
+            self.destroy_surface(k);
+        }
+        self.clients.remove(&c);
+        self.dirty = true;
+    }
+}
+
+/// Copies an shm buffer's pixels into the surface.
+fn copy_buffer(buf: &Buffer, s: &mut Surface) {
+    let pool = buf.pool.borrow();
+    let Some(map) = &pool.map else {
+        return;
+    };
+    let (w, h) = (buf.w.max(0) as usize, buf.h.max(0) as usize);
+    let bytes = map.bytes();
+    if w == 0
+        || h == 0
+        || buf.stride < w * 4
+        || buf.offset + (h - 1) * buf.stride + w * 4 > bytes.len()
+    {
+        return;
+    }
+    s.pix.resize(w * h, 0);
+    for y in 0..h {
+        let row = &bytes[buf.offset + y * buf.stride..buf.offset + y * buf.stride + w * 4];
+        for (d, sp) in s.pix[y * w..(y + 1) * w]
+            .iter_mut()
+            .zip(row.chunks_exact(4))
+        {
+            *d = u32::from_ne_bytes([sp[0], sp[1], sp[2], sp[3]]);
+        }
+    }
+    s.w = w as i32;
+    s.h = h as i32;
+    s.opaque = buf.format == SHM_XRGB;
+}

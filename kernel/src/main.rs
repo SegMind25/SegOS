@@ -30,6 +30,7 @@ mod ktest_hooks;
 mod mm;
 mod net;
 mod proc;
+mod pty;
 mod random;
 mod sound;
 mod sync;

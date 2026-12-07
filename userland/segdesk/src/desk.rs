@@ -1,0 +1,453 @@
+//! The compositor's state: Wayland clients and their objects, surfaces,
+//! and the windows the shell shows. Requests are handled in `proto.rs`;
+//! drawing and input in `shell.rs`.
+
+use crate::font::Font;
+use crate::gfx::Rect;
+use crate::input::Mods;
+use crate::sys::{self, Map};
+use crate::wire::Event;
+use std::cell::RefCell;
+use std::collections::{HashMap, VecDeque};
+use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::net::UnixStream;
+use std::process::Child;
+use std::rc::Rc;
+use std::time::Instant;
+
+pub type Cid = u32;
+
+/// A surface: the client and its object id.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub struct SKey {
+    pub c: Cid,
+    pub s: u32,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Kind {
+    Display,
+    Registry,
+    Compositor,
+    Surface,
+    Region,
+    Shm,
+    Pool,
+    Buffer,
+    Output,
+    Seat,
+    Pointer,
+    Keyboard,
+    Touch,
+    DataManager,
+    DataDevice,
+    DataSource,
+    WmBase,
+    Positioner,
+    /// xdg_surface of this wl_surface.
+    XdgSurface(u32),
+    Toplevel(u32),
+    Popup(u32),
+    Subcompositor,
+    Subsurface(u32),
+    DecoManager,
+    /// A toplevel decoration object, for this wl_surface.
+    Deco(u32),
+}
+
+#[derive(Clone, Copy)]
+pub struct Obj {
+    pub kind: Kind,
+    pub ver: u32,
+}
+
+pub struct Pool {
+    pub map: Option<Map>,
+    pub fd: RawFd,
+}
+
+impl Drop for Pool {
+    fn drop(&mut self) {
+        self.map = None;
+        sys::close_fd(self.fd);
+    }
+}
+
+pub struct Buffer {
+    pub pool: Rc<RefCell<Pool>>,
+    pub offset: usize,
+    pub w: i32,
+    pub h: i32,
+    pub stride: usize,
+    pub format: u32,
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Positioner {
+    pub w: i32,
+    pub h: i32,
+    pub anchor_rect: (i32, i32, i32, i32),
+    pub anchor: u32,
+    pub gravity: u32,
+    pub offset: (i32, i32),
+}
+
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub enum Role {
+    #[default]
+    None,
+    Toplevel,
+    Popup,
+    Sub,
+}
+
+#[derive(Default)]
+pub struct Surface {
+    /// Pending state, applied on commit.
+    pub attach: Option<Option<u32>>,
+    pub frames_pending: Vec<u32>,
+    /// What is shown: a copy of the last committed buffer.
+    pub pix: Vec<u32>,
+    pub w: i32,
+    pub h: i32,
+    pub opaque: bool,
+    pub mapped: bool,
+    /// Frame callbacks to answer after the next frame.
+    pub frames: Vec<u32>,
+    pub role: Role,
+    pub xdg: u32,
+    pub toplevel: u32,
+    pub popup: u32,
+    /// Window geometry (xdg_surface.set_window_geometry), surface-local.
+    pub geometry: Option<Rect>,
+    pub configured: bool,
+    pub acked: bool,
+    /// For a subsurface: the parent surface and its position on it.
+    pub parent: Option<u32>,
+    pub sub_pos: (i32, i32),
+    pub children: Vec<u32>,
+    pub title: String,
+    pub app_id: String,
+    /// The client chose its decorations (xdg-decoration): Some(true)
+    /// for ours, Some(false) for its own.
+    pub ssd: Option<bool>,
+}
+
+impl Surface {
+    /// The window geometry, or the whole surface.
+    pub fn geo(&self) -> Rect {
+        self.geometry.unwrap_or(Rect::new(0, 0, self.w, self.h))
+    }
+}
+
+pub struct Client {
+    pub id: Cid,
+    pub stream: UnixStream,
+    pub inbuf: Vec<u8>,
+    pub infds: VecDeque<RawFd>,
+    pub out: Vec<u8>,
+    pub outfds: Vec<RawFd>,
+    pub objs: HashMap<u32, Obj>,
+    pub surfaces: HashMap<u32, Surface>,
+    pub pools: HashMap<u32, Rc<RefCell<Pool>>>,
+    pub buffers: HashMap<u32, Buffer>,
+    pub positioners: HashMap<u32, Positioner>,
+    pub pointers: Vec<u32>,
+    pub keyboards: Vec<u32>,
+}
+
+impl Client {
+    pub fn new(id: Cid, stream: UnixStream) -> Client {
+        let mut objs = HashMap::new();
+        objs.insert(
+            1,
+            Obj {
+                kind: Kind::Display,
+                ver: 1,
+            },
+        );
+        Client {
+            id,
+            stream,
+            inbuf: Vec::new(),
+            infds: VecDeque::new(),
+            out: Vec::new(),
+            outfds: Vec::new(),
+            objs,
+            surfaces: HashMap::new(),
+            pools: HashMap::new(),
+            buffers: HashMap::new(),
+            positioners: HashMap::new(),
+            pointers: Vec::new(),
+            keyboards: Vec::new(),
+        }
+    }
+
+    pub fn fd(&self) -> RawFd {
+        self.stream.as_raw_fd()
+    }
+
+    pub fn send(&mut self, ev: Event) {
+        self.out.extend_from_slice(&ev.finish());
+    }
+
+    pub fn ver(&self, id: u32) -> u32 {
+        self.objs.get(&id).map_or(0, |o| o.ver)
+    }
+
+    /// Writes what is queued; false if the client is gone.
+    pub fn flush(&mut self) -> bool {
+        while !self.out.is_empty() {
+            match sys::send_with_fds(self.fd(), &self.out, &self.outfds) {
+                Ok(n) => {
+                    self.out.drain(..n);
+                    self.outfds.clear();
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
+                Err(_) => return false,
+            }
+        }
+        true
+    }
+}
+
+impl Drop for Client {
+    fn drop(&mut self) {
+        for fd in self.infds.drain(..) {
+            sys::close_fd(fd);
+        }
+    }
+}
+
+/// A toplevel window on the desktop.
+pub struct Win {
+    pub key: SKey,
+    /// Where its window geometry's top-left corner is on the screen.
+    pub x: i32,
+    pub y: i32,
+    pub minimized: bool,
+    /// Its place before it was maximized.
+    pub saved: Option<(i32, i32, i32, i32)>,
+}
+
+/// A popup (menu, tooltip): placed relative to its parent's geometry.
+pub struct Pop {
+    pub key: SKey,
+    pub parent: SKey,
+    pub x: i32,
+    pub y: i32,
+}
+
+pub struct App {
+    pub name: String,
+    pub cmd: String,
+    pub comment: String,
+}
+
+#[derive(Clone, Copy)]
+pub struct Drag {
+    pub key: SKey,
+    pub dx: i32,
+    pub dy: i32,
+}
+
+pub struct Desk {
+    pub w: i32,
+    pub h: i32,
+    pub clients: HashMap<Cid, Client>,
+    pub next_cid: Cid,
+    pub wins: Vec<Win>,
+    pub pops: Vec<Pop>,
+    /// The window with the keyboard.
+    pub focus: Option<SKey>,
+    /// The surface under the pointer that has been told so.
+    pub ptr_focus: Option<SKey>,
+    pub px: f64,
+    pub py: f64,
+    pub drag: Option<Drag>,
+    pub serial: u32,
+    pub mods: Mods,
+    pub keys_down: Vec<u32>,
+    pub menu: Option<usize>,
+    pub menu_open: bool,
+    pub apps: Vec<App>,
+    pub font: Option<Font>,
+    pub bold: Option<Font>,
+    pub wallpaper: Vec<u32>,
+    pub frame: Vec<u32>,
+    pub dirty: bool,
+    pub start: Instant,
+    pub keymap: Option<(RawFd, u32)>,
+    pub children: Vec<Child>,
+    pub socket: String,
+    pub runtime_dir: String,
+    pub quit: bool,
+    /// What the pointer is over in the shell (for hover highlights).
+    pub hover: Hover,
+    pub last_click: Option<(Instant, SKey)>,
+    pub log: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Hover {
+    Nothing,
+    Launcher,
+    Task(usize),
+    MenuItem(usize),
+    MenuLeave,
+    Close(SKey),
+    Maximize(SKey),
+    Minimize(SKey),
+    Clock,
+}
+
+impl Desk {
+    pub fn new(w: i32, h: i32) -> Desk {
+        let font = Font::load("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
+        let bold = Font::load("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf");
+        let mut d = Desk {
+            w,
+            h,
+            clients: HashMap::new(),
+            next_cid: 1,
+            wins: Vec::new(),
+            pops: Vec::new(),
+            focus: None,
+            ptr_focus: None,
+            px: w as f64 / 2.0,
+            py: h as f64 / 2.0,
+            drag: None,
+            serial: 1,
+            mods: Mods::default(),
+            keys_down: Vec::new(),
+            menu: None,
+            menu_open: false,
+            apps: crate::apps::load(),
+            font,
+            bold,
+            wallpaper: crate::shell::wallpaper(w, h),
+            frame: vec![0; (w * h) as usize],
+            dirty: true,
+            start: Instant::now(),
+            keymap: None,
+            children: Vec::new(),
+            socket: String::new(),
+            runtime_dir: String::new(),
+            quit: false,
+            hover: Hover::Nothing,
+            last_click: None,
+            log: false,
+        };
+        d.keymap = sys::memfd_with(KEYMAP.as_bytes())
+            .ok()
+            .map(|fd| (fd, KEYMAP.len() as u32));
+        d
+    }
+
+    pub fn now_ms(&self) -> u32 {
+        self.start.elapsed().as_millis() as u32
+    }
+
+    pub fn next_serial(&mut self) -> u32 {
+        self.serial = self.serial.wrapping_add(1);
+        self.serial
+    }
+
+    pub fn surface(&self, k: SKey) -> Option<&Surface> {
+        self.clients.get(&k.c)?.surfaces.get(&k.s)
+    }
+
+    pub fn surface_mut(&mut self, k: SKey) -> Option<&mut Surface> {
+        self.clients.get_mut(&k.c)?.surfaces.get_mut(&k.s)
+    }
+
+    pub fn send(&mut self, c: Cid, ev: Event) {
+        if let Some(cl) = self.clients.get_mut(&c) {
+            cl.send(ev);
+        }
+    }
+
+    pub fn delete_id(&mut self, c: Cid, id: u32) {
+        self.send(c, Event::new(1, 1).u32(id));
+    }
+
+    pub fn win_index(&self, k: SKey) -> Option<usize> {
+        self.wins.iter().position(|w| w.key == k)
+    }
+
+    /// Where surface `k`'s (0, 0) is on the screen.
+    pub fn origin(&self, k: SKey) -> Option<(i32, i32)> {
+        let s = self.surface(k)?;
+        match s.role {
+            Role::Toplevel => {
+                let w = self.wins.iter().find(|w| w.key == k)?;
+                let g = s.geo();
+                Some((w.x - g.x, w.y - g.y))
+            }
+            Role::Popup => {
+                let p = self.pops.iter().find(|p| p.key == k)?;
+                let (ox, oy) = self.origin(p.parent)?;
+                let pg = self.surface(p.parent)?.geo();
+                let g = s.geo();
+                Some((ox + pg.x + p.x - g.x, oy + pg.y + p.y - g.y))
+            }
+            Role::Sub => {
+                let parent = SKey {
+                    c: k.c,
+                    s: s.parent?,
+                };
+                let (ox, oy) = self.origin(parent)?;
+                Some((ox + s.sub_pos.0, oy + s.sub_pos.1))
+            }
+            Role::None => None,
+        }
+    }
+
+    /// Whether the shell draws `k`'s title bar and frame.
+    pub fn decorated(&self, k: SKey) -> bool {
+        let Some(s) = self.surface(k) else {
+            return false;
+        };
+        match s.ssd {
+            Some(v) => v,
+            // Clients that draw their own frame and shadow say so with a
+            // window geometry inset from the surface.
+            None => !matches!(s.geometry, Some(g) if g.x > 0 || g.y > 0),
+        }
+    }
+
+    pub fn spawn(&mut self, cmd: &str) {
+        let mut c = std::process::Command::new("/bin/sh");
+        c.arg("-c")
+            .arg(cmd)
+            .env("WAYLAND_DISPLAY", &self.socket)
+            .env("XDG_RUNTIME_DIR", &self.runtime_dir)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env("MOZ_ENABLE_WAYLAND", "1")
+            .env("GDK_BACKEND", "wayland")
+            .env("QT_QPA_PLATFORM", "wayland")
+            .env_remove("DISPLAY");
+        if std::env::var_os("HOME").is_none() {
+            c.env("HOME", "/root");
+        }
+        match c.spawn() {
+            Ok(child) => self.children.push(child),
+            Err(e) => eprintln!("segdesk: {cmd}: {e}"),
+        }
+    }
+
+    /// Collects finished programs.
+    pub fn reap(&mut self) {
+        self.children
+            .retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+    }
+}
+
+/// The keyboard layout clients are given: US, from the system's xkb data.
+const KEYMAP: &str = "xkb_keymap {
+    xkb_keycodes { include \"evdev+aliases(qwerty)\" };
+    xkb_types { include \"complete\" };
+    xkb_compat { include \"complete\" };
+    xkb_symbols { include \"pc+us+inet(evdev)\" };
+    xkb_geometry { include \"pc(pc105)\" };
+};\0";
