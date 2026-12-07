@@ -14,7 +14,7 @@ threads, futexes, `epoll`/`eventfd`/`timerfd`/`signalfd`, `fork`,
 signals, pipes, mounts, FAT32, a block cache and a page cache. And it is
 **on the network**: its own TCP/IP stack in Rust (virtio-net, ARP, IPv4,
 ICMP, UDP, TCP, DHCP, netlink), so Ubuntu's `curl` fetches pages over
-**HTTPS** and `ssh` logs in to another machine. Eight conformance tests
+**HTTPS** and `ssh` logs in to another machine. Sixteen conformance tests
 print byte for byte what they print on Linux. And it has **a desktop**:
 Ubuntu's unmodified Wayland compositor, **weston**, runs on SegOS's own
 DRM/KMS device with keyboard and mouse through evdev and libinput, and
