@@ -70,15 +70,15 @@ ok   rmdir(d) == 0
 ok   unlink("/nonexistent-ids-test") == -1 && errno == ENOENT
 ok   mkdir("/ids-test", 0755) == -1 && errno == EACCES
 # signals
-ok   kill(1, 0) == -1 && errno == EPERM
-ok   kill(1, SIGCONT) == -1 && errno == EPERM
+ok   kill(other, 0) == -1 && errno == EPERM
+ok   kill(other, SIGUSR1) == -1 && errno == EPERM
 ok   kill(pid, 0) == 0 && kill(pid, SIGTERM) == 0
 ok   waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM
 # /proc
 ok   status_ids("\nUid:", me)
 ok   status_ids("\nGid:", my_gid)
 ok   stat("/proc/self", &st) == 0 && st.st_uid == me && st.st_gid == my_gid
-ok   stat("/proc/1", &st) == 0 && st.st_uid == 0
+ok   stat(p, &st) == 0 && st.st_uid == 0
 # a user namespace of its own
 ok   write_text("/proc/self/uid_map", map) == -1 && errno == EPERM
 ok   write_text("/proc/self/uid_map", map) == 0
@@ -94,6 +94,6 @@ ok   chmod(at("f"), 0) == 0 && opens(at("f"), O_RDWR)
 ok   mkdir("/ids-test", 0755) == -1 && errno == EACCES
 ok   chown(at("f"), 1, -1) == -1 && errno == EINVAL
 ok   setuid(1) == -1 && errno == EINVAL
-ok   kill(1, 0) == -1 && errno == EPERM
+ok   kill(other, 0) == -1 && errno == EPERM
 ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0
 PASSED

@@ -61,6 +61,9 @@ static uint32_t effective_caps(void)
 }
 
 static uid_t me;
+/* A process of another user (root's): a helper forked before becoming
+ * nobody, or process 1 when started as an ordinary user. */
+static pid_t other = 1;
 static gid_t my_gid;
 static char dir[] = "/tmp/idsXXXXXX";
 static char path[128];
@@ -206,9 +209,8 @@ static void directories(void)
 
 static void signals(void)
 {
-	/* Process 1 is root's. */
-	CHECK(kill(1, 0) == -1 && errno == EPERM);
-	CHECK(kill(1, SIGCONT) == -1 && errno == EPERM);
+	CHECK(kill(other, 0) == -1 && errno == EPERM);
+	CHECK(kill(other, SIGUSR1) == -1 && errno == EPERM);
 	/* Its own children are fine. */
 	fflush(stdout);
 	pid_t pid = fork();
@@ -244,7 +246,9 @@ static void proc_status(void)
 	CHECK(status_ids("\nGid:", my_gid));
 	struct stat st;
 	CHECK(stat("/proc/self", &st) == 0 && st.st_uid == me && st.st_gid == my_gid);
-	CHECK(stat("/proc/1", &st) == 0 && st.st_uid == 0);
+	char p[32];
+	snprintf(p, sizeof p, "/proc/%d", other);
+	CHECK(stat(p, &st) == 0 && st.st_uid == 0);
 }
 
 static int write_text(const char *p, const char *text)
@@ -287,7 +291,7 @@ static int in_namespace(void)
 	CHECK(mkdir("/ids-test", 0755) == -1 && errno == EACCES);
 	CHECK(chown(at("f"), 1, -1) == -1 && errno == EINVAL);
 	CHECK(setuid(1) == -1 && errno == EINVAL);
-	CHECK(kill(1, 0) == -1 && errno == EPERM);
+	CHECK(kill(other, 0) == -1 && errno == EPERM);
 	return failures ? 1 : 0;
 }
 
@@ -305,7 +309,20 @@ int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	if (getuid() == 0) {
-		/* Become an ordinary user: nobody. */
+		/* Leave a process of root's behind (until this one exits and
+		 * closes the pipe), then become an ordinary user: nobody. */
+		int helper[2];
+		char c;
+		if (pipe(helper) != 0)
+			return 2;
+		other = fork();
+		if (other == 0) {
+			close(helper[1]);
+			while (read(helper[0], &c, 1) > 0)
+				;
+			_exit(0);
+		}
+		close(helper[0]);
 		if (setgroups(0, NULL) != 0 || setresgid(65534, 65534, 65534) != 0 ||
 		    setresuid(65534, 65534, 65534) != 0) {
 			printf("cannot become nobody\n");
