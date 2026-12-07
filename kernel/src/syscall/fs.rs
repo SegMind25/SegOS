@@ -1587,8 +1587,11 @@ pub fn umount2(ctx: &Ctx, target: u64, _flags: u64) -> KResult<u64> {
     let target = path_arg(ctx, target)?;
     let root = resolve(ctx, AT_FDCWD, &target, true)?;
     may_mount(ctx)?;
-    fs::mount::remove(&root)?;
+    let m = fs::mount::remove(&root)?;
     crate::block::sync_all();
+    if let Some(info) = &m.info {
+        info.unmounted();
+    }
     Ok(0)
 }
 

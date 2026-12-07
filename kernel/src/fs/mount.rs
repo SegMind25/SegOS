@@ -26,6 +26,8 @@ pub trait FsInfo: Send + Sync {
     fn read_only(&self) -> bool {
         false
     }
+    /// Called when a mount of it is detached: drop what it keeps cached.
+    fn unmounted(&self) {}
 }
 
 /// A mounted file system: its root, and statfs info for disk file systems.

@@ -675,6 +675,18 @@ static int threads_in_status(void)
 	return n;
 }
 
+/* Joined threads, once they have left the thread group: Linux wakes the
+ * joiner when it clears the thread's tid, a moment before that. */
+static int threads_after_join(void)
+{
+	int n = threads_in_status();
+	for (int i = 0; i < 1000 && n != 1; i++) {
+		usleep(1000);
+		n = threads_in_status();
+	}
+	return n;
+}
+
 static int task_entries(void)
 {
 	DIR *d = opendir("/proc/self/task");
@@ -713,7 +725,7 @@ static void proc_and_exec(void)
 	pthread_barrier_wait(&barrier);
 	for (int i = 0; i < 3; i++)
 		pthread_join(t[i], NULL);
-	CHECK(threads_in_status() == 1);
+	CHECK(threads_after_join() == 1);
 
 	/* execve from a multithreaded process leaves one thread */
 	pid_t p = fork();

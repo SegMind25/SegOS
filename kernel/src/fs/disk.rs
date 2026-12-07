@@ -27,6 +27,9 @@ impl mount::FsInfo for Ext4Info {
     fn read_only(&self) -> bool {
         !self.0.writable()
     }
+    fn unmounted(&self) {
+        self.0.forget_dirs();
+    }
 }
 
 /// Mounts the FAT12/16/32 file system on `dev`.

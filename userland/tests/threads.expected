@@ -76,7 +76,7 @@ ok   syscall(SYS_get_robust_list, 0, &head, &len) == 0 && len == 3 * sizeof(long
 ok   threads_in_status() == 4
 ok   task_entries() == 4
 ok   access(path, R_OK) == 0
-ok   threads_in_status() == 1
+ok   threads_after_join() == 1
 ok   WIFEXITED(st) && WEXITSTATUS(st) == 1
 # scheduling
 ok   sched_getaffinity(0, sizeof set, &set) == 0

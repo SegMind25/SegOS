@@ -396,6 +396,7 @@ impl IState {
         if self.deleted {
             return Ok(());
         }
+        fs.forget_dir(ino);
         if self.has_block_map(fs) {
             self.free_from(fs, st, ino, 0)?;
             if self.raw.has_extents() {
@@ -788,6 +789,14 @@ impl Ext4Inode {
             }),
             fifo: Once::new(),
         }
+    }
+
+    pub(super) fn number(&self) -> u32 {
+        self.ino
+    }
+
+    pub(super) fn is_directory(&self) -> bool {
+        self.ty == FileType::Directory
     }
 
     fn is_dir(&self) -> KResult<()> {

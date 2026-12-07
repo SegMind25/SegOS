@@ -322,7 +322,14 @@ pub struct Ext4Fs {
     state: Mutex<FsState>,
     cache: SpinLock<BlockCache>,
     inodes: SpinLock<BTreeMap<u32, Weak<Ext4Inode>>>,
+    /// Directories looked at lately, kept in memory with their parsed
+    /// entries: a path walk would otherwise read each directory it passes
+    /// through again, all of it, for every path.
+    dirs: SpinLock<BTreeMap<u32, Arc<Ext4Inode>>>,
 }
+
+/// How many directories `dirs` keeps.
+const KEEP_DIRS: usize = 1024;
 
 impl Ext4Fs {
     /// Reads and checks the superblock; refuses (EINVAL) if not ext2/3/4 or
@@ -447,6 +454,7 @@ impl Ext4Fs {
                 tick: 0,
             }),
             inodes: SpinLock::new(BTreeMap::new()),
+            dirs: SpinLock::new(BTreeMap::new()),
         };
         // The superblock's free counts are only updated now and then; the
         // group descriptors are exact.
@@ -743,14 +751,53 @@ impl Ext4Fs {
 
     /// The inode `ino`, shared while anyone holds it.
     fn inode(self: &Arc<Self>, ino: u32) -> KResult<Arc<Ext4Inode>> {
-        if let Some(i) = self.inodes.lock().get(&ino).and_then(Weak::upgrade) {
-            return Ok(i);
+        let cached = self.inodes.lock().get(&ino).and_then(Weak::upgrade);
+        let i = match cached {
+            Some(i) => i,
+            None => {
+                let raw = self.read_raw_inode(ino)?;
+                if raw.mode == 0 || raw.file_type().is_none() {
+                    return Err(Errno::EIO); // a free inode, or garbage
+                }
+                self.inode_from_raw(ino, raw)
+            }
+        };
+        if i.is_directory() {
+            self.keep_dir(&i);
         }
-        let raw = self.read_raw_inode(ino)?;
-        if raw.mode == 0 || raw.file_type().is_none() {
-            return Err(Errno::EIO); // a free inode, or garbage
-        }
-        Ok(self.inode_from_raw(ino, raw))
+        Ok(i)
+    }
+
+    /// Keeps directory `i` in memory (see `dirs`).
+    fn keep_dir(&self, i: &Arc<Ext4Inode>) {
+        let evicted = {
+            let mut dirs = self.dirs.lock();
+            if dirs.contains_key(&i.number()) {
+                return;
+            }
+            let evicted = if dirs.len() >= KEEP_DIRS {
+                dirs.pop_first()
+            } else {
+                None
+            };
+            dirs.insert(i.number(), i.clone());
+            evicted
+        };
+        // (Dropped here, the lock released: it may be the last reference.)
+        drop(evicted);
+    }
+
+    /// Stops keeping directories (unmounted: they keep the file system).
+    pub fn forget_dirs(&self) {
+        let gone = core::mem::take(&mut *self.dirs.lock());
+        drop(gone);
+    }
+
+    /// Stops keeping directory `ino`: it is being deleted, and its number
+    /// may be reused. (Whoever deletes it holds a reference of its own.)
+    fn forget_dir(&self, ino: u32) {
+        let gone = self.dirs.lock().remove(&ino);
+        drop(gone);
     }
 
     fn inode_from_raw(self: &Arc<Self>, ino: u32, raw: RawInode) -> Arc<Ext4Inode> {
