@@ -156,6 +156,7 @@ pub fn prepare(
             return Err(Errno::EACCES);
         }
         fs::perm::permission(&*inode, fs::perm::MAY_EXEC)?;
+        super::landlock::check_file(&canonical, super::landlock::EXECUTE)?;
         exec_open(cwd, &path, &inode, &canonical)?;
         let bytes = read_all(&inode)?;
         if let Some((interp, arg)) = shebang(&bytes) {

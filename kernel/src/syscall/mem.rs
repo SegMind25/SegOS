@@ -198,6 +198,32 @@ pub fn munmap(ctx: &Ctx, addr: u64, len: u64) -> KResult<u64> {
     Ok(0)
 }
 
+/// `mlock`, `mlock2` and `munlock`: there is no swap, so memory is always
+/// resident; only Linux's argument checks remain (ENOMEM for a range not
+/// all mapped, EINVAL for unknown flags).
+pub fn mlock(ctx: &Ctx, addr: u64, len: u64, flags: u64) -> KResult<u64> {
+    const MLOCK_ONFAULT: u64 = 1;
+    if flags & !MLOCK_ONFAULT != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if len != 0 && !ctx.mm().covers(addr, len) {
+        return Err(Errno::ENOMEM);
+    }
+    Ok(0)
+}
+
+/// `mlockall`: MCL_CURRENT, MCL_FUTURE, and MCL_ONFAULT with one of them.
+pub fn mlockall(flags: u64) -> KResult<u64> {
+    const MCL_CURRENT: u64 = 1;
+    const MCL_FUTURE: u64 = 2;
+    const MCL_ONFAULT: u64 = 4;
+    if flags == 0 || flags & !(MCL_CURRENT | MCL_FUTURE | MCL_ONFAULT) != 0 || flags == MCL_ONFAULT
+    {
+        return Err(Errno::EINVAL);
+    }
+    Ok(0)
+}
+
 pub fn mprotect(ctx: &Ctx, addr: u64, len: u64, prot: u32) -> KResult<u64> {
     if prot & !(PROT_READ | PROT_WRITE | PROT_EXEC) != 0 {
         return Err(Errno::EINVAL);

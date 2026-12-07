@@ -1,0 +1,54 @@
+# arguments
+ok   abi >= 3
+ok   syscall(SYS_landlock_create_ruleset, NULL, 0, 1 << 30) == -1 && errno == EINVAL
+ok   create(0) == -1 && errno == ENOMSG
+ok   create(1ULL << 40) == -1 && errno == EINVAL
+ok   syscall(SYS_landlock_create_ruleset, &small, 4, 0) == -1 && errno == EINVAL
+ok   r >= 0 && (fcntl(r, F_GETFD) & FD_CLOEXEC)
+ok   readlink(link, target, sizeof target - 1) > 0 && !strcmp(target, "anon_inode:[landlock-ruleset]")
+ok   add(r, "/", READ_FILE) == 0
+ok   add(r, "/", 0) == -1 && errno == ENOMSG
+ok   add(r, "/", MAKE_REG) == -1 && errno == EINVAL
+ok   add(r, a, READ_FILE) == 0
+ok   touch(in(a, "f")) == 0 && add(r, in(a, "f"), WRITE_FILE) == 0
+ok   syscall(SYS_landlock_add_rule, r, 1, &bad, 0) == -1 && errno == EBADF
+ok   syscall(SYS_landlock_add_rule, 1, 1, &bad, 0) == -1 && errno == EBADFD
+ok   syscall(SYS_landlock_add_rule, r, 1, &bad, 1) == -1 && errno == EINVAL
+ok   syscall(SYS_landlock_add_rule, r, 99, &bad, 0) == -1 && errno == EINVAL
+ok   syscall(SYS_landlock_restrict_self, 1, 0) == -1 && errno == EBADFD
+ok   syscall(SYS_landlock_restrict_self, r, 1 << 30) == -1 && errno == EINVAL
+# a sandboxed child
+ok   restrict_self(r) == 0
+ok   early >= 0 && write(early, "x", 1) == 1
+ok   opens("/proc/self/status", O_RDONLY)
+ok   opens(b, O_RDONLY | O_DIRECTORY)
+ok   opens(in(b, "old"), O_RDONLY)
+ok   !opens(in(b, "old"), O_WRONLY) && errno == EACCES
+ok   !opens(in(b, "old"), O_RDWR) && errno == EACCES
+ok   open(in(b, "new"), O_WRONLY | O_CREAT, 0644) == -1 && errno == EACCES
+ok   mkdir(in(b, "sub"), 0755) == -1 && errno == EACCES
+ok   symlink("x", in(b, "sym")) == -1 && errno == EACCES
+ok   unlink(in(b, "old")) == -1 && errno == EACCES
+ok   truncate(in(b, "old"), 0) == -1 && errno == EACCES
+ok   rmdir(d) == -1 && errno == EACCES
+ok   touch(in(a, "new")) == 0 && opens(in(a, "new"), O_RDWR)
+ok   truncate(in(a, "new"), 1) == 0
+ok   mkdir(in(a, "sub"), 0755) == 0 && rmdir(in(a, "sub")) == 0
+ok   symlink("new", in(a, "sym")) == 0 && unlink(in(a, "sym")) == 0
+ok   rename(in(a, "new"), in(a, "renamed")) == 0
+ok   link(in(a, "renamed"), in(a, "hard")) == 0 && unlink(in(a, "hard")) == 0
+ok   rename(in(a, "renamed"), in(b, "moved")) == -1 && errno == EACCES
+ok   rename(in(b, "old"), in(a, "moved")) == -1 && errno == EACCES
+ok   link(in(b, "old"), in(a, "hard")) == -1 && errno == EXDEV
+ok   unlink(in(a, "renamed")) == 0
+ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0
+ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) != 0
+ok   access(in(b, "fromsh"), F_OK) == -1 && errno == ENOENT
+ok   mkdir(in(a, "inner"), 0755) == 0
+ok   r >= 0 && add(r, in(a, "inner"), WRITE_FILE | MAKE_REG | REMOVE_FILE) == 0 && restrict_self(r) == 0
+ok   touch(in(a, "outer")) == -1 && errno == EACCES
+ok   touch(in(in(a, "inner"), "f")) == 0 && unlink(in(in(a, "inner"), "f")) == 0
+ok   rmdir(in(a, "inner")) == 0
+ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0
+ok   touch(in(b, "new")) == 0
+PASSED

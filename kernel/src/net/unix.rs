@@ -105,6 +105,9 @@ pub struct UnixSocket {
 
 /// Abstract-namespace names.
 static ABSTRACT: SpinLock<BTreeMap<Vec<u8>, Weak<UnixSocket>>> = SpinLock::new(BTreeMap::new());
+/// Names on disk file systems (ext4 keeps a socket inode; what it leads
+/// to is here, by device and inode number, until the socket closes).
+static ON_DISK: SpinLock<BTreeMap<(u64, u64), Weak<UnixSocket>>> = SpinLock::new(BTreeMap::new());
 
 fn my_creds() -> (u32, u32, u32) {
     let pid = crate::task::current().user().map_or(0, |u| u.process.pid);
@@ -269,11 +272,14 @@ fn lookup(name: &[u8]) -> KResult<Arc<UnixSocket>> {
     }
     // Connecting writes to the socket.
     fs::perm::permission(&*inode, fs::perm::MAY_WRITE)?;
-    inode
-        .as_any()
-        .and_then(|a| a.downcast_ref::<NameNode>())
-        .and_then(|n| n.sock.upgrade())
-        .ok_or(Errno::ECONNREFUSED)
+    match inode.as_any().and_then(|a| a.downcast_ref::<NameNode>()) {
+        Some(n) => n.sock.upgrade(),
+        None => ON_DISK
+            .lock()
+            .get(&(inode.dev(), inode.ino()))
+            .and_then(Weak::upgrade),
+    }
+    .ok_or(Errno::ECONNREFUSED)
 }
 
 impl UnixSocket {
@@ -325,6 +331,7 @@ impl Socket for UnixSocket {
                 return Err(Errno::EADDRINUSE);
             }
             fs::perm::may_change_dir(&*dir)?;
+            crate::proc::landlock::check_dir(&dir, crate::proc::landlock::MAKE_SOCK)?;
             let umask = crate::task::current().user().map_or(0o022, |u| {
                 u.process
                     .fs()
@@ -338,7 +345,18 @@ impl Socket for UnixSocket {
                 owner: crate::sync::SpinLock::new(fs::perm::fs_ids()),
             });
             fs::perm::init_owner(&*dir, &*node);
-            dir.insert(&file, node)?;
+            match dir.insert(&file, node) {
+                Ok(()) => {}
+                // A disk file system: a socket inode of its own.
+                Err(Errno::EXDEV) => {
+                    let node = dir.create(&file, FileType::Socket, 0o777 & !umask)?;
+                    fs::perm::init_owner(&*dir, &*node);
+                    let mut names = ON_DISK.lock();
+                    names.retain(|_, w| w.strong_count() > 0);
+                    names.insert((node.dev(), node.ino()), self.me.clone());
+                }
+                Err(e) => return Err(e),
+            }
         }
         *self.name.lock() = Some(name);
         Ok(())

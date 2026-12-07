@@ -24,6 +24,10 @@ const TESTS: &[(&str, fn())] = &[
     ("heap: Box and String", heap_box_string),
     ("heap: large Vec grows the heap", heap_grows),
     ("heap: many small allocations are reused", heap_reuse),
+    (
+        "heap: size classes keep alignment and contents",
+        heap_classes,
+    ),
     ("timer: uptime advances while sleeping", timer_advances),
     ("smp: every CPU is online and ticking", smp_online),
     ("sched: threads run on several CPUs", threads_spread),
@@ -125,6 +129,10 @@ const TESTS: &[(&str, fn())] = &[
         "capabilities: capset rules and execve",
         crate::proc::cred::tests::caps_rules,
     ),
+    (
+        "landlock: rules beneath paths, layers",
+        crate::proc::landlock::tests::rules,
+    ),
 ];
 
 pub fn run(boot: &'static BootInfo) -> ! {
@@ -208,6 +216,37 @@ fn heap_reuse() {
     for i in 0..10_000u64 {
         let b = Box::new(i);
         assert_eq!(*b, i);
+    }
+    assert_eq!(mm::heap::stats().0, used_before);
+}
+
+fn heap_classes() {
+    use core::alloc::Layout;
+    let (used_before, _) = mm::heap::stats();
+    // Every size and alignment the classes serve, and some they do not.
+    let mut held = Vec::new();
+    for size in [1, 15, 16, 17, 100, 1000, 4000, 4096, 4097, 20_000] {
+        for align in [1, 8, 64, 512, 4096, 8192] {
+            let l = Layout::from_size_align(size, align).unwrap();
+            let p = unsafe { alloc::alloc::alloc(l) };
+            assert!(
+                !p.is_null() && (p as usize).is_multiple_of(align),
+                "{size}/{align}"
+            );
+            unsafe { p.write_bytes(0xa5, size) };
+            held.push((p, l));
+        }
+    }
+    // Neighbours were not overwritten.
+    for &(p, l) in &held {
+        assert!(
+            unsafe { core::slice::from_raw_parts(p, l.size()) }
+                .iter()
+                .all(|&b| b == 0xa5)
+        );
+    }
+    for (p, l) in held {
+        unsafe { alloc::alloc::dealloc(p, l) };
     }
     assert_eq!(mm::heap::stats().0, used_before);
 }

@@ -23,6 +23,7 @@ pub mod exec;
 pub mod faults;
 pub mod futex;
 pub mod itimer;
+pub mod landlock;
 pub mod ns;
 pub mod seccomp;
 pub mod signal;
@@ -242,6 +243,8 @@ pub struct UserThread {
     pub seccomp: SpinLock<Option<Arc<seccomp::Filter>>>,
     /// `PR_SET_NO_NEW_PRIVS` (inherited, never cleared).
     pub no_new_privs: AtomicBool,
+    /// The Landlock domain (`landlock.rs`; inherited, kept by execve).
+    pub landlock: SpinLock<Option<Arc<landlock::Domain>>>,
     /// Capability sets and ids (`cred.rs`).
     pub caps: SpinLock<cred::Caps>,
     pub creds: SpinLock<cred::Creds>,
@@ -460,6 +463,7 @@ fn new_thread(process: Arc<Process>, mm: Arc<AddressSpace>) -> UserThread {
         seccomp_mode: AtomicU32::new(seccomp::MODE_DISABLED),
         seccomp: SpinLock::new(None),
         no_new_privs: AtomicBool::new(false),
+        landlock: SpinLock::new(None),
         caps: SpinLock::new(cred::Caps::full()),
         creds: SpinLock::new(cred::Creds::root()),
     }
@@ -477,6 +481,7 @@ fn inherit_restrictions(thread: &UserThread, t: &UserThread) {
         .store(t.no_new_privs.load(Ordering::Relaxed), Ordering::Relaxed);
     *thread.caps.lock() = *t.caps.lock();
     *thread.creds.lock() = t.creds.lock().clone();
+    *thread.landlock.lock() = t.landlock.lock().clone();
 }
 
 /// Starts `thread` (of `p`) with `frame`, adding it to the process's

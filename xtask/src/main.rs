@@ -6,6 +6,7 @@
 //! ordinary Linux programs, built with musl-gcc exactly as a Linux user
 //! would build them. Running needs qemu-system-x86_64 and OVMF.
 
+mod arch;
 mod cpio;
 mod fat;
 mod firefox;
@@ -269,7 +270,11 @@ fn root_disk(u: &userland::Userland) -> Result<PathBuf, String> {
     userland::tree(u, &tree)?;
     let firefox_libs = firefox::add(&tree)?;
     let copied = glibc::add(&tree, &firefox_libs)?;
-    nettest::prepare(&tree)?;
+    // Arch Linux's disk needs the test server (its mirror and AUR).
+    let _ = std::fs::remove_file(target.join("arch.img"));
+    if nettest::prepare(&tree)? {
+        arch::prepare(&nettest::www(), &nettest::cert()?)?;
+    }
     if copied > 0 {
         eprintln!("xtask: root disk: {copied} files of Ubuntu's glibc userland");
     }
@@ -355,6 +360,17 @@ fn qemu(img: &Path) -> Command {
                 rootfs.display()
             ))
             .args(["-device", "virtio-blk-pci,drive=root"]);
+    }
+    // Arch Linux's root, the second virtio disk (/dev/vdb), for the shell
+    // session (see arch.rs).
+    let arch = root().join("target/arch-run.img");
+    if arch.exists() && img.file_name().is_some_and(|n| n == "segos.img") {
+        cmd.arg("-drive")
+            .arg(format!(
+                "format=raw,if=none,id=arch,file={}",
+                arch.display()
+            ))
+            .args(["-device", "virtio-blk-pci,drive=arch"]);
     }
     // Usable KVM only: CI runners often have /dev/kvm without permission.
     if std::fs::OpenOptions::new()
@@ -605,6 +621,18 @@ fn test(img: &Path) -> Result<(), String> {
 fn shell_session(img: &Path) -> Result<(), String> {
     use std::io::{Read, Write};
     use std::sync::{Arc, Mutex};
+    // The session changes the Arch disk (pacman installs): it gets a copy.
+    let arch_run = root().join("target/arch-run.img");
+    let _ = std::fs::remove_file(&arch_run);
+    let arch = root().join("target/arch.img");
+    if arch.exists() {
+        status(
+            Command::new("cp")
+                .arg("--sparse=always")
+                .arg(&arch)
+                .arg(&arch_run),
+        )?;
+    }
     let mut child = qemu(img)
         .args(["-display", "none"])
         .stdin(std::process::Stdio::piped())
@@ -663,7 +691,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ("echo SEGOS-$((6 * 7))-OK", "SEGOS-42-OK"),
         (
             "ls /tests | grep expected | wc -l | sed 's/^/COUNT=/'",
-            "COUNT=14",
+            "COUNT=15",
         ),
         ("hello | tr a-z A-Z", "HELLO, WORLD!"),
         ("cat /proc/self/comm | tr a-z A-Z", "CAT"),
@@ -803,8 +831,20 @@ fn shell_session(img: &Path) -> Result<(), String> {
             "top=red middle=red bottom=blue",
         ));
     }
+    let mut slow: Vec<(&str, &str, u64)> = slow.into_iter().map(|(c, w)| (c, w, 900)).collect();
+    // Phase 8: Arch Linux in a chroot: pacman's keyring, a full upgrade
+    // and base-devel from the build machine's mirror, then makepkg and
+    // yay from its AUR (see arch.rs).
+    if servers.is_some() && root().join("target/arch-run.img").exists() {
+        let a = arch::Arch {
+            yay: nettest::www().join("aur/rpc").exists(),
+        };
+        for (c, w, secs) in arch::steps(&a) {
+            slow.push((leak(c), leak(w), secs));
+        }
+    }
     let steps = steps.into_iter().map(|(c, w)| (c, w, 120));
-    for (cmd, want, secs) in steps.chain(slow.into_iter().map(|(c, w)| (c, w, 900))) {
+    for (cmd, want, secs) in steps.chain(slow) {
         let _ = stdin.write_all(format!("{cmd}\n").as_bytes());
         let _ = stdin.flush();
         let Some(end) = wait_for(want, at, secs) else {

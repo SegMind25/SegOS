@@ -62,6 +62,16 @@ fn write(p: &Path, data: &[u8], mode: u32) -> Result<(), String> {
 }
 
 /// Whether the build machine can run the demo's servers.
+/// The directory the HTTPS server serves.
+pub fn www() -> PathBuf {
+    dir().join("www")
+}
+
+/// The server's certificate (PEM).
+pub fn cert() -> Result<Vec<u8>, String> {
+    std::fs::read(dir().join("cert.pem")).map_err(|e| e.to_string())
+}
+
 pub fn available() -> bool {
     have("python3") && have("openssl") && have("ssh-keygen") && sshd().is_some()
 }
