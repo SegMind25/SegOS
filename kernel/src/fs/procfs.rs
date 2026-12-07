@@ -25,6 +25,25 @@ fn ino_of(pid: u32, item: u64) -> u64 {
     INO_BASE | (pid as u64) << 16 | item
 }
 
+/// Owner of the entry numbered `ino`: a process's entries belong to its
+/// effective uid and gid, the rest to root.
+fn owner_of(ino: u64) -> (u32, u32) {
+    let pid = ((ino & !INO_BASE) >> 16) as u32;
+    if pid == 0 {
+        return (0, 0);
+    }
+    proc::lookup(pid)
+        .and_then(|p| {
+            p.threads().first().and_then(|t| {
+                t.user().map(|u| {
+                    let c = u.creds.lock();
+                    (c.euid, c.egid)
+                })
+            })
+        })
+        .unwrap_or((0, 0))
+}
+
 type Gen = Box<dyn Fn() -> Vec<u8> + Send + Sync>;
 
 /// A read-only file whose contents `gen` produces.
@@ -46,6 +65,9 @@ impl Inode for GenFile {
     }
     fn perm(&self) -> u32 {
         0o444
+    }
+    fn owner(&self) -> (u32, u32) {
+        owner_of(self.ino())
     }
     fn parent(&self) -> Option<Arc<dyn Inode>> {
         self.parent.upgrade()
@@ -89,6 +111,9 @@ impl Inode for RwFile {
     fn perm(&self) -> u32 {
         0o644
     }
+    fn owner(&self) -> (u32, u32) {
+        owner_of(self.ino())
+    }
     fn parent(&self) -> Option<Arc<dyn Inode>> {
         self.parent.upgrade()
     }
@@ -128,7 +153,25 @@ fn id_map(pid: u32, which: Ids, ino: u64, parent: &Arc<dyn Inode>) -> Arc<dyn In
         }),
         write: Box::new(move |off, data| {
             let ns = process(pid)?.user_ns.lock().clone();
-            ns.write_map(which, off, data, &caller_user_ns()?)
+            let t = crate::task::current();
+            let u = t.user().ok_or(Errno::EPERM)?;
+            let c = u.creds.lock().clone();
+            let cap = match which {
+                Ids::Uid => crate::proc::cred::CAP_SETUID,
+                Ids::Gid => crate::proc::cred::CAP_SETGID,
+            };
+            let privileged = ns
+                .parent
+                .as_ref()
+                .is_some_and(|parent| crate::proc::cred::ns_capable(u, parent, cap));
+            ns.write_map(
+                which,
+                off,
+                data,
+                &caller_user_ns()?,
+                (c.euid, c.egid),
+                privileged,
+            )
         }),
         parent: Arc::downgrade(parent),
     })
@@ -212,6 +255,9 @@ impl Inode for Link {
     fn perm(&self) -> u32 {
         0o777
     }
+    fn owner(&self) -> (u32, u32) {
+        owner_of(self.ino())
+    }
     fn readlink(&self) -> KResult<String> {
         (self.target)()
     }
@@ -262,6 +308,9 @@ impl Inode for GenDir {
     }
     fn perm(&self) -> u32 {
         0o555
+    }
+    fn owner(&self) -> (u32, u32) {
+        owner_of(self.ino())
     }
     fn parent(&self) -> Option<Arc<dyn Inode>> {
         self.parent.upgrade()
@@ -750,7 +799,7 @@ fn pid_status(p: &Process, ns: &PidNs) -> String {
         _ => "S (sleeping)",
     };
     // The main (oldest) thread's restrictions and capabilities.
-    let (nnp, seccomp, caps) = p
+    let (nnp, seccomp, caps, c) = p
         .threads()
         .first()
         .and_then(|t| {
@@ -759,18 +808,35 @@ fn pid_status(p: &Process, ns: &PidNs) -> String {
                     u.no_new_privs.load(Ordering::Relaxed) as u32,
                     u.seccomp_mode.load(Ordering::Relaxed),
                     *u.caps.lock(),
+                    u.creds.lock().clone(),
                 )
             })
         })
-        .unwrap_or((0, 0, crate::proc::cred::Caps::full()));
+        .unwrap_or((
+            0,
+            0,
+            crate::proc::cred::Caps::full(),
+            crate::proc::cred::Creds::root(),
+        ));
+    // Ids as the reader's user namespace sees them.
+    let users = caller_user_ns().unwrap_or_else(|_| UserNs::initial());
+    let ids =
+        |which: Ids, list: [u32; 4]| list.map(|id| users.view(which, id).to_string()).join("\t");
+    let groups: String = c
+        .groups
+        .iter()
+        .map(|&g| format!("{} ", users.view(Ids::Gid, g)))
+        .collect();
     format!(
         "Name:\t{}\nUmask:\t{:04o}\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{}\n\
-         Uid:\t0\t0\t0\t0\nGid:\t0\t0\t0\t0\nThreads:\t{}\n\
+         Uid:\t{}\nGid:\t{}\nGroups:\t{groups}\nThreads:\t{}\n\
          CapInh:\t{:016x}\nCapPrm:\t{:016x}\nCapEff:\t{:016x}\nCapBnd:\t{:016x}\n\
          CapAmb:\t{:016x}\nNoNewPrivs:\t{nnp}\nSeccomp:\t{seccomp}\n",
         p.name.lock().as_str(),
         p.fs().umask.load(Ordering::Relaxed),
         ns.nr(p.ppid.load(Ordering::Relaxed)),
+        ids(Ids::Uid, [c.uid, c.euid, c.suid, c.fsuid]),
+        ids(Ids::Gid, [c.gid, c.egid, c.sgid, c.fsgid]),
         p.thread_count().max(1),
         caps.inheritable,
         caps.permitted,
@@ -1035,6 +1101,9 @@ impl Inode for FdInfoDir {
     }
     fn perm(&self) -> u32 {
         0o500
+    }
+    fn owner(&self) -> (u32, u32) {
+        owner_of(self.ino())
     }
     fn parent(&self) -> Option<Arc<dyn Inode>> {
         self.parent.upgrade()

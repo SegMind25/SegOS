@@ -201,6 +201,14 @@ pub fn build() -> Result<Userland, String> {
         expected: None,
         script: false,
     });
+    let idtest = out.join("idtest");
+    compile(&src.join("idtest/idtest.c"), &idtest)?;
+    programs.push(Program {
+        path: "usr/bin/idtest".into(),
+        file: idtest,
+        expected: None,
+        script: false,
+    });
     let tests = src.join("tests");
     let mut names: Vec<_> = std::fs::read_dir(&tests)
         .map_err(|e| format!("cannot read {}: {e}", tests.display()))?

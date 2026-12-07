@@ -872,6 +872,21 @@ impl Inode for Ext4Inode {
             self.fs.write_raw_inode(self.ino, &s.raw)
         })
     }
+    fn owner(&self) -> (u32, u32) {
+        let s = self.st.lock();
+        (s.raw.uid, s.raw.gid)
+    }
+    fn set_owner(&self, uid: u32, gid: u32) -> KResult<()> {
+        self.fs.modify(|_| {
+            let mut s = self.st.lock();
+            if s.deleted {
+                return Ok(());
+            }
+            (s.raw.uid, s.raw.gid) = (uid, gid);
+            s.touch_ctime();
+            self.fs.write_raw_inode(self.ino, &s.raw)
+        })
+    }
     fn size(&self) -> u64 {
         let s = self.st.lock();
         match self.ty {
@@ -1283,6 +1298,8 @@ impl Inode for Ext4Inode {
             st_ino: self.ino as u64,
             st_nlink: r.links as u64,
             st_mode: self.ty.mode_bits() | (r.mode & 0o7777) as u32,
+            st_uid: r.uid,
+            st_gid: r.gid,
             st_rdev: rdev,
             st_size: size as i64,
             st_blksize: self.fs.block_size() as i64,

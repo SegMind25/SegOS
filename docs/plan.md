@@ -501,9 +501,35 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    for root (or keeps only the ambient set where uid 0 is not mapped).
    New namespaces, `setns`, `mount`, `chroot`, `sethostname`, SysV IPC
    overrides and seccomp filters without no_new_privs check them.
-   `userland/tests/caps.c` prints the same on Linux and SegOS. Ids still
-   never change (every process is kernel uid 0), so file permissions are
-   not checked. **`/dev/shm`**, **fontconfig**
+   `userland/tests/caps.c` prints the same on Linux and SegOS. **Real
+   user and group ids** (`proc/cred.rs`, `fs/perm.rs`): every thread has
+   real, effective, saved and file-system uids and gids and supplementary
+   groups, which `fork` copies. The set*id family (`setuid`, `setreuid`,
+   `setresuid`, `setfsuid` and the gid calls, `setgroups`) follows
+   Linux's rules for who may become whom, and root's capabilities follow
+   the uid changes (lost with uid 0, kept as permitted with keepcaps,
+   effective ones back with `seteuid(0)`). `execve` of a set-user-ID or
+   set-group-ID file changes the effective ids (not under no_new_privs
+   or when the owner is not mapped), sets AT_SECURE and computes the
+   capability sets as Linux's `cap_bprm_creds_from_file` does; the
+   auxiliary vector has the real ids. Files and directories have owners
+   (ext4 keeps them on disk; tmpfs, the initramfs and socket names in
+   memory; `/proc/<pid>` is the process's); new files get the creator's
+   fs uid and its fs gid, or a set-group-ID directory's group. Every
+   lookup, open, exec, create, remove, rename, link, `chmod`, `chown`,
+   `utimes` and `truncate` checks Linux's `generic_permission` (owner,
+   group, others, CAP_DAC_OVERRIDE, CAP_DAC_READ_SEARCH, CAP_FOWNER over
+   mapped owners), sticky directories and protected hardlinks; `chown`
+   drops set-user-ID; `access` and `faccessat` (AT_EACCESS) use the real
+   or effective ids. `kill` and friends reach only one's own processes
+   without CAP_KILL. `/proc/<pid>/status` shows `Uid`, `Gid` and
+   `Groups`. A user namespace has an owner: unprivileged, one maps only
+   one's own uid and gid (`setgroups` denied first); with CAP_SETUID over
+   the parent, any of its ids. `userland/tests/ids.c` (run as an ordinary
+   user; as root it becomes nobody first) prints the same on Linux and
+   SegOS, and `userland/idtest/idtest.c` (set-user-ID programs, keepcaps,
+   sticky `/tmp`, signals between users, a privileged map; checked as
+   root on Linux) runs in the shell session. **`/dev/shm`**, **fontconfig**
    and **D-Bus**: the shell session creates POSIX shared memory from
    Python, `fc-match` finds DejaVu Sans, and `dbus-run-session` starts
    Ubuntu's `dbus-daemon`, which answers `dbus-send`. **Network

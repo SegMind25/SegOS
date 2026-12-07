@@ -7,6 +7,7 @@ use crate::abi::{
 };
 use crate::fs::event;
 use crate::fs::event::in_mask::*;
+use crate::fs::perm::{self, MAY_EXEC, MAY_READ, MAY_WRITE};
 use crate::fs::{self, File, FileType, Inode, poll as pollbits};
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -318,8 +319,10 @@ pub fn openat(ctx: &Ctx, dirfd: i32, path: u64, flags: u32, mode: u32) -> KResul
                     return Err(Errno::EISDIR);
                 }
                 let (dir, name) = resolve_parent(ctx, dirfd, &path)?;
+                perm::may_change_dir(&*dir)?;
                 match dir.create(&name, FileType::Regular, mode & 0o7777 & !umask(ctx)) {
                     Ok(i) => {
+                        perm::init_owner(&*dir, &*i);
                         created = true;
                         event::notify_entry(&dir, &name, false, IN_CREATE, 0);
                         let at = fs::path_of(&dir);
@@ -347,6 +350,19 @@ pub fn openat(ctx: &Ctx, dirfd: i32, path: u64, flags: u32, mode: u32) -> KResul
     }
     if ty == FileType::Directory && (acc != O_RDONLY || flags & O_CREAT != 0) {
         return Err(Errno::EISDIR);
+    }
+    if flags & O_PATH == 0 && !created {
+        // What the access mode asks for (a file this call created opens
+        // whatever its mode).
+        let mut want = match acc {
+            O_RDONLY => MAY_READ,
+            O_WRONLY => MAY_WRITE,
+            _ => MAY_READ | MAY_WRITE,
+        };
+        if flags & O_TRUNC != 0 {
+            want |= MAY_WRITE;
+        }
+        perm::permission(&*inode, want)?;
     }
     if flags & O_PATH == 0 {
         fan_permission(ctx, &inode, Some(&name), event::fan_mask::FAN_OPEN_PERM)?;
@@ -420,6 +436,7 @@ pub fn chroot(ctx: &Ctx, path: u64) -> KResult<u64> {
     if dir.file_type() != FileType::Directory {
         return Err(Errno::ENOTDIR);
     }
+    perm::permission(&*dir, MAY_EXEC)?;
     if !crate::proc::cred::capable(ctx.thread(), crate::proc::cred::CAP_SYS_CHROOT) {
         return Err(Errno::EPERM);
     }
@@ -510,12 +527,26 @@ pub fn statx(ctx: &Ctx, dirfd: i32, path: u64, flags: u32, buf: u64) -> KResult<
     Ok(0)
 }
 
-pub fn faccessat(ctx: &Ctx, dirfd: i32, path: u64, mode: u32) -> KResult<u64> {
+/// `faccessat2(dirfd, path, mode, flags)` (faccessat: flags 0): with the
+/// real ids unless AT_EACCESS. R_OK, W_OK and X_OK are MAY_READ,
+/// MAY_WRITE and MAY_EXEC; F_OK (0) only asks whether the file exists.
+pub fn faccessat(ctx: &Ctx, dirfd: i32, path: u64, mode: u32, flags: u32) -> KResult<u64> {
+    const AT_EACCESS: u32 = 0x200;
+    if mode & !7 != 0 || flags & !(AT_EACCESS | AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
+        return Err(Errno::EINVAL);
+    }
     let path = path_arg(ctx, path)?;
-    let inode = resolve(ctx, dirfd, &path, true)?;
-    // Everything runs as root: only "execute" needs an x bit somewhere.
-    if mode & 1 != 0 && inode.file_type() != FileType::Directory && inode.perm() & 0o111 == 0 {
-        return Err(Errno::EACCES);
+    let inode = if path.is_empty() && flags & AT_EMPTY_PATH != 0 {
+        if dirfd == AT_FDCWD {
+            cwd(ctx)
+        } else {
+            file(ctx, dirfd)?.inode.clone()
+        }
+    } else {
+        resolve(ctx, dirfd, &path, flags & AT_SYMLINK_NOFOLLOW == 0)?
+    };
+    if mode != 0 {
+        perm::access(&*inode, mode, flags & AT_EACCESS != 0)?;
     }
     Ok(0)
 }
@@ -703,6 +734,7 @@ pub fn truncate(ctx: &Ctx, path: u64, len: i64) -> KResult<u64> {
     match inode.file_type() {
         FileType::Directory => Err(Errno::EISDIR),
         FileType::Regular => {
+            perm::permission(&*inode, MAY_WRITE)?;
             inode.truncate(len as u64)?;
             notify_path(ctx, AT_FDCWD, &path, &inode, IN_MODIFY);
             Ok(0)
@@ -727,6 +759,7 @@ fn set_cwd(ctx: &Ctx, inode: Arc<dyn Inode>) -> KResult<u64> {
     if inode.file_type() != FileType::Directory {
         return Err(Errno::ENOTDIR);
     }
+    perm::permission(&*inode, MAY_EXEC)?;
     *ctx.process().fs().cwd.lock() = inode;
     Ok(0)
 }
@@ -748,7 +781,9 @@ pub fn mkdirat(ctx: &Ctx, dirfd: i32, path: u64, mode: u32) -> KResult<u64> {
     if dir.lookup(&name).is_ok() {
         return Err(Errno::EEXIST);
     }
-    dir.create(&name, FileType::Directory, mode & 0o7777 & !umask(ctx))?;
+    perm::may_change_dir(&*dir)?;
+    let new = dir.create(&name, FileType::Directory, mode & 0o7777 & !umask(ctx))?;
+    perm::init_owner(&*dir, &*new);
     event::notify_entry(&dir, &name, true, IN_CREATE, 0);
     Ok(0)
 }
@@ -765,7 +800,9 @@ pub fn mknodat(ctx: &Ctx, dirfd: i32, path: u64, mode: u32) -> KResult<u64> {
         0 | S_IFREG => FileType::Regular,
         _ => return Err(Errno::EPERM),
     };
-    dir.create(&name, ty, perm)?;
+    perm::may_change_dir(&*dir)?;
+    let new = dir.create(&name, ty, perm)?;
+    perm::init_owner(&*dir, &*new);
     event::notify_entry(&dir, &name, false, IN_CREATE, 0);
     Ok(0)
 }
@@ -789,10 +826,11 @@ pub fn unlinkat(ctx: &Ctx, dirfd: i32, path: u64, flags: u32) -> KResult<u64> {
     if dir_wanted && name == "." {
         return Err(Errno::EINVAL);
     }
-    let inode = dir.lookup(&name).ok().filter(|_| event::watching());
+    let victim = dir.lookup(&name)?;
+    perm::may_delete(&*dir, &*victim)?;
     dir.remove(&name, dir_wanted)?;
-    if let Some(inode) = inode {
-        notify_removed(&dir, &name, &inode);
+    if event::watching() {
+        notify_removed(&dir, &name, &victim);
     }
     Ok(0)
 }
@@ -834,6 +872,13 @@ pub fn renameat(
     if from_dir.dev() != to_dir.dev() {
         return Err(Errno::EXDEV);
     }
+    perm::may_delete(&*from_dir, &*inode)?;
+    perm::may_change_dir(&*to_dir)?;
+    // A directory that changes parent gets a new "..": it must be
+    // writable too.
+    if is_dir && !Arc::ptr_eq(&from_dir, &to_dir) {
+        perm::permission(&*inode, MAY_WRITE)?;
+    }
     if is_dir && fs::is_within(&to_dir, &inode) {
         return Err(Errno::EINVAL); // into itself
     }
@@ -851,6 +896,7 @@ pub fn renameat(
                 (false, true) => return Err(Errno::EISDIR),
                 _ => {}
             }
+            perm::may_delete(&*to_dir, &*existing)?;
             to_dir.remove(&to, target_dir)?;
             if event::watching() {
                 event::notify(Some(&existing), None, IN_DELETE_SELF, 0, true);
@@ -884,6 +930,8 @@ pub fn linkat(ctx: &Ctx, olddir: i32, old: u64, newdir: i32, new: u64) -> KResul
         return Err(Errno::EPERM);
     }
     let (dir, name) = resolve_parent(ctx, newdir, &new)?;
+    perm::may_change_dir(&*dir)?;
+    perm::may_link(&*inode)?;
     dir.insert(&name, inode.clone())?;
     inode.link_added();
     event::notify(Some(&inode), None, IN_ATTRIB, 0, false);
@@ -895,7 +943,11 @@ pub fn symlinkat(ctx: &Ctx, target: u64, newdir: i32, path: u64) -> KResult<u64>
     let target = path_arg(ctx, target)?;
     let path = path_arg(ctx, path)?;
     let (dir, name) = resolve_parent(ctx, newdir, &path)?;
+    perm::may_change_dir(&*dir)?;
     dir.symlink(&name, &target)?;
+    if let Ok(link) = dir.lookup(&name) {
+        perm::init_owner(&*dir, &*link);
+    }
     event::notify_entry(&dir, &name, false, IN_CREATE, 0);
     Ok(0)
 }
@@ -917,17 +969,75 @@ pub fn readlinkat(ctx: &Ctx, dirfd: i32, path: u64, buf: u64, size: u64) -> KRes
     Ok(n as u64)
 }
 
+/// `chown` (92), `fchown` (93), `lchown` (94), `fchownat` (260): ids
+/// from the caller's user namespace (-1: unchanged; EINVAL when not
+/// mapped), by `perm::chown`'s rules. A non-directory loses its set-id
+/// bits.
+pub fn chown(ctx: &Ctx, nr: u64, a: [u64; 6]) -> KResult<u64> {
+    use crate::proc::ns::Ids;
+    let (inode, uid, gid) = match nr {
+        93 => (file(ctx, a[0] as i32)?.inode.clone(), a[1], a[2]),
+        260 => {
+            let (dirfd, flags) = (a[0] as i32, a[4] as u32);
+            if flags & !(AT_SYMLINK_NOFOLLOW | AT_EMPTY_PATH) != 0 {
+                return Err(Errno::EINVAL);
+            }
+            let p = path_arg(ctx, a[1])?;
+            let inode = if p.is_empty() && flags & AT_EMPTY_PATH != 0 {
+                if dirfd == AT_FDCWD {
+                    cwd(ctx)
+                } else {
+                    file(ctx, dirfd)?.inode.clone()
+                }
+            } else {
+                resolve(ctx, dirfd, &p, flags & AT_SYMLINK_NOFOLLOW == 0)?
+            };
+            (inode, a[2], a[3])
+        }
+        _ => {
+            let p = path_arg(ctx, a[0])?;
+            (resolve(ctx, AT_FDCWD, &p, nr == 92)?, a[1], a[2])
+        }
+    };
+    let ns = ctx.process().user_ns.lock().clone();
+    let kernel = |which: Ids, id: u64| -> KResult<u32> {
+        let id = id as u32;
+        if id == u32::MAX {
+            Ok(id)
+        } else {
+            ns.to_kernel(which, id).ok_or(Errno::EINVAL)
+        }
+    };
+    let (uid, gid) = (kernel(Ids::Uid, uid)?, kernel(Ids::Gid, gid)?);
+    let (nuid, ngid) = perm::chown(&*inode, uid, gid)?;
+    // Even chown(-1, -1) drops set-user-ID (Linux's ATTR_KILL_SUID),
+    // which is a mode change: only for the owner or CAP_FOWNER.
+    let bits = perm::bits_after_chown(&*inode);
+    if bits.is_some() {
+        perm::owner_or_capable(&*inode)?;
+    }
+    if inode.owner() != (nuid, ngid) {
+        inode.set_owner(nuid, ngid)?;
+    }
+    if let Some(bits) = bits {
+        inode.set_perm(bits)?;
+    }
+    event::notify(Some(&inode), None, IN_ATTRIB, 0, false);
+    Ok(0)
+}
+
 pub fn fchmodat(ctx: &Ctx, dirfd: i32, path: u64, mode: u32) -> KResult<u64> {
     let path = path_arg(ctx, path)?;
     let inode = resolve(ctx, dirfd, &path, true)?;
-    inode.set_perm(mode & 0o7777)?;
+    inode.set_perm(perm::chmod_bits(&*inode, mode & 0o7777)?)?;
     notify_path(ctx, dirfd, &path, &inode, IN_ATTRIB);
     Ok(0)
 }
 
 pub fn fchmod(ctx: &Ctx, fd: i32, mode: u32) -> KResult<u64> {
     let f = file(ctx, fd)?;
-    f.inode.set_perm(mode & 0o7777)?;
+    f.inode
+        .set_perm(perm::chmod_bits(&*f.inode, mode & 0o7777)?)?;
     notify_file(ctx, &f, IN_ATTRIB);
     Ok(0)
 }
@@ -938,7 +1048,7 @@ pub fn utimes(ctx: &Ctx, nr: u64, a: [u64; 6]) -> KResult<u64> {
     const UTIME_NOW: i64 = (1 << 30) - 1;
     const UTIME_OMIT: i64 = (1 << 30) - 2;
     let now = crate::time::realtime_ns() / crate::time::NS_PER_SEC;
-    let (inode, mtime) = match nr {
+    let (inode, mtime, explicit) = match nr {
         280 => {
             let (dirfd, path, times, flags) = (a[0] as i32, a[1], a[2], a[3] as u32);
             let inode = if path == 0 {
@@ -947,31 +1057,47 @@ pub fn utimes(ctx: &Ctx, nr: u64, a: [u64; 6]) -> KResult<u64> {
                 let p = path_arg(ctx, path)?;
                 resolve(ctx, dirfd, &p, flags & AT_SYMLINK_NOFOLLOW == 0)?
             };
-            let mtime = if times == 0 {
-                Some(now)
+            let (mtime, explicit) = if times == 0 {
+                (Some(now), false)
             } else {
+                let at: crate::abi::Timespec = ctx.mm().read(times)?;
                 let t: crate::abi::Timespec = ctx.mm().read(times + 16)?;
-                match t.tv_nsec {
+                let set = |n: i64| n != UTIME_OMIT && n != UTIME_NOW;
+                let explicit = set(at.tv_nsec) || set(t.tv_nsec);
+                let both_omitted = at.tv_nsec == UTIME_OMIT && t.tv_nsec == UTIME_OMIT;
+                let m = match t.tv_nsec {
                     UTIME_OMIT => None,
                     UTIME_NOW => Some(now),
                     _ => Some(t.tv_sec.max(0) as u64),
+                };
+                if both_omitted {
+                    return Ok(0);
                 }
+                (m, explicit)
             };
-            (inode, mtime)
+            (inode, mtime, explicit)
         }
         _ => {
             let p = path_arg(ctx, a[0])?;
             let inode = resolve(ctx, AT_FDCWD, &p, true)?;
-            let mtime = if a[1] == 0 {
-                Some(now)
+            let (mtime, explicit) = if a[1] == 0 {
+                (Some(now), false)
             } else {
                 // utime: {actime, modtime}; utimes: two timevals.
                 let off = if nr == 132 { 8 } else { 16 };
-                Some(ctx.mm().read::<i64>(a[1] + off)?.max(0) as u64)
+                (Some(ctx.mm().read::<i64>(a[1] + off)?.max(0) as u64), true)
             };
-            (inode, mtime)
+            (inode, mtime, explicit)
         }
     };
+    // Explicit times: the owner (or CAP_FOWNER); the current time: also
+    // anyone who may write the file.
+    if perm::owner_or_capable(&*inode).is_err() {
+        if explicit {
+            return Err(Errno::EPERM);
+        }
+        perm::permission(&*inode, MAY_WRITE)?;
+    }
     if let Some(t) = mtime {
         inode.set_mtime(t);
     }

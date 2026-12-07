@@ -58,6 +58,10 @@ pub struct UserNs {
     pub level: u32,
     pub parent: Option<Arc<UserNs>>,
     pub ino: u64,
+    /// The effective uid and gid (kernel ids) of the process that made
+    /// it: that uid has every capability in it.
+    pub owner: u32,
+    pub group: u32,
     uid_map: SpinLock<Option<Vec<Extent>>>,
     gid_map: SpinLock<Option<Vec<Extent>>>,
     /// `/proc/<pid>/setgroups`: "allow" (true) or "deny".
@@ -81,6 +85,8 @@ impl UserNs {
                     level: 0,
                     parent: None,
                     ino: USER_INIT_INO,
+                    owner: 0,
+                    group: 0,
                     uid_map: SpinLock::new(Some(all.clone())),
                     gid_map: SpinLock::new(Some(all)),
                     setgroups: AtomicBool::new(true),
@@ -89,15 +95,21 @@ impl UserNs {
             .clone()
     }
 
-    /// A new namespace below `parent`, with no ids mapped yet.
-    pub fn new(parent: &Arc<UserNs>) -> KResult<Arc<UserNs>> {
+    /// A new namespace below `parent`, with no ids mapped yet, owned by
+    /// `owner`/`group` (kernel ids; both must be mapped in `parent`).
+    pub fn new(parent: &Arc<UserNs>, owner: u32, group: u32) -> KResult<Arc<UserNs>> {
         if parent.level >= MAX_LEVEL {
             return Err(Errno::ENOSPC);
+        }
+        if parent.inside(Ids::Uid, owner).is_none() || parent.inside(Ids::Gid, group).is_none() {
+            return Err(Errno::EPERM);
         }
         Ok(Arc::new(UserNs {
             level: parent.level + 1,
             parent: Some(parent.clone()),
             ino: new_ino(),
+            owner,
+            group,
             uid_map: SpinLock::new(None),
             gid_map: SpinLock::new(None),
             setgroups: AtomicBool::new(parent.setgroups.load(Ordering::Relaxed)),
@@ -183,6 +195,8 @@ impl UserNs {
         off: u64,
         data: &[u8],
         writer: &Arc<UserNs>,
+        (euid, egid): (u32, u32),
+        privileged: bool,
     ) -> KResult<usize> {
         let Some(parent) = self.parent.clone() else {
             return Err(Errno::EPERM);
@@ -228,14 +242,19 @@ impl UserNs {
         if extents.is_empty() {
             return Err(Errno::EINVAL);
         }
-        // Writing a map needs privilege over the parent namespace, unless
-        // it maps just the writer's own id (and, for groups, setgroups is
-        // denied).
+        // Writing a map needs CAP_SETUID (CAP_SETGID) over the parent
+        // namespace (`privileged`), unless the namespace's owner maps just
+        // their own effective id (and, for groups, setgroups is denied).
+        let mine = match which {
+            Ids::Uid => euid,
+            Ids::Gid => egid,
+        };
         let own = extents.len() == 1
             && extents[0].count == 1
-            && parent.to_kernel(which, extents[0].lower) == Some(0)
+            && self.owner == euid
+            && parent.to_kernel(which, extents[0].lower) == Some(mine)
             && (which == Ids::Uid || !self.setgroups.load(Ordering::Relaxed));
-        if !own && !writer.is_ancestor_of(&parent) {
+        if !own && !privileged {
             return Err(Errno::EPERM);
         }
         // Lower ids are the parent's: store them as kernel ids.

@@ -206,6 +206,9 @@ fn sockaddr(name: Option<&[u8]>) -> Vec<u8> {
 struct NameNode {
     sock: Weak<UnixSocket>,
     ino: u64,
+    /// 0777 less the binder's umask, as on Linux; owned by the binder.
+    perm: core::sync::atomic::AtomicU32,
+    owner: crate::sync::SpinLock<(u32, u32)>,
 }
 
 impl Inode for NameNode {
@@ -216,7 +219,19 @@ impl Inode for NameNode {
         self.ino
     }
     fn perm(&self) -> u32 {
-        0o755
+        self.perm.load(core::sync::atomic::Ordering::Relaxed)
+    }
+    fn set_perm(&self, perm: u32) -> KResult<()> {
+        self.perm
+            .store(perm & 0o7777, core::sync::atomic::Ordering::Relaxed);
+        Ok(())
+    }
+    fn owner(&self) -> (u32, u32) {
+        *self.owner.lock()
+    }
+    fn set_owner(&self, uid: u32, gid: u32) -> KResult<()> {
+        *self.owner.lock() = (uid, gid);
+        Ok(())
     }
     fn as_any(&self) -> Option<&dyn core::any::Any> {
         Some(self)
@@ -252,6 +267,8 @@ fn lookup(name: &[u8]) -> KResult<Arc<UnixSocket>> {
     if inode.file_type() != FileType::Socket {
         return Err(Errno::ECONNREFUSED);
     }
+    // Connecting writes to the socket.
+    fs::perm::permission(&*inode, fs::perm::MAY_WRITE)?;
     inode
         .as_any()
         .and_then(|a| a.downcast_ref::<NameNode>())
@@ -307,13 +324,21 @@ impl Socket for UnixSocket {
             if dir.lookup(&file).is_ok() {
                 return Err(Errno::EADDRINUSE);
             }
-            dir.insert(
-                &file,
-                Arc::new(NameNode {
-                    sock: self.me.clone(),
-                    ino: fs::new_ino(),
-                }),
-            )?;
+            fs::perm::may_change_dir(&*dir)?;
+            let umask = crate::task::current().user().map_or(0o022, |u| {
+                u.process
+                    .fs()
+                    .umask
+                    .load(core::sync::atomic::Ordering::Relaxed)
+            });
+            let node: Arc<dyn Inode> = Arc::new(NameNode {
+                sock: self.me.clone(),
+                ino: fs::new_ino(),
+                perm: core::sync::atomic::AtomicU32::new(0o777 & !umask),
+                owner: crate::sync::SpinLock::new(fs::perm::fs_ids()),
+            });
+            fs::perm::init_owner(&*dir, &*node);
+            dir.insert(&file, node)?;
         }
         *self.name.lock() = Some(name);
         Ok(())

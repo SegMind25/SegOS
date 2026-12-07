@@ -242,8 +242,9 @@ pub struct UserThread {
     pub seccomp: SpinLock<Option<Arc<seccomp::Filter>>>,
     /// `PR_SET_NO_NEW_PRIVS` (inherited, never cleared).
     pub no_new_privs: AtomicBool,
-    /// Capability sets (`cred.rs`).
+    /// Capability sets and ids (`cred.rs`).
     pub caps: SpinLock<cred::Caps>,
+    pub creds: SpinLock<cred::Creds>,
 }
 
 unsafe impl Sync for UserThread {}
@@ -460,11 +461,12 @@ fn new_thread(process: Arc<Process>, mm: Arc<AddressSpace>) -> UserThread {
         seccomp: SpinLock::new(None),
         no_new_privs: AtomicBool::new(false),
         caps: SpinLock::new(cred::Caps::full()),
+        creds: SpinLock::new(cred::Creds::root()),
     }
 }
 
-/// What a new thread inherits from its creator `t`: seccomp filters and
-/// `no_new_privs`.
+/// What a new thread inherits from its creator `t`: seccomp filters,
+/// `no_new_privs` and credentials.
 fn inherit_restrictions(thread: &UserThread, t: &UserThread) {
     thread
         .seccomp_mode
@@ -474,6 +476,7 @@ fn inherit_restrictions(thread: &UserThread, t: &UserThread) {
         .no_new_privs
         .store(t.no_new_privs.load(Ordering::Relaxed), Ordering::Relaxed);
     *thread.caps.lock() = *t.caps.lock();
+    *thread.creds.lock() = t.creds.lock().clone();
 }
 
 /// Starts `thread` (of `p`) with `frame`, adding it to the process's
@@ -505,7 +508,7 @@ pub fn spawn(
     let root = fs::root();
     let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
     let envp: Vec<String> = envp.iter().map(|s| s.to_string()).collect();
-    let image = exec::prepare(&root, path, argv, envp)?;
+    let image = exec::prepare(None, &root, path, argv, envp)?;
 
     let mut files = FdTable::default();
     for (fd, f) in stdio.into_iter().enumerate() {
@@ -616,7 +619,8 @@ pub fn clone(
     let user_ns = {
         let own = parent.user_ns.lock().clone();
         if flags & CLONE_NEWUSER != 0 {
-            ns::UserNs::new(&own)?
+            let c = t.creds.lock().clone();
+            ns::UserNs::new(&own, c.euid, c.egid)?
         } else {
             own
         }

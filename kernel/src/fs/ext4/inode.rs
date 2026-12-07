@@ -37,6 +37,9 @@ const XATTR_MAGIC: u32 = 0xea02_0000;
 #[derive(Clone)]
 pub struct RawInode {
     pub mode: u16,
+    /// i_uid and i_gid with their high halves (l_i_uid_high, l_i_gid_high).
+    pub uid: u32,
+    pub gid: u32,
     pub size: u64,
     pub atime: i64,
     pub ctime: i64,
@@ -77,6 +80,8 @@ impl RawInode {
     pub fn empty() -> Self {
         Self {
             mode: 0,
+            uid: 0,
+            gid: 0,
             size: 0,
             atime: 0,
             ctime: 0,
@@ -116,6 +121,8 @@ impl RawInode {
         let size_high = le32(b, 0x6c) as u64;
         Ok(Self {
             mode: le16(b, 0x0),
+            uid: le16(b, 0x2) as u32 | ((le16(b, 0x78) as u32) << 16),
+            gid: le16(b, 0x18) as u32 | ((le16(b, 0x7a) as u32) << 16),
             size: le32(b, 0x4) as u64 | (size_high << 32),
             atime,
             ctime,
@@ -163,6 +170,10 @@ impl RawInode {
     pub fn serialize(&self, fs: &Ext4Fs, ino: u32) -> Vec<u8> {
         let mut b = self.bytes.clone();
         put16(&mut b, 0x0, self.mode);
+        put16(&mut b, 0x2, self.uid as u16);
+        put16(&mut b, 0x78, (self.uid >> 16) as u16);
+        put16(&mut b, 0x18, self.gid as u16);
+        put16(&mut b, 0x7a, (self.gid >> 16) as u16);
         put32(&mut b, 0x4, self.size as u32);
         put32(&mut b, 0x6c, (self.size >> 32) as u32);
         let extra_end = 128 + self.extra_isize;

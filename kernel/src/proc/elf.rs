@@ -266,12 +266,16 @@ const AT_EXECFN: u64 = 31;
 /// Maps the main thread's stack and writes what a Linux program finds on
 /// it at `_start`, from `rsp` upwards: argc, argv[], NULL, envp[], NULL,
 /// the auxiliary vector, then the strings. Returns `rsp` (16-byte aligned).
+/// `ids` are AT_UID, AT_EUID, AT_GID and AT_EGID (as the program's user
+/// namespace sees them), `secure` AT_SECURE.
 pub fn build_stack(
     mm: &AddressSpace,
     image: &Image,
     path: &str,
     argv: &[&str],
     envp: &[&str],
+    ids: [u32; 4],
+    secure: bool,
 ) -> KResult<u64> {
     let bottom = vm::STACK_END - vm::STACK_SIZE;
     mm.map(
@@ -325,14 +329,14 @@ pub fn build_stack(
         (AT_BASE, image.interp_base),
         (AT_FLAGS, 0),
         (AT_ENTRY, image.entry),
-        (AT_UID, 0),
-        (AT_EUID, 0),
-        (AT_GID, 0),
-        (AT_EGID, 0),
+        (AT_UID, ids[0] as u64),
+        (AT_EUID, ids[1] as u64),
+        (AT_GID, ids[2] as u64),
+        (AT_EGID, ids[3] as u64),
         (AT_PLATFORM, platform),
         (AT_HWCAP, hwcap),
         (AT_CLKTCK, crate::hal::apic::HZ),
-        (AT_SECURE, 0),
+        (AT_SECURE, secure as u64),
         (AT_RANDOM, random_at),
         (AT_HWCAP2, 0),
         (AT_EXECFN, execfn),

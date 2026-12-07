@@ -1,0 +1,99 @@
+# set*id without privilege
+ok   getresuid(&r, &e, &s) == 0 && r == me && e == me && s == me
+ok   getresgid(&gr, &ge, &gs) == 0 && gr == my_gid && ge == my_gid && gs == my_gid
+ok   effective_caps() == 0
+ok   setuid(0) == -1 && errno == EPERM
+ok   seteuid(0) == -1 && errno == EPERM
+ok   setresuid(-1, 0, -1) == -1 && errno == EPERM
+ok   setreuid(0, -1) == -1 && errno == EPERM
+ok   setgid(0) == -1 && errno == EPERM
+ok   setgroups(0, NULL) == -1 && errno == EPERM
+ok   setuid(me) == 0 && setresuid(-1, me, -1) == 0 && setreuid(me, me) == 0
+ok   setgid(my_gid) == 0 && setresgid(my_gid, my_gid, my_gid) == 0
+ok   setfsuid(0) == (int)me && setfsuid(-1) == (int)me
+ok   setfsgid(0) == (int)my_gid && setfsgid(-1) == (int)my_gid
+ok   getauxval(AT_SECURE) == 0
+# files
+ok   write_file(at("f"), "data") == 0
+ok   stat(path, &st) == 0 && st.st_uid == me && st.st_gid == my_gid
+ok   (st.st_mode & 07777) == (0644 & ~022)
+ok   chmod(path, 0) == 0
+ok   !opens(path, O_RDONLY) && errno == EACCES
+ok   !opens(path, O_WRONLY) && errno == EACCES
+ok   access(path, R_OK) == -1 && errno == EACCES
+ok   access(path, F_OK) == 0
+ok   faccessat(AT_FDCWD, path, W_OK, AT_EACCESS) == -1 && errno == EACCES
+ok   truncate(path, 0) == -1 && errno == EACCES
+ok   chmod(path, 0200) == 0
+ok   !opens(path, O_RDONLY) && opens(path, O_WRONLY)
+ok   access(path, W_OK) == 0 && access(path, R_OK | W_OK) == -1
+ok   chmod(path, 0400) == 0
+ok   opens(path, O_RDONLY) && !opens(path, O_RDWR) && !opens(path, O_RDONLY | O_TRUNC)
+ok   fd >= 0 && write(fd, "x", 1) == 1 && close(fd) == 0
+ok   !opens(path, O_RDWR) && errno == EACCES
+ok   chown(path, -1, -1) == 0 && chown(path, me, my_gid) == 0
+ok   chown(path, me == 1 ? 2 : 1, -1) == -1 && errno == EPERM
+ok   chown("/", -1, -1) == 0
+ok   chown("/", 0, -1) == -1 && errno == EPERM
+ok   chmod("/", 0755) == -1 && errno == EPERM
+ok   utimensat(AT_FDCWD, "/", NULL, 0) == -1 && errno == EACCES
+ok   utimensat(AT_FDCWD, "/", t, 0) == -1 && errno == EPERM
+ok   utimensat(AT_FDCWD, path, t, 0) == 0 && stat(path, &st) == 0 && st.st_mtime == 1
+ok   chmod(path, 04755) == 0 && chown(path, -1, -1) == 0 && stat(path, &st) == 0 && (st.st_mode & 07777) == 0755
+ok   chmod(path, 02755) == 0 && stat(path, &st) == 0 && (st.st_mode & 07777) == 02755
+ok   write_file(at("script"), "#!/bin/sh\nexit 7\n") == 0
+ok   execv(path, argv) == -1 && errno == EACCES
+ok   access(path, X_OK) == -1 && errno == EACCES
+ok   chmod(path, 0755) == 0 && access(path, X_OK) == 0
+ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 7
+# directories
+ok   mkdir(d, 0700) == 0 && write_file(inner, "in") == 0
+ok   chmod(d, 0600) == 0
+ok   stat(inner, &st) == -1 && errno == EACCES
+ok   !opens(inner, O_RDONLY) && errno == EACCES
+ok   chdir(d) == -1 && errno == EACCES
+ok   opens(d, O_RDONLY | O_DIRECTORY)
+ok   chmod(d, 0300) == 0
+ok   stat(inner, &st) == 0 && opens(inner, O_RDONLY)
+ok   !opens(d, O_RDONLY | O_DIRECTORY) && errno == EACCES
+ok   chmod(d, 0500) == 0
+ok   open(other, O_WRONLY | O_CREAT, 0644) == -1 && errno == EACCES
+ok   mkdir(other, 0755) == -1 && errno == EACCES
+ok   symlink("x", other) == -1 && errno == EACCES
+ok   link(inner, other) == -1 && errno == EACCES
+ok   unlink(inner) == -1 && errno == EACCES
+ok   rename(inner, other) == -1 && errno == EACCES
+ok   rename(inner, at("moved")) == -1 && errno == EACCES
+ok   rmdir(d) == -1 && errno == ENOTEMPTY
+ok   chmod(d, 0700) == 0 && rename(inner, other) == 0 && unlink(other) == 0
+ok   rmdir(d) == 0
+ok   unlink("/nonexistent-ids-test") == -1 && errno == ENOENT
+ok   mkdir("/ids-test", 0755) == -1 && errno == EACCES
+# signals
+ok   kill(1, 0) == -1 && errno == EPERM
+ok   kill(1, SIGCONT) == -1 && errno == EPERM
+ok   kill(pid, 0) == 0 && kill(pid, SIGTERM) == 0
+ok   waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM
+# /proc
+ok   status_ids("\nUid:", me)
+ok   status_ids("\nGid:", my_gid)
+ok   stat("/proc/self", &st) == 0 && st.st_uid == me && st.st_gid == my_gid
+ok   stat("/proc/1", &st) == 0 && st.st_uid == 0
+# a user namespace of its own
+ok   write_text("/proc/self/uid_map", map) == -1 && errno == EPERM
+ok   write_text("/proc/self/uid_map", map) == 0
+ok   write_text("/proc/self/gid_map", map) == -1 && errno == EPERM
+ok   write_text("/proc/self/setgroups", "deny") == 0
+ok   write_text("/proc/self/gid_map", map) == 0
+ok   getuid() == 0 && geteuid() == 0 && getgid() == 0
+ok   effective_caps() == 0xffffffff
+ok   setgroups(0, NULL) == -1 && errno == EPERM
+ok   stat(at("f"), &st) == 0 && st.st_uid == 0 && st.st_gid == 0
+ok   stat("/", &st) == 0 && st.st_uid == 65534
+ok   chmod(at("f"), 0) == 0 && opens(at("f"), O_RDWR)
+ok   mkdir("/ids-test", 0755) == -1 && errno == EACCES
+ok   chown(at("f"), 1, -1) == -1 && errno == EINVAL
+ok   setuid(1) == -1 && errno == EINVAL
+ok   kill(1, 0) == -1 && errno == EPERM
+ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0
+PASSED

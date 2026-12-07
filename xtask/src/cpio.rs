@@ -40,7 +40,9 @@ pub fn write(files: &[Entry], dirs: &[&str]) -> Vec<u8> {
     let mut ino = 1;
     // BTreeSet order puts "a" before "a/b": parents first.
     for d in &dirs {
-        entry(&mut out, ino, d, MODE_DIR | 0o755, &[]);
+        // /tmp is everyone's, sticky: only owners remove their files.
+        let perm = if d == "tmp" { 0o1777 } else { 0o755 };
+        entry(&mut out, ino, d, MODE_DIR | perm, &[]);
         ino += 1;
     }
     for f in files {

@@ -392,7 +392,7 @@ pub(crate) mod tests {
     pub(crate) fn uts_names() {
         use crate::proc::ns::UtsNs;
         let root = UserNs::initial();
-        let child = UserNs::new(&root).unwrap();
+        let child = UserNs::new(&root, 0, 0).unwrap();
         let uts = UtsNs::copy_of(&UtsNs::initial(), &root);
         assert_eq!(uts.names().hostname, UtsNs::initial().names().hostname);
         assert_eq!(uts.set(false, b"x", &child), Err(Errno::EPERM));

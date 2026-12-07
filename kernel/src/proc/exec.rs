@@ -5,7 +5,7 @@
 //! only then is the process changed, so a failed `execve` returns an error
 //! to an untouched program.
 
-use super::{Process, UserThread, elf, initial_frame, signal};
+use super::{Process, UserThread, cred, elf, initial_frame, signal};
 use crate::abi::{Errno, KResult};
 use crate::fs::{self, FileType, Inode};
 use crate::hal::idt::TrapFrame;
@@ -29,6 +29,53 @@ pub struct Prepared {
     pub argv: Vec<String>,
     /// `SEGOS_STRACE` from the environment (see `Process::trace`).
     pub trace: Option<u32>,
+    /// The credentials the program runs with.
+    pub creds: cred::Creds,
+    pub caps: cred::Caps,
+}
+
+const S_ISUID: u32 = 0o4000;
+const S_ISGID: u32 = 0o2000;
+
+/// The credentials a thread `t` (None: the kernel starting `/init`) has
+/// after executing `file`: set-user-ID and set-group-ID bits apply unless
+/// no_new_privs is set or the file's owner or group is not mapped in the
+/// thread's user namespace; the saved and file-system ids follow the
+/// effective ones; the capabilities are recomputed. Also AT_UID, AT_EUID,
+/// AT_GID, AT_EGID (as the thread's namespace sees them) and AT_SECURE.
+fn exec_creds(
+    t: Option<&UserThread>,
+    file: &dyn Inode,
+) -> (cred::Creds, cred::Caps, [u32; 4], bool) {
+    let Some(t) = t else {
+        return (cred::Creds::root(), cred::Caps::full(), [0; 4], false);
+    };
+    use super::ns::Ids;
+    let old = t.creds.lock().clone();
+    let caps = *t.caps.lock();
+    let ns = t.process.user_ns.lock().clone();
+    let mut new = old.clone();
+    let (fuid, fgid) = file.owner();
+    let mode = file.perm();
+    let mapped = ns.inside(Ids::Uid, fuid).is_some() && ns.inside(Ids::Gid, fgid).is_some();
+    if mapped && !t.no_new_privs.load(Ordering::Relaxed) {
+        if mode & S_ISUID != 0 {
+            new.euid = fuid;
+        }
+        if mode & (S_ISGID | 0o010) == S_ISGID | 0o010 {
+            new.egid = fgid;
+        }
+    }
+    (new.suid, new.fsuid) = (new.euid, new.euid);
+    (new.sgid, new.fsgid) = (new.egid, new.egid);
+    let (caps, secure) = caps.after_exec(old.uid, old.gid, &new, cred::root_uid(&ns));
+    let aux = [
+        ns.view(Ids::Uid, new.uid),
+        ns.view(Ids::Uid, new.euid),
+        ns.view(Ids::Gid, new.gid),
+        ns.view(Ids::Gid, new.egid),
+    ];
+    (new, caps, aux, secure)
 }
 
 /// Interpreters may themselves be scripts this many times (Linux: 4).
@@ -87,8 +134,10 @@ fn exec_open(
     Ok(())
 }
 
-/// Finds and loads the program at `path` (from `cwd`), following `#!`.
+/// Finds and loads the program at `path` (from `cwd`), following `#!`,
+/// for thread `who` (None: the kernel starting `/init`).
 pub fn prepare(
+    who: Option<&UserThread>,
     cwd: &Arc<dyn Inode>,
     path: &str,
     mut argv: Vec<String>,
@@ -106,6 +155,7 @@ pub fn prepare(
         if inode.perm() & 0o111 == 0 {
             return Err(Errno::EACCES);
         }
+        fs::perm::permission(&*inode, fs::perm::MAY_EXEC)?;
         exec_open(cwd, &path, &inode, &canonical)?;
         let bytes = read_all(&inode)?;
         if let Some((interp, arg)) = shebang(&bytes) {
@@ -130,6 +180,7 @@ pub fn prepare(
             if ld.file_type() != FileType::Regular {
                 return Err(Errno::ELIBBAD);
             }
+            fs::perm::permission(&*ld, fs::perm::MAY_EXEC)?;
             exec_open(&fs::root(), &interp, &ld, &interp)?;
             let (base, entry) = elf::load_interp(&mm, &read_all(&ld)?)?;
             image.interp_base = base;
@@ -138,8 +189,11 @@ pub fn prepare(
         mm.init_brk(image.end);
         let argv_refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
         let envp_refs: Vec<&str> = envp.iter().map(|s| s.as_str()).collect();
-        let rsp = elf::build_stack(&mm, &image, &execfn, &argv_refs, &envp_refs)?;
+        let (creds, caps, aux, secure) = exec_creds(who, &*inode);
+        let rsp = elf::build_stack(&mm, &image, &execfn, &argv_refs, &envp_refs, aux, secure)?;
         return Ok(Prepared {
+            creds,
+            caps,
             mm,
             entry: image.start,
             rsp,
@@ -178,7 +232,7 @@ pub fn execve(
     envp: Vec<String>,
 ) -> KResult<()> {
     let cwd = t.process.cwd();
-    let img = prepare(&cwd, path, argv, envp)?;
+    let img = prepare(Some(t), &cwd, path, argv, envp)?;
 
     // Point of no return.
     let old = t.replace_mm(img.mm.clone());
@@ -203,9 +257,8 @@ pub fn execve(
         x86::wrmsr(x86::msr::KERNEL_GS_BASE, 0);
     });
     t.reset_fpu();
-    let root = super::cred::is_root_in(&t.process.user_ns.lock());
-    let caps = t.caps.lock().after_exec(root);
-    *t.caps.lock() = caps;
+    *t.caps.lock() = img.caps;
+    *t.creds.lock() = img.creds.clone();
     set_identity(&t.process, &img);
     t.release_vfork_parent();
     *frame = initial_frame(img.entry, img.rsp);

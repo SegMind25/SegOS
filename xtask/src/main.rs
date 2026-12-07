@@ -663,7 +663,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ("echo SEGOS-$((6 * 7))-OK", "SEGOS-42-OK"),
         (
             "ls /tests | grep expected | wc -l | sed 's/^/COUNT=/'",
-            "COUNT=13",
+            "COUNT=14",
         ),
         ("hello | tr a-z A-Z", "HELLO, WORLD!"),
         ("cat /proc/self/comm | tr a-z A-Z", "CAT"),
@@ -753,6 +753,10 @@ fn shell_session(img: &Path) -> Result<(), String> {
     // Phase 8: fanotify permission events (an open, a read and an
     // execve waiting for a listener's answer; see fantest.c).
     steps.push(("fantest | grep -v '^ok'", "FANTEST-PASSED"));
+    // Phase 8: real user and group ids, as only root can show them
+    // (set-user-ID programs, capabilities across uid changes, sticky /tmp,
+    // signals between users; see idtest.c).
+    steps.push(("idtest | grep -v '^ok'", "IDTEST-PASSED"));
     if rootfs.join("python3").exists() {
         steps.push((
             "python3 -c \"import ctypes as c; l=c.CDLL(None); l.shmat.restype=c.c_void_p; i=l.shmget(0,4096,0o1600); p=l.shmat(i,None,0); c.memmove(p,b'SYSV-42',8); q=l.shmat(i,None,0); s=c.string_at(q).decode(); l.shmdt(c.c_void_p(p)); l.shmdt(c.c_void_p(q)); print(s+'-'+str(l.shmctl(i,0,None)))\"",

@@ -231,12 +231,30 @@ pub fn getrusage(ctx: &Ctx, out: u64) -> KResult<u64> {
     Ok(0)
 }
 
-/// getresuid / getresgid: everything runs as root.
-/// The setuid family (`nr` says which): accepted when every id given
-/// (-1: unchanged) is mapped in the caller's user namespace. `setfsuid`
-/// and `setfsgid` return the old id and never fail.
-pub fn set_ids(ctx: &Ctx, nr: u64, a: [u64; 6]) -> KResult<u64> {
+/// getuid, geteuid, getgid, getegid: the thread's ids as its user
+/// namespace sees them (65534 for one not mapped there).
+pub fn get_id(ctx: &Ctx, nr: u64) -> KResult<u64> {
     use crate::proc::ns::Ids;
+    let c = ctx.thread().creds.lock().clone();
+    let ns = ctx.process().user_ns.lock().clone();
+    Ok(match nr {
+        102 => ns.view(Ids::Uid, c.uid),
+        107 => ns.view(Ids::Uid, c.euid),
+        104 => ns.view(Ids::Gid, c.gid),
+        _ => ns.view(Ids::Gid, c.egid),
+    } as u64)
+}
+
+/// setuid, setgid, setreuid, setregid, setresuid, setresgid, setfsuid,
+/// setfsgid: Linux's rules (`cred::change_ids`), CAP_SETUID or
+/// CAP_SETGID in the thread's user namespace making anything allowed.
+/// Ids are translated from the namespace (EINVAL when not mapped; -1
+/// leaves one alone). Changing uids drops or raises capabilities.
+/// setfsuid and setfsgid return the previous fs id and never fail.
+pub fn set_ids(ctx: &Ctx, nr: u64, a: [u64; 6]) -> KResult<u64> {
+    use crate::proc::cred::{self, SetId};
+    use crate::proc::ns::Ids;
+    let t = ctx.thread();
     let ns = ctx.process().user_ns.lock().clone();
     let (which, n) = match nr {
         105 => (Ids::Uid, 1),
@@ -245,56 +263,122 @@ pub fn set_ids(ctx: &Ctx, nr: u64, a: [u64; 6]) -> KResult<u64> {
         114 => (Ids::Gid, 2),
         117 => (Ids::Uid, 3),
         119 => (Ids::Gid, 3),
-        122 => return Ok(ns.view(Ids::Uid, 0) as u64),
-        _ => return Ok(ns.view(Ids::Gid, 0) as u64),
+        122 => (Ids::Uid, 0),
+        _ => (Ids::Gid, 0),
     };
-    for &id in &a[..n] {
-        let id = id as u32;
-        if (n == 1 || id != u32::MAX) && ns.to_kernel(which, id).is_none() {
-            return Err(Errno::EINVAL);
+    // Kernel ids (u32::MAX: unchanged).
+    let mut ids = [u32::MAX; 3];
+    let fs_call = n == 0;
+    for i in 0..n.max(1) {
+        let id = a[i] as u32;
+        if id == u32::MAX && n != 1 && !fs_call {
+            continue;
+        }
+        match ns.to_kernel(which, id) {
+            Some(k) => ids[i] = k,
+            None if fs_call => {
+                // setfsuid(-1) and unmapped ids: report, change nothing.
+                ids[i] = u32::MAX;
+            }
+            None => return Err(Errno::EINVAL),
         }
     }
-    Ok(0)
+    let cap = match which {
+        Ids::Uid => cred::CAP_SETUID,
+        Ids::Gid => cred::CAP_SETGID,
+    };
+    let privileged = cred::ns_capable(t, &ns, cap);
+    let root = cred::root_uid(&ns);
+    let mut c = t.creds.lock();
+    let old = match which {
+        Ids::Uid => [c.uid, c.euid, c.suid, c.fsuid],
+        Ids::Gid => [c.gid, c.egid, c.sgid, c.fsgid],
+    };
+    let op = match n {
+        0 if ids[0] == u32::MAX => {
+            return Ok(ns.view(which, old[3]) as u64);
+        }
+        0 => SetId::Fs(ids[0]),
+        1 => SetId::One(ids[0]),
+        2 => SetId::Re(ids[0], ids[1]),
+        _ => SetId::Res(ids[0], ids[1], ids[2]),
+    };
+    let Some(new) = cred::change_ids(old, op, privileged) else {
+        return Err(Errno::EPERM);
+    };
+    match which {
+        Ids::Uid => [c.uid, c.euid, c.suid, c.fsuid] = new,
+        Ids::Gid => [c.gid, c.egid, c.sgid, c.fsgid] = new,
+    }
+    drop(c);
+    if which == Ids::Uid {
+        let mut caps = t.caps.lock();
+        if fs_call {
+            caps.fix_setfsuid(old[3], new[3], root);
+        } else {
+            caps.fix_setuid(old, new, root);
+        }
+    }
+    Ok(if fs_call {
+        ns.view(which, old[3]) as u64
+    } else {
+        0
+    })
 }
 
-/// `setgroups(size, list)`: refused in a user namespace whose gid map
-/// is not written or whose `setgroups` file says "deny".
+/// `setgroups(size, list)`: needs CAP_SETGID in the thread's user
+/// namespace, and is refused in one whose gid map is not written or
+/// whose `setgroups` file says "deny".
 pub fn setgroups(ctx: &Ctx, size: u64, list: u64) -> KResult<u64> {
+    use crate::proc::cred;
     use crate::proc::ns::Ids;
     let ns = ctx.process().user_ns.lock().clone();
-    if !ns.may_setgroups() {
-        return Err(Errno::EPERM);
-    }
     if size > 65536 {
         return Err(Errno::EINVAL);
     }
+    if !cred::ns_capable(ctx.thread(), &ns, cred::CAP_SETGID) || !ns.may_setgroups() {
+        return Err(Errno::EPERM);
+    }
+    let mut groups = alloc::vec::Vec::with_capacity(size as usize);
     for i in 0..size {
         let gid: u32 = ctx.mm().read(list + i * 4)?;
-        if ns.to_kernel(Ids::Gid, gid).is_none() {
-            return Err(Errno::EINVAL);
-        }
+        groups.push(ns.to_kernel(Ids::Gid, gid).ok_or(Errno::EINVAL)?);
     }
+    groups.sort_unstable();
+    groups.dedup();
+    ctx.thread().creds.lock().groups = alloc::sync::Arc::from(groups);
     Ok(0)
 }
 
-/// The chown family: nothing changes owner (everything is root's), but
-/// ids (-1: unchanged) must be mapped in the caller's user namespace.
-pub fn check_owner(ctx: &Ctx, uid: u64, gid: u64) -> KResult<u64> {
+/// `getgroups(size, list)`: the supplementary groups as the thread's
+/// namespace sees them; size 0 asks for the count.
+pub fn getgroups(ctx: &Ctx, size: u64, list: u64) -> KResult<u64> {
     use crate::proc::ns::Ids;
+    let groups = ctx.thread().creds.lock().groups.clone();
     let ns = ctx.process().user_ns.lock().clone();
-    for (which, id) in [(Ids::Uid, uid as u32), (Ids::Gid, gid as u32)] {
-        if id != u32::MAX && ns.to_kernel(which, id).is_none() {
-            return Err(Errno::EINVAL);
-        }
+    if size == 0 {
+        return Ok(groups.len() as u64);
     }
-    Ok(0)
+    if (size as usize) < groups.len() || size > i32::MAX as u64 {
+        return Err(Errno::EINVAL);
+    }
+    for (i, &g) in groups.iter().enumerate() {
+        ctx.mm().write(list + i as u64 * 4, &ns.view(Ids::Gid, g))?;
+    }
+    Ok(groups.len() as u64)
 }
 
-/// `getresuid`, `getresgid`: root, as the caller's user namespace sees it.
+/// `getresuid`, `getresgid`: as the caller's user namespace sees them.
 pub fn getres_ids(ctx: &Ctx, a: [u64; 6], which: crate::proc::ns::Ids) -> KResult<u64> {
-    let id = ctx.process().user_ns.lock().view(which, 0);
-    for &p in &a[..3] {
-        ctx.mm().write(p, &id)?;
+    use crate::proc::ns::Ids;
+    let c = ctx.thread().creds.lock().clone();
+    let ns = ctx.process().user_ns.lock().clone();
+    let ids = match which {
+        Ids::Uid => [c.uid, c.euid, c.suid],
+        Ids::Gid => [c.gid, c.egid, c.sgid],
+    };
+    for (&p, id) in a[..3].iter().zip(ids) {
+        ctx.mm().write(p, &ns.view(which, id))?;
     }
     Ok(0)
 }
@@ -339,10 +423,6 @@ pub fn times(ctx: &Ctx, buf: u64) -> KResult<u64> {
 }
 
 /// `getgroups`: no supplementary groups.
-pub fn getgroups(_ctx: &Ctx, _size: u64, _list: u64) -> KResult<u64> {
-    Ok(0)
-}
-
 pub fn prctl(ctx: &Ctx, a: [u64; 6]) -> KResult<u64> {
     if let Some(r) = prctl_caps(ctx, a) {
         return r;

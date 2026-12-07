@@ -130,6 +130,9 @@ pub fn kill(ctx: &Ctx, a: [u64; 6], nr: u64) -> KResult<u64> {
         {
             return Err(Errno::ESRCH);
         }
+        if !proc::cred::may_signal(ctx.thread(), &target, sig) {
+            return Err(Errno::EPERM);
+        }
         if sig != 0 && !ns_init_ignores(&target, me, sig) {
             let info = SigInfo::tkill(target.pid_ns.nr(me.pid));
             signal::send_thread(&t, sig, info);
@@ -137,47 +140,54 @@ pub fn kill(ctx: &Ctx, a: [u64; 6], nr: u64) -> KResult<u64> {
         return Ok(0);
     }
     let (target, sig) = (a[0] as i32, a[1] as i32);
-    let info = SigInfo::user(me.ns_pid);
     if !(0..=signal::NSIG as i32).contains(&sig) {
         return Err(Errno::EINVAL);
     }
+    let me_t = ctx.thread();
     let send = |p: &Arc<proc::Process>| {
         if sig != 0 && !ns_init_ignores(p, me, sig) {
             signal::send(p, sig, SigInfo::user(p.pid_ns.nr(me.pid)));
         }
     };
+    // Each target the caller may signal gets it; EPERM when there were
+    // targets but it may signal none of them.
+    let send_all = |targets: alloc::vec::Vec<Arc<proc::Process>>| -> KResult<u64> {
+        if targets.is_empty() {
+            return Err(Errno::ESRCH);
+        }
+        let allowed: alloc::vec::Vec<_> = targets
+            .into_iter()
+            .filter(|p| proc::cred::may_signal(me_t, p, sig))
+            .collect();
+        if allowed.is_empty() {
+            return Err(Errno::EPERM);
+        }
+        allowed.iter().for_each(send);
+        Ok(0)
+    };
+    let group = |pg: u32| -> alloc::vec::Vec<Arc<proc::Process>> {
+        proc::all()
+            .into_iter()
+            .filter(|p| p.pgid() == pg && p.exit_status().is_none() && me.pid_ns.nr(p.pid) != 0)
+            .collect()
+    };
     match target {
         t if t > 0 => {
             let p = proc::lookup_in(me, t as u32).ok_or(Errno::ESRCH)?;
-            send(&p);
+            send_all(alloc::vec![p])
         }
-        0 => {
-            if sig != 0 {
-                signal::send_to_group(me.pgid(), sig, info)?;
-            }
-        }
-        -1 => {
-            let all: alloc::vec::Vec<_> = proc::all()
+        0 => send_all(group(me.pgid())),
+        -1 => send_all(
+            proc::all()
                 .into_iter()
-                .filter(|p| me.pid_ns.nr(p.pid) > 1)
-                .collect();
-            if all.is_empty() {
-                return Err(Errno::ESRCH);
-            }
-            all.iter().for_each(send);
-        }
+                .filter(|p| me.pid_ns.nr(p.pid) > 1 && !Arc::ptr_eq(p, me))
+                .collect(),
+        ),
         t => {
             let pg = me.pid_ns.kid(t.unsigned_abs()).ok_or(Errno::ESRCH)?;
-            if sig == 0 {
-                if !proc::all().iter().any(|p| p.pgid() == pg) {
-                    return Err(Errno::ESRCH);
-                }
-            } else {
-                signal::send_to_group(pg, sig, info)?;
-            }
+            send_all(group(pg))
         }
     }
-    Ok(0)
 }
 
 pub fn rt_sigaction(ctx: &Ctx, sig: i32, act: u64, old: u64, setsize: u64) -> KResult<u64> {
@@ -318,7 +328,8 @@ pub fn unshare(ctx: &Ctx, flags: u64) -> KResult<u64> {
         return Err(Errno::EPERM);
     }
     let user = if flags & CLONE_NEWUSER != 0 {
-        Some(UserNs::new(&p.user_ns.lock())?)
+        let c = ctx.thread().creds.lock().clone();
+        Some(UserNs::new(&p.user_ns.lock(), c.euid, c.egid)?)
     } else {
         None
     };

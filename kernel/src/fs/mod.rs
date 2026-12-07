@@ -21,6 +21,7 @@ pub mod flock;
 pub mod mount;
 pub mod nsfs;
 pub mod pagecache;
+pub mod perm;
 pub mod pipe;
 pub mod procfs;
 pub mod sysfs;
@@ -115,6 +116,15 @@ pub trait Inode: Send + Sync {
     /// Permission bits (the low 12 bits of `st_mode`).
     fn perm(&self) -> u32;
     fn set_perm(&self, _perm: u32) -> KResult<()> {
+        Err(Errno::EPERM)
+    }
+    /// Owner and group (kernel ids). Files of file systems that keep
+    /// none (procfs's are its processes', anonymous ones their
+    /// creator's) belong to root.
+    fn owner(&self) -> (u32, u32) {
+        (0, 0)
+    }
+    fn set_owner(&self, _uid: u32, _gid: u32) -> KResult<()> {
         Err(Errno::EPERM)
     }
     fn size(&self) -> u64 {
@@ -277,6 +287,8 @@ pub trait Inode: Send + Sync {
             st_ino: self.ino(),
             st_nlink: self.nlink(),
             st_mode: self.file_type().mode_bits() | self.perm(),
+            st_uid: self.owner().0,
+            st_gid: self.owner().1,
             st_rdev: self.rdev(),
             st_size: size as i64,
             st_blksize: 4096,
@@ -406,6 +418,8 @@ pub fn resolve(
         if cur.file_type() != FileType::Directory {
             return Err(Errno::ENOTDIR);
         }
+        // Searching a directory needs execute permission on it.
+        perm::permission(&*cur, perm::MAY_EXEC)?;
         match part.as_str() {
             "." => continue,
             ".." => {

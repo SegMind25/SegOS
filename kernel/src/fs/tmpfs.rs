@@ -21,15 +21,19 @@ fn now() -> u64 {
 struct Meta {
     ino: u64,
     perm: AtomicU32,
+    /// Owner (high half) and group (low half), kernel ids.
+    owner: AtomicU64,
     mtime: AtomicU64,
     nlink: AtomicU32,
 }
 
 impl Meta {
     fn new(perm: u32) -> Self {
+        let (uid, gid) = super::perm::fs_ids();
         Self {
             ino: new_ino(),
             perm: AtomicU32::new(perm & 0o7777),
+            owner: AtomicU64::new(((uid as u64) << 32) | gid as u64),
             mtime: AtomicU64::new(now()),
             nlink: AtomicU32::new(1),
         }
@@ -50,6 +54,16 @@ macro_rules! meta_methods {
         }
         fn set_perm(&self, perm: u32) -> KResult<()> {
             self.meta.perm.store(perm & 0o7777, Ordering::Relaxed);
+            Ok(())
+        }
+        fn owner(&self) -> (u32, u32) {
+            let o = self.meta.owner.load(Ordering::Relaxed);
+            ((o >> 32) as u32, o as u32)
+        }
+        fn set_owner(&self, uid: u32, gid: u32) -> KResult<()> {
+            self.meta
+                .owner
+                .store(((uid as u64) << 32) | gid as u64, Ordering::Relaxed);
             Ok(())
         }
         fn mtime(&self) -> u64 {

@@ -199,7 +199,7 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         18 => fs::pwrite(ctx, fd, a[1], a[2], a[3] as i64),
         19 => fs::readv(ctx, fd, a[1], a[2]),
         20 => fs::writev(ctx, fd, a[1], a[2]),
-        21 => fs::faccessat(ctx, AT_FDCWD, a[0], a[1] as u32),
+        21 => fs::faccessat(ctx, AT_FDCWD, a[0], a[1] as u32, 0),
         22 => fs::pipe2(ctx, a[0], 0),
         23 => fs::select(ctx, a[0] as i32, [a[1], a[2], a[3]], a[4], None),
         24 => {
@@ -270,8 +270,7 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         91 => fs::fchmod(ctx, fd, a[1] as u32),
         // chown, fchown, lchown, fchownat: everything is root's; the ids
         // must be mapped in the caller's user namespace.
-        92..=94 => info::check_owner(ctx, a[1], a[2]),
-        260 => info::check_owner(ctx, a[2], a[3]),
+        92..=94 | 260 => fs::chown(ctx, nr, a),
         95 => Ok(ctx
             .process()
             .fs()
@@ -282,14 +281,17 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         97 => info::getrlimit(ctx, a[0] as u32, a[1]),
         98 => info::getrusage(ctx, a[1]),
         99 => info::sysinfo(ctx, a[0]),
+        // ioprio_set(which, who, ioprio): accepted (one disk queue, no
+        // priorities); ioprio_get: what Linux reports for a task that set
+        // none, IOPRIO_CLASS_BE level 4. `which` must be a known kind
+        // (process, group, user).
+        251 | 252 if !(1..=3).contains(&a[0]) => Err(Errno::EINVAL),
+        251 => Ok(0),
+        252 => Ok((2 << 13) | 4),
         100 => info::times(ctx, a[0]),
-        // getuid, geteuid, getgid, getegid: root, as the caller's user
-        // namespace sees it.
-        102 | 107 => Ok(ctx.process().user_ns.lock().view(Ids::Uid, 0) as u64),
-        104 | 108 => Ok(ctx.process().user_ns.lock().view(Ids::Gid, 0) as u64),
+        102 | 104 | 107 | 108 => info::get_id(ctx, nr),
         // setuid, setgid, setreuid, setregid, setresuid, setresgid,
-        // setfsuid, setfsgid, setgroups: everything runs as root; an id
-        // must be mapped in the caller's user namespace.
+        // setfsuid, setfsgid.
         105 | 106 | 113 | 114 | 117 | 119 | 122 | 123 => info::set_ids(ctx, nr, a),
         116 => info::setgroups(ctx, a[0], a[1]),
         109 => process::setpgid(ctx, a[0] as u32, a[1] as u32),
@@ -385,7 +387,8 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         266 => fs::symlinkat(ctx, a[0], a[1] as i32, a[2]),
         267 => fs::readlinkat(ctx, fd, a[1], a[2], a[3]),
         268 => fs::fchmodat(ctx, fd, a[1], a[2] as u32),
-        269 | 439 => fs::faccessat(ctx, fd, a[1], a[2] as u32),
+        269 => fs::faccessat(ctx, fd, a[1], a[2] as u32, 0),
+        439 => fs::faccessat(ctx, fd, a[1], a[2] as u32, a[3] as u32),
         436 => fs::close_range(ctx, a[0] as u32, a[1] as u32, a[2] as u32),
         270 => fs::select(ctx, a[0] as i32, [a[1], a[2], a[3]], a[4], Some(a[5])),
         271 => fs::ppoll(ctx, a[0], a[1], a[2], a[3]),
