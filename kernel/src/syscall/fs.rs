@@ -9,6 +9,7 @@ use crate::fs::event;
 use crate::fs::event::in_mask::*;
 use crate::fs::perm::{self, MAY_EXEC, MAY_READ, MAY_WRITE};
 use crate::fs::{self, File, FileType, Inode, poll as pollbits};
+use crate::proc::landlock as ll;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec;
@@ -320,6 +321,7 @@ pub fn openat(ctx: &Ctx, dirfd: i32, path: u64, flags: u32, mode: u32) -> KResul
                 }
                 let (dir, name) = resolve_parent(ctx, dirfd, &path)?;
                 perm::may_change_dir(&*dir)?;
+                ll::check_dir(&dir, ll::MAKE_REG)?;
                 match dir.create(&name, FileType::Regular, mode & 0o7777 & !umask(ctx)) {
                     Ok(i) => {
                         perm::init_owner(&*dir, &*i);
@@ -363,6 +365,21 @@ pub fn openat(ctx: &Ctx, dirfd: i32, path: u64, flags: u32, mode: u32) -> KResul
             want |= MAY_WRITE;
         }
         perm::permission(&*inode, want)?;
+    }
+    if flags & O_PATH == 0 && ll::active() {
+        if ty == FileType::Directory {
+            ll::check_dir(&inode, ll::READ_DIR)?;
+        } else if !name.is_empty() {
+            let mut access = match acc {
+                O_RDONLY => ll::READ_FILE,
+                O_WRONLY => ll::WRITE_FILE,
+                _ => ll::READ_FILE | ll::WRITE_FILE,
+            };
+            if flags & O_TRUNC != 0 && ty == FileType::Regular && !created {
+                access |= ll::TRUNCATE;
+            }
+            ll::check_file(&name, access)?;
+        }
     }
     if flags & O_PATH == 0 {
         fan_permission(ctx, &inode, Some(&name), event::fan_mask::FAN_OPEN_PERM)?;
@@ -727,7 +744,7 @@ pub fn fallocate(ctx: &Ctx, fd: i32, mode: u32, offset: i64, len: i64) -> KResul
 
 pub fn truncate(ctx: &Ctx, path: u64, len: i64) -> KResult<u64> {
     let path = path_arg(ctx, path)?;
-    let inode = resolve(ctx, AT_FDCWD, &path, true)?;
+    let (inode, name) = resolve_named(ctx, AT_FDCWD, &path, true)?;
     if len < 0 {
         return Err(Errno::EINVAL);
     }
@@ -735,6 +752,7 @@ pub fn truncate(ctx: &Ctx, path: u64, len: i64) -> KResult<u64> {
         FileType::Directory => Err(Errno::EISDIR),
         FileType::Regular => {
             perm::permission(&*inode, MAY_WRITE)?;
+            ll::check_file(&name, ll::TRUNCATE)?;
             inode.truncate(len as u64)?;
             notify_path(ctx, AT_FDCWD, &path, &inode, IN_MODIFY);
             Ok(0)
@@ -782,6 +800,7 @@ pub fn mkdirat(ctx: &Ctx, dirfd: i32, path: u64, mode: u32) -> KResult<u64> {
         return Err(Errno::EEXIST);
     }
     perm::may_change_dir(&*dir)?;
+    ll::check_dir(&dir, ll::MAKE_DIR)?;
     let new = dir.create(&name, FileType::Directory, mode & 0o7777 & !umask(ctx))?;
     perm::init_owner(&*dir, &*new);
     event::notify_entry(&dir, &name, true, IN_CREATE, 0);
@@ -801,6 +820,7 @@ pub fn mknodat(ctx: &Ctx, dirfd: i32, path: u64, mode: u32) -> KResult<u64> {
         _ => return Err(Errno::EPERM),
     };
     perm::may_change_dir(&*dir)?;
+    ll::check_dir(&dir, ll::make_right(ty))?;
     let new = dir.create(&name, ty, perm)?;
     perm::init_owner(&*dir, &*new);
     event::notify_entry(&dir, &name, false, IN_CREATE, 0);
@@ -828,6 +848,14 @@ pub fn unlinkat(ctx: &Ctx, dirfd: i32, path: u64, flags: u32) -> KResult<u64> {
     }
     let victim = dir.lookup(&name)?;
     perm::may_delete(&*dir, &*victim)?;
+    ll::check_dir(
+        &dir,
+        if victim.file_type() == FileType::Directory {
+            ll::REMOVE_DIR
+        } else {
+            ll::REMOVE_FILE
+        },
+    )?;
     dir.remove(&name, dir_wanted)?;
     if event::watching() {
         notify_removed(&dir, &name, &victim);
@@ -874,6 +902,7 @@ pub fn renameat(
     }
     perm::may_delete(&*from_dir, &*inode)?;
     perm::may_change_dir(&*to_dir)?;
+    ll::check_move(&from_dir, &to_dir, inode.file_type(), true)?;
     // A directory that changes parent gets a new "..": it must be
     // writable too.
     if is_dir && !Arc::ptr_eq(&from_dir, &to_dir) {
@@ -897,6 +926,14 @@ pub fn renameat(
                 _ => {}
             }
             perm::may_delete(&*to_dir, &*existing)?;
+            ll::check_dir(
+                &to_dir,
+                if target_dir {
+                    ll::REMOVE_DIR
+                } else {
+                    ll::REMOVE_FILE
+                },
+            )?;
             to_dir.remove(&to, target_dir)?;
             if event::watching() {
                 event::notify(Some(&existing), None, IN_DELETE_SELF, 0, true);
@@ -932,6 +969,11 @@ pub fn linkat(ctx: &Ctx, olddir: i32, old: u64, newdir: i32, new: u64) -> KResul
     let (dir, name) = resolve_parent(ctx, newdir, &new)?;
     perm::may_change_dir(&*dir)?;
     perm::may_link(&*inode)?;
+    if ll::active() {
+        let base = dir_of(ctx, olddir, &old)?;
+        let (from, _) = fs::lookup_parent(&base, &old)?;
+        ll::check_move(&from, &dir, inode.file_type(), false)?;
+    }
     dir.insert(&name, inode.clone())?;
     inode.link_added();
     event::notify(Some(&inode), None, IN_ATTRIB, 0, false);
@@ -944,6 +986,7 @@ pub fn symlinkat(ctx: &Ctx, target: u64, newdir: i32, path: u64) -> KResult<u64>
     let path = path_arg(ctx, path)?;
     let (dir, name) = resolve_parent(ctx, newdir, &path)?;
     perm::may_change_dir(&*dir)?;
+    ll::check_dir(&dir, ll::MAKE_SYM)?;
     dir.symlink(&name, &target)?;
     if let Ok(link) = dir.lookup(&name) {
         perm::init_owner(&*dir, &*link);

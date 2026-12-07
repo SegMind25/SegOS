@@ -410,6 +410,27 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// Whether every page from `start` (rounded down) for `len` bytes is in
+    /// some region (`mlock`'s ENOMEM check).
+    pub fn covers(&self, start: u64, len: u64) -> bool {
+        let start = start & !(PAGE_SIZE - 1);
+        let Some(end) = start.checked_add(len).map(page_up) else {
+            return false;
+        };
+        if end > USER_END {
+            return false;
+        }
+        let r = self.inner.lock();
+        let mut a = start;
+        while a < end {
+            match r.find(a) {
+                Some(v) => a = v.end,
+                None => return false,
+            }
+        }
+        true
+    }
+
     /// Sets where the `brk` heap starts (just after the executable).
     pub fn init_brk(&self, at: u64) {
         let mut r = self.inner.lock();

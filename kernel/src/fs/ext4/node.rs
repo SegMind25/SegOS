@@ -9,7 +9,7 @@ use super::dir::{self, DirEntry, DirMap};
 use super::extent::{self, Tree};
 use super::inode::{
     EXTENTS_FL, IBLOCK_LEN, INDEX_FL, INLINE_DATA_FL, RawInode, S_IFDIR, S_IFIFO, S_IFLNK, S_IFMT,
-    S_IFREG,
+    S_IFREG, S_IFSOCK,
 };
 use super::{
     Ext4Fs, FsState, INCOMPAT_EXTENTS, INCOMPAT_FILETYPE, INCOMPAT_INLINE_DATA,
@@ -739,7 +739,7 @@ fn child_ftype(fs: &Ext4Fs, ino: u32) -> KResult<u8> {
 }
 
 fn mode_ftype(mode: u16) -> u8 {
-    use super::inode::{S_IFBLK, S_IFCHR, S_IFSOCK};
+    use super::inode::{S_IFBLK, S_IFCHR};
     match mode & S_IFMT {
         S_IFREG => 1,
         S_IFDIR => 2,
@@ -890,7 +890,6 @@ impl Inode for Ext4Inode {
     fn size(&self) -> u64 {
         let s = self.st.lock();
         match self.ty {
-            FileType::Regular if s.raw.is_socket() => 0,
             FileType::Regular | FileType::Directory | FileType::Symlink => s.raw.size,
             _ => 0,
         }
@@ -951,7 +950,6 @@ impl Inode for Ext4Inode {
     fn read_at(&self, off: u64, buf: &mut [u8]) -> KResult<usize> {
         let mut s = self.st.lock();
         match self.ty {
-            FileType::Regular if s.raw.is_socket() => Ok(0),
             FileType::Regular => s.read_data(&self.fs, off, buf),
             _ => Err(self.not_a_file()),
         }
@@ -965,9 +963,6 @@ impl Inode for Ext4Inode {
         }
         self.fs.modify(|st| {
             let mut s = self.st.lock();
-            if s.raw.is_socket() {
-                return Err(Errno::EINVAL);
-            }
             s.write_data(&self.fs, st, self.ino, off, data)
         })
     }
@@ -1037,6 +1032,8 @@ impl Inode for Ext4Inode {
             FileType::Regular => (S_IFREG, false, true),
             FileType::Directory => (S_IFDIR, true, true),
             FileType::Fifo => (S_IFIFO, false, false),
+            // A Unix socket's name (net/unix.rs keeps what it leads to).
+            FileType::Socket => (S_IFSOCK, false, false),
             _ => return Err(Errno::EPERM),
         };
         let mode = fmt | (perm & 0o7777) as u16;
@@ -1285,7 +1282,6 @@ impl Inode for Ext4Inode {
         let s = self.st.lock();
         let r = &s.raw;
         let size = match self.ty {
-            FileType::Regular if r.is_socket() => 0,
             FileType::Regular | FileType::Directory | FileType::Symlink => r.size,
             _ => 0,
         };

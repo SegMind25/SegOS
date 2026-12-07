@@ -350,12 +350,20 @@ const NAME_MAX: usize = 255;
 const MAX_SYMLINKS: usize = 40;
 
 /// The absolute path of a directory (or other inode), found by walking up
-/// the tree and looking each step's name up in its parent.
+/// the tree and looking each step's name up in its parent. As on Linux, the
+/// path starts at the caller's root (inside a `chroot`, its directory).
 pub fn path_of(inode: &Arc<dyn Inode>) -> String {
     let mut parts = Vec::new();
     let mut cur = inode.clone();
+    let me = root();
     for _ in 0..256 {
+        if same(&cur, &me) {
+            break;
+        }
         cur = mount::cross_up(cur);
+        if same(&cur, &me) {
+            break;
+        }
         let Some(parent) = cur.parent() else { break };
         if parent.ino() == cur.ino() && parent.dev() == cur.dev() {
             break; // the root

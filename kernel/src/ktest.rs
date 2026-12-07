@@ -125,6 +125,10 @@ const TESTS: &[(&str, fn())] = &[
         "capabilities: capset rules and execve",
         crate::proc::cred::tests::caps_rules,
     ),
+    (
+        "landlock: rules beneath paths, layers",
+        crate::proc::landlock::tests::rules,
+    ),
 ];
 
 pub fn run(boot: &'static BootInfo) -> ! {

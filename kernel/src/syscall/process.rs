@@ -729,3 +729,104 @@ pub fn set_filter(ctx: &Ctx, prog: u64, tsync: bool, log: bool, esrch: bool) -> 
     }
     Ok(0)
 }
+
+/// The ruleset behind a `landlock_*` call's descriptor (EBADFD if it is
+/// another kind of file).
+fn ruleset_of(ctx: &Ctx, fd: i32) -> KResult<Arc<crate::fs::File>> {
+    let f = ctx.process().files.lock().get(fd)?;
+    if f.inode
+        .as_any()
+        .and_then(|a| a.downcast_ref::<crate::proc::landlock::Ruleset>())
+        .is_none()
+    {
+        return Err(Errno::EBADFD);
+    }
+    Ok(f)
+}
+
+/// `landlock_create_ruleset(attr, size, flags)`: the ABI version, or a
+/// new ruleset's descriptor (`struct landlock_ruleset_attr`: handled
+/// file-system rights, network rights, scopes).
+pub fn landlock_create_ruleset(ctx: &Ctx, attr: u64, size: u64, flags: u32) -> KResult<u64> {
+    use crate::proc::landlock as ll;
+    if flags == ll::CREATE_RULESET_VERSION {
+        return if attr == 0 && size == 0 {
+            Ok(ll::ABI)
+        } else {
+            Err(Errno::EINVAL)
+        };
+    }
+    if flags != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if attr == 0 || size < 8 {
+        return Err(Errno::EINVAL);
+    }
+    // As copy_struct_from_user: a larger struct is fine if the rest is 0.
+    let mut buf = alloc::vec![0u8; size.min(4096) as usize];
+    if size > 4096 {
+        return Err(Errno::E2BIG);
+    }
+    ctx.mm().copy_from(attr, &mut buf)?;
+    if buf.iter().skip(24).any(|&b| b != 0) {
+        return Err(Errno::E2BIG);
+    }
+    let word = |i: usize| {
+        let mut w = [0u8; 8];
+        let src = buf.get(i * 8..(i * 8 + 8).min(buf.len())).unwrap_or(&[]);
+        w[..src.len()].copy_from_slice(src);
+        u64::from_le_bytes(w)
+    };
+    let ruleset = ll::new_ruleset(word(0), word(1), word(2))?;
+    let file = crate::fs::File::new(ruleset, crate::abi::open::O_RDWR);
+    let fd = ctx.process().files.lock().alloc(0, file, true)?;
+    Ok(fd as u64)
+}
+
+/// `landlock_add_rule(ruleset_fd, rule_type, rule_attr, flags)`:
+/// LANDLOCK_RULE_PATH_BENEATH (`struct landlock_path_beneath_attr`, packed:
+/// allowed rights, then the directory's or file's descriptor).
+pub fn landlock_add_rule(ctx: &Ctx, fd: i32, ty: u32, attr: u64, flags: u32) -> KResult<u64> {
+    use crate::proc::landlock as ll;
+    if flags != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let f = ruleset_of(ctx, fd)?;
+    if ty != ll::RULE_PATH_BENEATH {
+        return Err(Errno::EINVAL);
+    }
+    let mut raw = [0u8; 12];
+    ctx.mm().copy_from(attr, &mut raw)?;
+    let allowed = u64::from_le_bytes(raw[..8].try_into().unwrap());
+    let parent_fd = i32::from_le_bytes(raw[8..].try_into().unwrap());
+    let parent = ctx.process().files.lock().get(parent_fd)?;
+    let ruleset = f
+        .inode
+        .as_any()
+        .and_then(|a| a.downcast_ref::<ll::Ruleset>())
+        .unwrap();
+    ruleset.add_path(&parent.inode, parent.path().as_deref(), allowed)?;
+    Ok(0)
+}
+
+/// `landlock_restrict_self(ruleset_fd, flags)`: needs no_new_privs or
+/// CAP_SYS_ADMIN, as a seccomp filter does.
+pub fn landlock_restrict_self(ctx: &Ctx, fd: i32, flags: u32) -> KResult<u64> {
+    let t = ctx.thread();
+    if !t.no_new_privs.load(Ordering::Relaxed)
+        && !crate::proc::cred::capable(t, crate::proc::cred::CAP_SYS_ADMIN)
+    {
+        return Err(Errno::EPERM);
+    }
+    if flags != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let f = ruleset_of(ctx, fd)?;
+    let ruleset = f
+        .inode
+        .as_any()
+        .and_then(|a| a.downcast_ref::<crate::proc::landlock::Ruleset>())
+        .unwrap();
+    crate::proc::landlock::restrict(t, ruleset)?;
+    Ok(0)
+}

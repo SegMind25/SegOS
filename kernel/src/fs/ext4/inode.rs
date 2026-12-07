@@ -221,7 +221,8 @@ impl RawInode {
 
     pub fn file_type(&self) -> Option<FileType> {
         Some(match self.mode & S_IFMT {
-            S_IFREG | S_IFSOCK => FileType::Regular,
+            S_IFREG => FileType::Regular,
+            S_IFSOCK => FileType::Socket,
             S_IFDIR => FileType::Directory,
             S_IFLNK => FileType::Symlink,
             S_IFCHR => FileType::CharDevice,
@@ -229,10 +230,6 @@ impl RawInode {
             S_IFIFO => FileType::Fifo,
             _ => return None,
         })
-    }
-
-    pub fn is_socket(&self) -> bool {
-        self.mode & S_IFMT == S_IFSOCK
     }
 
     pub fn has_inline_data(&self) -> bool {

@@ -212,7 +212,14 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
             crate::fs::pagecache::sync_all();
             Ok(0)
         }
-        28 => Ok(0),  // madvise: advice may be ignored
+        28 => Ok(0), // madvise: advice may be ignored
+        149 | 150 => mem::mlock(ctx, a[0], a[1], 0),
+        325 => mem::mlock(ctx, a[0], a[1], a[2]),
+        151 => mem::mlockall(a[0]),
+        152 => Ok(0), // munlockall
+        444 => process::landlock_create_ruleset(ctx, a[0], a[1], a[2] as u32),
+        445 => process::landlock_add_rule(ctx, a[0] as i32, a[1] as u32, a[2], a[3] as u32),
+        446 => process::landlock_restrict_self(ctx, a[0] as i32, a[1] as u32),
         221 => Ok(0), // fadvise64: likewise
         32 => fs::dup(ctx, fd),
         33 => fs::dup3(ctx, fd, a[1] as i32, 0, true),
