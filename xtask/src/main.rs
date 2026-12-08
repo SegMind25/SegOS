@@ -1215,6 +1215,48 @@ fn shell_session(img: &Path) -> Result<(), String> {
             );
         }
         println!("xtask: shell session: segdesk: typed in segterm -> TERM-42");
+        // Phase 8 demo on SegOS's own desktop: Firefox as a client of
+        // segdesk, full screen (maximised under the title bar), showing
+        // the test page: red on top, blue below.
+        if firefox {
+            send(&format!(
+                "XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-1 MOZ_ENABLE_WAYLAND=1 HOME=/root MOZ_CRASHREPORTER_DISABLE=1 firefox --kiosk file://{}/page.html > /tmp/ffsd.log 2>&1 & FF=$!; echo SDFIREFOX-$((4*4))",
+                firefox::TEST_DIR
+            ));
+            let Some(end) = wait_for("SDFIREFOX-16", at, 30) else {
+                return fail("segdesk: Firefox did not start".into(), &mut child);
+            };
+            at = end;
+            let start = std::time::Instant::now();
+            loop {
+                match screen(&[(0.5, 0.3), (0.5, 0.85)]) {
+                    Ok((w, h, got)) if got == ["red", "blue"] => {
+                        println!(
+                            "xtask: shell session: segdesk: Firefox shows the page on the {w}x{h} screen ({:.0} s)",
+                            start.elapsed().as_secs_f64()
+                        );
+                        break;
+                    }
+                    Ok((w, h, got)) if start.elapsed() > Duration::from_secs(900) => {
+                        send("tail -20 /tmp/ffsd.log; tail -20 /tmp/segdesk.log; echo FFLOG-$((6+6))");
+                        wait_for("FFLOG-12", at, 20);
+                        return fail(
+                            format!(
+                                "segdesk: the {w}x{h} screen is {got:?} (top, bottom), not Firefox's page"
+                            ),
+                            &mut child,
+                        );
+                    }
+                    Ok(_) => std::thread::sleep(Duration::from_secs(2)),
+                    Err(e) => return fail(format!("segdesk: screendump: {e}"), &mut child),
+                }
+            }
+            send("kill $FF; wait $FF; echo SDFIREFOX-ENDED-$((3*7))");
+            let Some(end) = wait_for("SDFIREFOX-ENDED-21", at, 60) else {
+                return fail("segdesk: Firefox did not end".into(), &mut child);
+            };
+            at = end;
+        }
         if let Err(e) = send_keys(&["ctrl", "alt", "backspace"]) {
             return fail(format!("segdesk: send-key: {e}"), &mut child);
         }
