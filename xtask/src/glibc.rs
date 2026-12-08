@@ -88,6 +88,8 @@ const PACKAGES: &[&str] = &[
     "libuno-salhelpergcc3-3t64",
     "fonts-liberation",
     "fonts-opensymbol",
+    // Phase 9: a debugging tool on ptrace.
+    "strace",
 ];
 
 /// Files no package lists (generated at install time) but programs need.

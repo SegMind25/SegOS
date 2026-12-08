@@ -495,6 +495,8 @@ pub fn current_uts() -> Arc<UtsNs> {
 pub struct CgroupNs {
     pub ino: u64,
     pub owner: Arc<UserNs>,
+    /// The cgroup its processes see as `/`.
+    pub root: Arc<crate::fs::cgroup::Cgroup>,
 }
 
 static INIT_CGROUP: SpinLock<Option<Arc<CgroupNs>>> = SpinLock::new(None);
@@ -507,15 +509,17 @@ impl CgroupNs {
                 Arc::new(CgroupNs {
                     ino: CGROUP_INIT_INO,
                     owner: UserNs::initial(),
+                    root: crate::fs::cgroup::root(),
                 })
             })
             .clone()
     }
 
-    pub fn new(owner: &Arc<UserNs>) -> Arc<CgroupNs> {
+    pub fn new(owner: &Arc<UserNs>, root: Arc<crate::fs::cgroup::Cgroup>) -> Arc<CgroupNs> {
         Arc::new(CgroupNs {
             ino: new_ino(),
             owner: owner.clone(),
+            root,
         })
     }
 }

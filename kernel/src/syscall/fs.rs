@@ -1176,6 +1176,7 @@ pub fn statfs(ctx: &Ctx, target: u64, buf: u64, by_fd: bool) -> KResult<u64> {
             )
         }
         (fs::DEV_PROC, None) => (PROC_SUPER_MAGIC, 4096, 0, 0, 0, 0, 0),
+        (fs::cgroup::DEV_CGROUP, None) => (fs::cgroup::CGROUP2_SUPER_MAGIC, 4096, 0, 0, 0, 0, 0),
         // libudev accepts device directories only on sysfs.
         (dev, None) if fs::mount::mount_of_dev(dev).is_some_and(|m| m.fstype == "sysfs") => {
             (SYSFS_MAGIC, 4096, 0, 0, 0, 0, 0)
@@ -1503,6 +1504,7 @@ fn make_fs(
         // The mounter's PID namespace: its processes, as it numbers them.
         "proc" => Ok((fs::procfs::root(point, ctx.process().pid_ns.clone()), None)),
         "sysfs" => Ok((fs::sysfs::create(), None)),
+        "cgroup2" => Ok((fs::cgroup::mount_root(), None)),
         // The kernel's own /dev, wherever it is asked for.
         "devtmpfs" => Ok((fs::dev_dir(), None)),
         // The one pty directory, wherever devpts is mounted.

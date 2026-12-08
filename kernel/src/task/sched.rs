@@ -85,6 +85,8 @@ pub(super) fn initial_user_stack(top: u64, frame: &crate::hal::idt::TrapFrame) -
 #[unsafe(no_mangle)]
 extern "C" fn user_task_start(prev: *const Task) {
     finish_switch(prev);
+    // A traced fork's child stops before its first instruction.
+    crate::proc::ptrace::on_thread_start();
 }
 
 /// The stack of a task that has never run: six zeroed callee-saved

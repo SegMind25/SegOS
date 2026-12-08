@@ -11,6 +11,7 @@
 //! root holding their own inodes. Real file systems and mounts come in
 //! Phase 4.
 
+pub mod cgroup;
 pub mod cpio;
 pub mod dev;
 pub mod disk;

@@ -48,7 +48,10 @@ pub fn execve(ctx: &Ctx, frame: &mut TrapFrame, path: u64, argv: u64, envp: u64)
         }
         proc::kill_other_threads()?;
     }
+    let old_tid = ctx.thread().tid;
     proc::exec::execve(ctx.thread(), frame, &path, argv, envp)?;
+    frame.rax = 0;
+    proc::ptrace::on_exec(ctx.thread(), old_tid);
     Ok(0)
 }
 
@@ -365,7 +368,8 @@ pub fn unshare(ctx: &Ctx, flags: u64) -> KResult<u64> {
         *p.mnt_ns.lock() = own;
     }
     if flags & CLONE_NEWCGROUP != 0 {
-        *p.cgroup_ns.lock() = CgroupNs::new(&owner);
+        let here = p.cgroup.lock().clone();
+        *p.cgroup_ns.lock() = CgroupNs::new(&owner, here);
     }
     if flags & CLONE_NEWUTS != 0 {
         let own = UtsNs::copy_of(&p.uts_ns.lock(), &owner);

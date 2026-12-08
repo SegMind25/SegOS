@@ -32,6 +32,8 @@ pub fn create() -> Arc<dyn Inode> {
     for part in ["kernel", "fs", "block", "class", "bus", "dev"] {
         let _ = root.create(part, FileType::Directory, 0o755);
     }
+    // Where cgroup2 is mounted.
+    mkdir(&root, "fs/cgroup");
     devices(&root);
     root
 }

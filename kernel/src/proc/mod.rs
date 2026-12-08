@@ -25,6 +25,7 @@ pub mod futex;
 pub mod itimer;
 pub mod landlock;
 pub mod ns;
+pub mod ptrace;
 pub mod seccomp;
 pub mod signal;
 
@@ -117,6 +118,10 @@ pub struct Process {
     /// all of them (2). Set by `SEGOS_STRACE=1` or `=2` in the
     /// environment of `execve`; children inherit it.
     pub trace: AtomicU32,
+    /// Its cgroup (`fs/cgroup.rs`; `fork` keeps the parent's).
+    pub cgroup: SpinLock<Arc<crate::fs::cgroup::Cgroup>>,
+    /// The threads this process traces (`ptrace.rs`).
+    pub tracees: SpinLock<Vec<Arc<ptrace::Link>>>,
 }
 
 impl Process {
@@ -248,6 +253,11 @@ pub struct UserThread {
     /// Capability sets and ids (`cred.rs`).
     pub caps: SpinLock<cred::Caps>,
     pub creds: SpinLock<cred::Creds>,
+    /// The tracer's hold on this thread (`ptrace.rs`).
+    pub ptrace: SpinLock<Option<Arc<ptrace::Link>>>,
+    /// The system call number at entry (-1 outside one): what a tracer
+    /// reads and changes as `orig_rax`.
+    pub orig_rax: AtomicU64,
 }
 
 unsafe impl Sync for UserThread {}
@@ -284,6 +294,11 @@ impl UserThread {
         self.request_exit(status);
     }
 
+    /// Whether the thread is on its way out (exit, a fatal signal).
+    pub fn exit_pending(&self) -> bool {
+        self.pending_exit.load(Ordering::Relaxed) != NO_EXIT
+    }
+
     pub fn take_pending_exit(&self) -> Option<i32> {
         let s = self.pending_exit.swap(NO_EXIT, Ordering::Relaxed);
         (s != NO_EXIT).then_some(s)
@@ -302,6 +317,21 @@ impl UserThread {
     /// Loads a fresh FPU state (for execve) into the CPU.
     pub(crate) fn reset_fpu(&self) {
         x86::fxrstor(&FxArea::initial());
+    }
+
+    /// The saved x87/SSE state (an `fxsave` area). Only meaningful while
+    /// the thread is not running (a tracee in a ptrace-stop).
+    pub fn fpu_bytes(&self) -> [u8; 512] {
+        unsafe { (*self.fpu.get()).0 }
+    }
+
+    /// Replaces the saved x87/SSE state (see [`fpu_bytes`](Self::fpu_bytes)).
+    pub fn set_fpu_bytes(&self, b: &[u8; 512]) {
+        let mut fx = FxArea(*b);
+        // A reserved MXCSR bit would make fxrstor fault in the kernel.
+        let mxcsr = u32::from_le_bytes(fx.0[24..28].try_into().unwrap()) & x86::mxcsr_mask();
+        fx.0[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+        unsafe { *self.fpu.get() = fx };
     }
 
     /// Wakes a parent waiting in `vfork`.
@@ -439,6 +469,8 @@ fn new_process(
         shared_sig: signal::SigQueue::default(),
         start_ns: crate::time::monotonic_ns(),
         trace: AtomicU32::new(0),
+        tracees: SpinLock::new(Vec::new()),
+        cgroup: SpinLock::new(crate::fs::cgroup::root()),
     }
 }
 
@@ -466,6 +498,8 @@ fn new_thread(process: Arc<Process>, mm: Arc<AddressSpace>) -> UserThread {
         landlock: SpinLock::new(None),
         caps: SpinLock::new(cred::Caps::full()),
         creds: SpinLock::new(cred::Creds::root()),
+        ptrace: SpinLock::new(None),
+        orig_rax: AtomicU64::new(u64::MAX),
     }
 }
 
@@ -592,6 +626,7 @@ pub fn clone(
     {
         return Err(Errno::EINVAL);
     }
+    crate::fs::cgroup::charge_task(&t.process.cgroup.lock().clone())?;
     // A new namespace cannot share the caller's thread group, and a new
     // user or mount namespace cannot share its filesystem state; the init
     // of a PID namespace cannot give itself siblings.
@@ -693,7 +728,7 @@ pub fn clone(
         parent.mnt_ns.lock().clone()
     };
     *child.cgroup_ns.get_mut() = if flags & CLONE_NEWCGROUP != 0 {
-        ns::CgroupNs::new(&owner)
+        ns::CgroupNs::new(&owner, parent.cgroup.lock().clone())
     } else {
         parent.cgroup_ns.lock().clone()
     };
@@ -711,6 +746,7 @@ pub fn clone(
         *child.sem_undo.get_mut() = parent.sem_undo.lock().clone();
     }
     child.trace = AtomicU32::new(parent.trace.load(Ordering::Relaxed));
+    *child.cgroup.get_mut() = parent.cgroup.lock().clone();
     *child.sigactions.get_mut() = *parent.sigactions.lock();
     *child.ctty.get_mut() = parent.ctty.lock().clone();
     let child = Arc::new(child);
@@ -760,10 +796,12 @@ pub fn clone(
     }
     TABLE.lock().insert(pid, child.clone());
     let task = start_thread(&child, thread, child_frame)?;
+    ptrace::on_clone(t, &task, flags, false);
     drop(task);
     if let Some(done) = vfork {
         // The child borrows our memory until it execs or exits.
         done.wait();
+        ptrace::on_vfork_done(t, pid);
     }
     Ok(seen)
 }
@@ -781,6 +819,7 @@ fn clone_thread(
 ) -> KResult<u32> {
     use clone_flags::*;
     let p = &t.process;
+    crate::fs::cgroup::charge_task(&p.cgroup.lock().clone())?;
     // A thread must be in its process's PID namespace.
     if !Arc::ptr_eq(&p.child_pid_ns.lock(), &p.pid_ns) {
         return Err(Errno::EINVAL);
@@ -820,9 +859,12 @@ fn clone_thread(
     if stack != 0 {
         child_frame.rsp = stack;
     }
-    if let Err(e) = start_thread(p, thread, child_frame) {
-        p.pid_ns.detach(tid);
-        return Err(e);
+    match start_thread(p, thread, child_frame) {
+        Ok(task) => ptrace::on_clone(t, &task, flags, true),
+        Err(e) => {
+            p.pid_ns.detach(tid);
+            return Err(e);
+        }
     }
     Ok(ns_tid)
 }
@@ -935,6 +977,7 @@ fn exit_thread(status: i32) -> ! {
     {
         let task = current();
         let u = task.user().unwrap();
+        ptrace::on_exit_start(u, status);
         let p = u.process.clone();
         let mm = u.mm.lock().clone();
         if let Some(mm) = &mm {
@@ -965,6 +1008,7 @@ fn exit_thread(status: i32) -> ! {
         });
         let mm = u.mm.lock().take();
         drop(mm);
+        ptrace::on_exit(u, status, u.tid == p.pid);
         p.thread_exit_wait.wake_all();
         if u.tid != p.pid {
             p.pid_ns.detach(u.tid);
@@ -985,6 +1029,7 @@ fn exit_thread(status: i32) -> ! {
 /// The last thread of `p` has exited: it becomes a zombie for its parent.
 fn end_process(p: &Arc<Process>, status: i32) {
     p.detach_sem_undo();
+    ptrace::tracer_exit(p);
     // The init of a PID namespace takes the rest of it along.
     let mut ns = p.pid_ns.clone();
     if ns.level > 0 && ns.reaper() == p.pid {
@@ -1113,6 +1158,17 @@ pub fn wait(me: &Arc<Process>, pid: i32, options: u32) -> KResult<Option<(u32, i
                 forget(&c);
                 return Ok(Some((pid, status)));
             }
+        }
+        // Tracees report their stops and exits whatever WUNTRACED says.
+        let traced = |tid: u32, q: &Process| match pid {
+            -1 => true,
+            0 => q.pgid() == me.pgid(),
+            p if p > 0 => tid == target,
+            _ => q.pgid() == target,
+        };
+        match ptrace::wait_tracees(me, &traced) {
+            Ok(r) => return Ok(Some(r)),
+            Err(any) => found |= any,
         }
         if !found {
             return Err(Errno::ECHILD);

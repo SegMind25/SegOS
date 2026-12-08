@@ -66,6 +66,7 @@ pub fn mount_root() -> Option<alloc::string::String> {
         {
             continue;
         }
+        let sys = super::sysfs::create();
         let mut extra: alloc::vec::Vec<(&str, &str, Arc<dyn Inode>)> = alloc::vec![
             ("dev", "devtmpfs", super::dev_dir()),
             (
@@ -75,7 +76,7 @@ pub fn mount_root() -> Option<alloc::string::String> {
             ),
             ("tmp", "tmpfs", super::tmpfs::Dir::new_root(0o1777)),
             ("run", "tmpfs", super::tmpfs::Dir::new_root(0o755)),
-            ("sys", "sysfs", super::sysfs::create()),
+            ("sys", "sysfs", sys.clone()),
         ];
         if read_only {
             // Somewhere to write a shell history and the like.
@@ -96,6 +97,18 @@ pub fn mount_root() -> Option<alloc::string::String> {
                 }
                 Err(_) => crate::warn!("root: no /{dir} on {source}"),
             }
+        }
+        // cgroup v2's unified hierarchy where systemd and others look.
+        if let Ok(point) = sys.lookup("fs").and_then(|d| d.lookup("cgroup")) {
+            let _ = mount::add(
+                point,
+                super::cgroup::mount_root(),
+                "cgroup2",
+                "cgroup2",
+                "/sys/fs/cgroup",
+                false,
+                None,
+            );
         }
         return Some(source);
     }

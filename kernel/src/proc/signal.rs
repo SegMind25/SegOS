@@ -344,7 +344,8 @@ impl UserThread {
 /// early when it does).
 pub fn pending() -> bool {
     let t = crate::task::current();
-    t.user().is_some_and(|u| u.deliverable() != 0)
+    t.user()
+        .is_some_and(|u| u.deliverable() != 0 || super::ptrace::interrupt_pending(u))
 }
 
 /// Whether SIGKILL is pending for the current thread.
@@ -387,6 +388,7 @@ pub fn send(p: &Arc<Process>, sig: i32, info: SigInfo) {
         // Every thread dies.
         users().for_each(|u| u.sig.q.post(SIGKILL, info));
         fence(Ordering::SeqCst);
+        users().for_each(super::ptrace::kick);
         continue_process(p);
         threads.iter().for_each(crate::task::kick);
         return;
@@ -640,15 +642,26 @@ pub fn on_return_to_user(frame: &mut TrapFrame, syscall: Option<u64>) {
             let Some(u) = task.user() else {
                 return;
             };
+            super::ptrace::take_interrupt(u);
             let stopped = matches!(u.process.state(), super::RunState::Stopped { .. });
             let allowed = !u.sig.mask.load(Ordering::Relaxed) | UNBLOCKABLE;
+            // A tracer sees each signal first and may change or drop it.
+            let next = || {
+                let (sig, info) = u.dequeue_signal(allowed)?;
+                Some(super::ptrace::signal_stop(u, sig, info).ok_or((sig, info)))
+            };
             if stopped && !kill_pending() {
                 // Another thread stopped the process: stop here too.
                 Action::Wait(u.process.clone())
-            } else if let Some((sig, info)) = u.dequeue_signal(allowed) {
+            } else if let Some(got) = next() {
+                let Ok((sig, info)) = got else {
+                    continue;
+                };
                 let act = u.process.sigactions.lock()[sig as usize - 1];
                 if sig == SIGKILL {
                     Action::Exit(SIGKILL)
+                } else if sig == SIGSTOP && super::ptrace::group_stop(u, sig) {
+                    Action::Again
                 } else if sig == SIGSTOP {
                     Action::Stop(u.process.clone(), sig)
                 } else if act.handler == SIG_IGN {
@@ -660,6 +673,8 @@ pub fn on_return_to_user(frame: &mut TrapFrame, syscall: Option<u64>) {
                 } else if act.handler == SIG_DFL {
                     match default_action(sig) {
                         Default::Ignore => Action::Again,
+                        // Traced: a ptrace-stop the tracer ends.
+                        Default::Stop if super::ptrace::group_stop(u, sig) => Action::Again,
                         Default::Stop => Action::Stop(u.process.clone(), sig),
                         Default::Terminate => Action::Exit(sig),
                     }

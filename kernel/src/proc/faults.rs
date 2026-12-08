@@ -22,6 +22,7 @@ pub fn user_exception(frame: &mut TrapFrame) {
     x86::enable_interrupts();
     let task = super::current();
     let u = task.user().unwrap();
+    u.orig_rax.store(u64::MAX, core::sync::atomic::Ordering::Relaxed);
     let (sig, info) = match frame.vector {
         vector::PAGE_FAULT => {
             let write = frame.error_code & 2 != 0;
@@ -40,7 +41,12 @@ pub fn user_exception(frame: &mut TrapFrame) {
         vector::DIVIDE_ERROR => (signo::SIGFPE, SigInfo::fault(FPE_INTDIV, frame.rip)),
         16 | 19 => (signo::SIGFPE, SigInfo::fault(0, frame.rip)),
         vector::INVALID_OPCODE => (signo::SIGILL, SigInfo::fault(ILL_ILLOPN, frame.rip)),
-        vector::BREAKPOINT | 1 => (signo::SIGTRAP, SigInfo::fault(TRAP_BRKPT, frame.rip)),
+        vector::BREAKPOINT => (signo::SIGTRAP, SigInfo::fault(TRAP_BRKPT, frame.rip)),
+        // A single step (the trap flag): DR6 says why.
+        1 => {
+            const TRAP_TRACE: i32 = 2;
+            (signo::SIGTRAP, SigInfo::fault(TRAP_TRACE, frame.rip))
+        }
         17 => (signo::SIGBUS, SigInfo::fault(BUS_ADRALN, frame.rip)),
         _ => (signo::SIGSEGV, SigInfo::fault(SI_KERNEL, 0)),
     };

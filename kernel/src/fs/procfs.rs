@@ -824,13 +824,16 @@ fn pid_status(p: &Process, ns: &PidNs) -> String {
         .map(|&g| format!("{} ", users.view(Ids::Gid, g)))
         .collect();
     format!(
-        "Name:\t{}\nUmask:\t{:04o}\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{}\n\
+        "Name:\t{}\nUmask:\t{:04o}\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{}\nTracerPid:\t{}\n\
          Uid:\t{}\nGid:\t{}\nGroups:\t{groups}\nThreads:\t{}\n\
          CapInh:\t{:016x}\nCapPrm:\t{:016x}\nCapEff:\t{:016x}\nCapBnd:\t{:016x}\n\
          CapAmb:\t{:016x}\nNoNewPrivs:\t{nnp}\nSeccomp:\t{seccomp}\n",
         p.name.lock().as_str(),
         p.fs().umask.load(Ordering::Relaxed),
         ns.nr(p.ppid.load(Ordering::Relaxed)),
+        p.thread()
+            .and_then(|t| t.user().map(crate::proc::ptrace::tracer_pid))
+            .map_or(0, |t| if t == 0 { 0 } else { ns.nr(t) }),
         ids(Ids::Uid, [c.uid, c.euid, c.suid, c.fsuid]),
         ids(Ids::Gid, [c.gid, c.egid, c.sgid, c.fsgid]),
         p.thread_count().max(1),
@@ -974,11 +977,20 @@ fn pid_dir(pid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> 
             ),
             ("ns".into(), ns_dir(pid, me)),
             ("fdinfo".into(), fdinfo_dir(pid, me)),
-            // One cgroup (the root of the unified hierarchy), which every
-            // cgroup namespace sees as `/`.
+            // Its cgroup, as the reader's cgroup namespace sees it.
             (
                 "cgroup".into(),
-                file(ino_of(pid, 0x2d), me, with(|_| String::from("0::/\n")))
+                file(
+                    ino_of(pid, 0x2d),
+                    me,
+                    with(|p| {
+                        let base = crate::task::current()
+                            .user()
+                            .map(|u| u.process.cgroup_ns.lock().root.clone())
+                            .unwrap_or_else(crate::fs::cgroup::root);
+                        format!("0::{}\n", crate::fs::cgroup::of(p).path_from(&base))
+                    })
+                )
             ),
         ]
     })

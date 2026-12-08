@@ -307,6 +307,22 @@ pub fn fork_user(parent: u64, child: u64) -> Result<(), MapError> {
     copy(parent, child, 3, 0)
 }
 
+/// How many lower-half pages `pml4` maps (resident set size).
+pub fn count_user(pml4: u64) -> u64 {
+    fn count(t: u64, level: u32) -> u64 {
+        let entries = if level == 3 { KERNEL_HALF } else { 512 };
+        let mut n = 0;
+        for &e in &table(t)[..entries] {
+            if e & flags::PRESENT == 0 {
+                continue;
+            }
+            n += if level == 0 { 1 } else { count(e & ADDR_MASK, level - 1) };
+        }
+        n
+    }
+    count(pml4, 3)
+}
+
 /// Frees a process's table: every lower-half page and table, then the
 /// top-level table. It must not be loaded on any CPU.
 pub fn free_user_pml4(pml4: u64) {

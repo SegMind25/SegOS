@@ -802,6 +802,9 @@ fn shell_session(img: &Path) -> Result<(), String> {
     // (set-user-ID programs, capabilities across uid changes, sticky /tmp,
     // signals between users; see idtest.c).
     steps.push(("idtest | grep -v '^ok'", "IDTEST-PASSED"));
+    // Phase 9: cgroup v2 at /sys/fs/cgroup: cgroups, moving processes,
+    // the pids controller's limit, a cgroup namespace (see cgtest.c).
+    steps.push(("cgtest | grep -v '^ok'", "CGTEST-PASSED"));
     if rootfs.join("python3").exists() {
         steps.push((
             "python3 -c \"import ctypes as c; l=c.CDLL(None); l.shmat.restype=c.c_void_p; i=l.shmget(0,4096,0o1600); p=l.shmat(i,None,0); c.memmove(p,b'SYSV-42',8); q=l.shmat(i,None,0); s=c.string_at(q).decode(); l.shmdt(c.c_void_p(p)); l.shmdt(c.c_void_p(q)); print(s+'-'+str(l.shmctl(i,0,None)))\"",
@@ -822,6 +825,14 @@ fn shell_session(img: &Path) -> Result<(), String> {
         steps.push((
             "dbus-run-session -- dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.ListNames 2>&1 | grep -c '\"org.freedesktop.DBus\"' | sed 's/^/DBUS-NAMES=/'",
             "DBUS-NAMES=1",
+        ));
+    }
+    // Phase 9: Ubuntu's strace follows a program through ptrace (system
+    // call stops, its registers and memory).
+    if rootfs.join("strace").exists() {
+        steps.push((
+            "strace -qq -f -e trace=write,execve -o /tmp/st.txt /usr/bin/echo hi > /dev/null; grep -c -e '^[0-9]* *write(1, \"hi\\\\n\", 3) *= 3' -e 'execve(\"/usr/bin/echo\"' /tmp/st.txt | sed 's/^/STRACE-/'",
+            "STRACE-2",
         ));
     }
     // Phase 8: sound. A 440 Hz tone, one second, through ALSA's hw

@@ -701,6 +701,12 @@ impl AddressSpace {
     }
 
     /// The regions, for diagnostics and tests.
+    /// Pages mapped now (the resident set).
+    pub fn resident_pages(&self) -> u64 {
+        let _r = self.inner.lock();
+        paging::count_user(self.pml4)
+    }
+
     pub fn regions(&self) -> Vec<Vma> {
         self.inner.lock().vmas.values().cloned().collect()
     }

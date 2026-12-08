@@ -1,0 +1,80 @@
+ok   WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP
+ok   pt(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACESYSGOOD | PTRACE_O_TRACEEXIT) == 0
+ok   to_syscall(pid, SYS_getppid, &entry)
+ok   (long)r.rax == -ENOSYS
+ok   pt(PTRACE_PEEKUSER, pid, offsetof(struct user_regs_struct, orig_rax), 0) == SYS_getppid
+ok   pt(PTRACE_SETREGS, pid, 0, (unsigned long)&r) == 0
+ok   pt(PTRACE_SYSCALL, pid, 0, 0) == 0
+ok   WIFSTOPPED(st) && WSTOPSIG(st) == (SIGTRAP | 0x80)
+ok   (long)r.rax == pid
+ok   to_syscall(pid, SYS_write, &entry)
+ok   r.rdi == 1 && r.rdx == 6
+ok   pt(PTRACE_SETREGS, pid, 0, (unsigned long)&r) == 0
+ok   pt(PTRACE_SYSCALL, pid, 0, 0) == 0
+ok   WIFSTOPPED(st) && WSTOPSIG(st) == (SIGTRAP | 0x80)
+ok   (long)r.rax == -ENOSYS
+ok   pt(PTRACE_SETREGS, pid, 0, (unsigned long)&r) == 0
+ok   v == 1234 && errno == 0
+ok   pt(PTRACE_POKEDATA, pid, (unsigned long)&secret, 5678) == 0
+ok   pt(PTRACE_PEEKDATA, pid, (unsigned long)&secret, 0) == 5678
+ok   secret == 1234
+ok   pt(PTRACE_CONT, pid, 0, 0) == 0
+ok   WIFSTOPPED(st) && WSTOPSIG(st) == SIGUSR1
+ok   pt(PTRACE_GETSIGINFO, pid, 0, (unsigned long)&si) == 0
+ok   si.si_signo == SIGUSR1 && si.si_code == SI_TKILL
+ok   pt(PTRACE_CONT, pid, 0, 0) == 0
+ok   WIFSTOPPED(st) && WSTOPSIG(st) == SIGUSR1
+ok   pt(PTRACE_CONT, pid, 0, SIGUSR1) == 0
+ok   WIFSTOPPED(st) && st >> 8 == (SIGTRAP | PTRACE_EVENT_EXIT << 8)
+ok   pt(PTRACE_GETEVENTMSG, pid, 0, (unsigned long)&msg) == 0
+ok   msg == 15 << 8
+ok   pt(PTRACE_CONT, pid, 0, 0) == 0
+ok   WIFEXITED(st) && WEXITSTATUS(st) == 15
+ok   WIFSTOPPED(st) && WSTOPSIG(st) == SIGTRAP
+ok   pt(PTRACE_GETSIGINFO, pid, 0, (unsigned long)&si) == 0
+ok   si.si_signo == SIGTRAP && si.si_code == SI_KERNEL
+ok   (pt(PTRACE_PEEKTEXT, pid, at - 1, 0) & 0xff) == 0xcc
+ok   (pt(PTRACE_PEEKTEXT, pid, at, 0) & 0xffffff) == 0x909090
+ok   ok
+ok   pt(PTRACE_GETSIGINFO, pid, 0, (unsigned long)&si) == 0
+ok   si.si_code == TRAP_TRACE
+ok   pt(PTRACE_POKETEXT, pid, at + 3, (word & ~0xffL) | 0xcc) == 0
+ok   pt(PTRACE_CONT, pid, 0, 0) == 0
+ok   WIFSTOPPED(st) && WSTOPSIG(st) == SIGTRAP
+ok   r.rip == at + 4
+ok   pt(PTRACE_KILL, pid, 0, 0) == 0
+ok   WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL
+ok   WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP
+ok   pt(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACEFORK | PTRACE_O_TRACEEXEC) == 0
+ok   pt(PTRACE_CONT, pid, 0, 0) == 0
+ok   WIFSTOPPED(st) && st >> 8 == (SIGTRAP | PTRACE_EVENT_FORK << 8)
+ok   pt(PTRACE_GETEVENTMSG, pid, 0, (unsigned long)&g) == 0
+ok   WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP
+ok   pt(PTRACE_CONT, g, 0, 0) == 0
+ok   WIFEXITED(st) && WEXITSTATUS(st) == 7
+ok   pt(PTRACE_CONT, pid, 0, 0) == 0
+ok   WIFSTOPPED(st) && st >> 8 == (SIGTRAP | PTRACE_EVENT_EXEC << 8)
+ok   pt(PTRACE_GETEVENTMSG, pid, 0, (unsigned long)&former) == 0
+ok   former == (unsigned long)pid
+ok   pt(PTRACE_CONT, pid, 0, 0) == 0
+ok   WIFEXITED(st) && WEXITSTATUS(st) == 3
+ok   tracer_pid_of(pid) == 0
+ok   pt(PTRACE_ATTACH, pid, 0, 0) == 0
+ok   pt(PTRACE_ATTACH, pid, 0, 0) == -1 && errno == EPERM
+ok   WIFSTOPPED(st) && WSTOPSIG(st) == SIGSTOP
+ok   tracer_pid_of(pid) == getpid()
+ok   pt(PTRACE_GETREGS, pid, 0, (unsigned long)&r) == 0
+ok   r.orig_rax == SYS_read
+ok   pt(PTRACE_DETACH, pid, 0, 0) == 0
+ok   tracer_pid_of(pid) == 0
+ok   pt(PTRACE_GETREGS, pid, 0, (unsigned long)&r) == -1 && errno == ESRCH
+ok   pt(PTRACE_SEIZE, pid, 0, PTRACE_O_TRACEEXIT) == 0
+ok   pt(PTRACE_GETREGS, pid, 0, (unsigned long)&r) == -1 && errno == ESRCH
+ok   pt(PTRACE_INTERRUPT, pid, 0, 0) == 0
+ok   WIFSTOPPED(st) && st >> 8 == (SIGTRAP | PTRACE_EVENT_STOP << 8)
+ok   pt(PTRACE_CONT, pid, 0, 0) == 0
+ok   WIFSTOPPED(st) && st >> 8 == (SIGTRAP | PTRACE_EVENT_EXIT << 8)
+ok   pt(PTRACE_CONT, pid, 0, 0) == 0
+ok   WIFEXITED(st) && WEXITSTATUS(st) == 5
+ok   pt(PTRACE_GETREGS, 999999, 0, 0) == -1 && errno == ESRCH
+PASSED

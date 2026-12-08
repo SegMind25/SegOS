@@ -49,11 +49,27 @@ const SYS_RT_SIGRETURN: u64 = 15;
 #[unsafe(no_mangle)]
 extern "C" fn syscall_dispatch(frame: &mut TrapFrame) {
     x86::enable_interrupts();
-    let nr = frame.rax;
+    let mut nr = frame.rax;
+    let traced = {
+        let task = crate::task::current();
+        let u = task.user().unwrap();
+        u.orig_rax.store(nr, Ordering::Relaxed);
+        let traced = crate::proc::ptrace::syscall_traced(u);
+        if traced {
+            // Syscall-entry stop: the tracer may change the call
+            // (orig_rax; -1 skips it) and its arguments.
+            frame.rax = (-(Errno::ENOSYS.0 as i64)) as u64;
+            crate::proc::ptrace::syscall_stop(u, true);
+            nr = u.orig_rax.load(Ordering::Relaxed);
+        }
+        traced
+    };
     let a = [
         frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9,
     ];
-    let result = {
+    let result = if traced && nr == u64::MAX {
+        Ok(frame.rax)
+    } else {
         let task = crate::proc::current();
         let mm = task.user().unwrap().mm();
         let ctx = Ctx { task, mm };
@@ -68,6 +84,15 @@ extern "C" fn syscall_dispatch(frame: &mut TrapFrame) {
         Ok(v) => v,
         Err(e) => (-(e.0 as i64)) as u64,
     };
+    if traced || nr == 59 {
+        // Syscall-exit stop (also after an execve that PTRACE_SYSCALL
+        // asked for before it).
+        let task = crate::task::current();
+        let u = task.user().unwrap();
+        if crate::proc::ptrace::syscall_traced(u) && !u.exit_pending() {
+            crate::proc::ptrace::syscall_stop(u, false);
+        }
+    }
     // exit, exit_group or a fatal signal: leave now that no reference to
     // the thread or its memory is held on this stack.
     let pending = crate::task::current()
@@ -238,6 +263,7 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
             process::clone(ctx, frame, flags, 0, 0, 0, 0)
         }
         59 => process::execve(ctx, frame, a[0], a[1], a[2]),
+        101 => crate::proc::ptrace::ptrace(ctx.thread(), a[0] as i64, a[1] as i32, a[2], a[3]),
         60 => process::exit(ctx, a[0] as i32),
         231 => process::exit_group(ctx, a[0] as i32),
         61 => process::wait4(ctx, a[0] as i32, a[1], a[2] as u32, a[3]),
