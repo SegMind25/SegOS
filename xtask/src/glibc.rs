@@ -106,6 +106,25 @@ const EXTRA: &[&str] = &[
     "/usr/share/icons/Adwaita/icon-theme.cache",
 ];
 
+/// Directories a package's install script fills (Debian's `ucf` copies
+/// LibreOffice's registry into /etc), with the link that leads to them.
+const GENERATED_DIRS: &[(&str, &str)] = &[(
+    "/usr/lib/libreoffice/share/registry",
+    "/etc/libreoffice/registry",
+)];
+
+/// Every file under `dir`.
+fn files_under(dir: &Path, out: &mut Vec<String>) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let p = e.path();
+        if p.is_dir() {
+            files_under(&p, out);
+        } else {
+            out.push(p.display().to_string());
+        }
+    }
+}
+
 /// Paths not worth the space.
 fn skipped(p: &str) -> bool {
     [
@@ -231,6 +250,11 @@ pub fn add(tree: &Path, extra: &[String]) -> Result<usize, String> {
     }
     files.extend(EXTRA.iter().map(|s| s.to_string()));
     files.extend(extra.iter().cloned());
+    let mut generated = Vec::new();
+    for (_, dir) in GENERATED_DIRS {
+        files_under(Path::new(dir), &mut generated);
+    }
+    files.extend(generated);
     if files.is_empty() {
         eprintln!("xtask: no glibc packages found (not Debian/Ubuntu?): root disk without them");
         return Ok(0);
@@ -291,6 +315,16 @@ pub fn add(tree: &Path, extra: &[String]) -> Result<usize, String> {
     }
     for f in &files {
         copy(f, tree)?;
+    }
+    for (link, dir) in GENERATED_DIRS {
+        let p = tree.join(link.trim_start_matches('/'));
+        if Path::new(dir).is_dir() && std::fs::symlink_metadata(&p).is_err() {
+            if let Some(parent) = p.parent() {
+                std::fs::create_dir_all(parent)
+                    .map_err(|e| format!("{}: {e}", parent.display()))?;
+            }
+            symlink(dir, &p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
     }
     // /lib and /lib64 lead into /usr, as on a merged-/usr Ubuntu; the
     // dynamic linker's well-known path among them.
