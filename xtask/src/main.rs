@@ -848,6 +848,16 @@ fn shell_session(img: &Path) -> Result<(), String> {
             "top=red middle=red bottom=blue",
         ));
     }
+    // Phase 8: LibreOffice Writer, headless, turns a text file into a PDF.
+    if root()
+        .join("target/rootfs/usr/lib/libreoffice/program/soffice.bin")
+        .exists()
+    {
+        slow.push((
+            "cd /tmp && echo 'SegOS writes with LibreOffice' > lo.txt && HOME=/root soffice --headless --convert-to pdf --outdir /tmp lo.txt > /tmp/lo.log 2>&1; head -c 5 /tmp/lo.pdf | sed 's/^%/LO-/'; echo; tail -c 2000 /tmp/lo.log | grep -v '^convert'",
+            "LO-PDF-",
+        ));
+    }
     let mut slow: Vec<(&str, &str, u64)> = slow.into_iter().map(|(c, w)| (c, w, 900)).collect();
     // Phase 8: Arch Linux in a chroot: pacman's keyring, a full upgrade
     // and base-devel from the build machine's mirror, then makepkg and

@@ -70,6 +70,24 @@ const PACKAGES: &[&str] = &[
     // Phase 8: sound (libasound comes with Firefox's libraries).
     "alsa-utils",
     "libasound2-data",
+    // Phase 8: LibreOffice Writer (its plug-in libraries are ELF files in
+    // these packages, so `ldd` finds what they load).
+    "libreoffice-core",
+    "libreoffice-common",
+    "libreoffice-writer",
+    "libreoffice-gtk3",
+    "libreoffice-style-colibre",
+    "libreoffice-uiconfig-common",
+    "libreoffice-uiconfig-writer",
+    "ure",
+    "uno-libs-private",
+    "libuno-cppu3t64",
+    "libuno-cppuhelpergcc3-3t64",
+    "libuno-purpenvhelpergcc3-3t64",
+    "libuno-sal3t64",
+    "libuno-salhelpergcc3-3t64",
+    "fonts-liberation",
+    "fonts-opensymbol",
 ];
 
 /// Files no package lists (generated at install time) but programs need.
