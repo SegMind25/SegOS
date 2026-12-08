@@ -6,7 +6,6 @@
 //! step across cores; older ones would need the HPET instead.
 
 use crate::abi::KResult;
-use crate::hal::apic::HZ;
 use crate::sync::SpinLock;
 use crate::task::Task;
 use crate::task::wait::WaitQueue;
@@ -14,6 +13,8 @@ use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
+/// Nanoseconds of timer ticks so far (the clock before the TSC is
+/// calibrated; ticks change length with the tick rate).
 static TICKS: AtomicU64 = AtomicU64::new(0);
 static TSC_HZ: AtomicU64 = AtomicU64::new(0);
 static TSC_BOOT: AtomicU64 = AtomicU64::new(0);
@@ -27,7 +28,7 @@ static TIMERS: SpinLock<Vec<(u64, Arc<Task>)>> = SpinLock::new(Vec::new());
 
 /// Called by the bootstrap CPU's timer interrupt.
 pub fn tick() {
-    TICKS.fetch_add(1, Ordering::Relaxed);
+    TICKS.fetch_add(NS_PER_SEC / crate::hal::apic::tick_hz(), Ordering::Relaxed);
     let now = monotonic_ns();
     let mut due = Vec::new();
     {
@@ -90,7 +91,7 @@ pub(crate) fn set_tsc_hz(hz: u64, now: u64) {
 pub fn monotonic_ns() -> u64 {
     let hz = TSC_HZ.load(Ordering::Relaxed);
     if hz == 0 {
-        return TICKS.load(Ordering::Relaxed) * (NS_PER_SEC / HZ);
+        return TICKS.load(Ordering::Relaxed);
     }
     let delta = crate::hal::x86::rdtsc().saturating_sub(TSC_BOOT.load(Ordering::Relaxed));
     (delta as u128 * NS_PER_SEC as u128 / hz as u128) as u64

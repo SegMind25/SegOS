@@ -71,6 +71,19 @@ pub const fn last_usable(sectors: u64) -> u64 {
 /// Writes the protective MBR and both GPTs into `disk` (the whole image).
 pub fn write(disk: &mut [u8], disk_guid: [u8; 16], parts: &[Partition]) -> Result<(), String> {
     let sectors = disk.len() as u64 / SECTOR;
+    write_with(sectors, disk_guid, parts, |off, data| {
+        disk[off..off + data.len()].copy_from_slice(data)
+    })
+}
+
+/// The same tables for a disk of `sectors` sectors that is not in memory:
+/// `put(offset, bytes)` is called for each piece to write.
+pub fn write_with(
+    sectors: u64,
+    disk_guid: [u8; 16],
+    parts: &[Partition],
+    mut put: impl FnMut(usize, &[u8]),
+) -> Result<(), String> {
     let last = sectors - 1;
     if parts.len() > ENTRIES as usize {
         return Err("too many partitions".into());
@@ -85,7 +98,7 @@ pub fn write(disk: &mut [u8], disk_guid: [u8; 16], parts: &[Partition]) -> Resul
     }
 
     // Protective MBR: one partition of type 0xEE covering the disk.
-    let mbr = &mut disk[..SECTOR as usize];
+    let mut mbr = [0u8; SECTOR as usize];
     let e = &mut mbr[446..462];
     e[0] = 0x00; // not active
     e[1..4].copy_from_slice(&[0x00, 0x02, 0x00]); // CHS of LBA 1
@@ -95,6 +108,7 @@ pub fn write(disk: &mut [u8], disk_guid: [u8; 16], parts: &[Partition]) -> Resul
     e[12..16].copy_from_slice(&((sectors - 1).min(u32::MAX as u64) as u32).to_le_bytes());
     mbr[510] = 0x55;
     mbr[511] = 0xaa;
+    put(0, &mbr);
 
     // Partition entry array (identical copies before and after the data).
     let mut array = vec![0u8; (ENTRIES * ENTRY_SIZE) as usize];
@@ -132,10 +146,10 @@ pub fn write(disk: &mut [u8], disk_guid: [u8; 16], parts: &[Partition]) -> Resul
     };
     let at = |lba: u64| (lba * SECTOR) as usize;
     let backup_array = last - ARRAY_SECTORS;
-    disk[at(1)..at(1) + 92].copy_from_slice(&header(1, last, 2));
-    disk[at(2)..at(2) + array.len()].copy_from_slice(&array);
-    disk[at(backup_array)..at(backup_array) + array.len()].copy_from_slice(&array);
-    disk[at(last)..at(last) + 92].copy_from_slice(&header(last, 1, backup_array));
+    put(at(1), &header(1, last, 2));
+    put(at(2), &array);
+    put(at(backup_array), &array);
+    put(at(last), &header(last, 1, backup_array));
     Ok(())
 }
 

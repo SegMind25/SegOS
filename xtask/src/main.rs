@@ -13,6 +13,7 @@ mod fat;
 mod firefox;
 mod glibc;
 mod gpt;
+mod iso;
 mod nettest;
 mod userland;
 
@@ -28,6 +29,9 @@ usage: cargo xtask <command> [options]
 commands:
   build     build segboot and the kernel
   image     build and write a bootable disk image (target/segos.img)
+  iso       build the live and install disc (target/segos.iso): boots as
+            a CD/DVD or written to a USB stick, runs the desktop and the
+            installer
   run       build the image and boot it in QEMU (serial on this terminal)
   test      check the userland tests on this Linux machine, boot the kernel
             test suite in QEMU, then boot SegOS and type commands into its
@@ -76,6 +80,7 @@ fn main() -> ExitCode {
     let result = parse_opts(&args[1..]).and_then(|opts| match cmd.as_str() {
         "build" => build_all(&opts, false).map(|_| ()),
         "image" => image(&opts, false).map(|img| println!("{}", img.display())),
+        "iso" => iso(&opts).map(|iso| println!("{}", iso.display())),
         "run" => image(&opts, false).and_then(|img| run(&img, &opts)),
         "test" => userland::build()
             .and_then(|u| userland::check_on_host(&u))
@@ -286,18 +291,8 @@ fn root_disk(u: &userland::Userland) -> Result<PathBuf, String> {
     if copied > 0 {
         eprintln!("xtask: root disk: {copied} files of Ubuntu's glibc userland");
     }
-    // Room for the files, ext4's own structures, and some to spare.
-    let mib = (glibc::tree_size(&tree) / (1 << 20)) * 5 / 4 + 96;
-    let root_sectors = mib * 1024 * 1024 / gpt::SECTOR;
     let part = target.join("rootfs.ext4");
-    let _ = std::fs::remove_file(&part);
-    status(
-        Command::new("mke2fs")
-            .args(["-q", "-F", "-t", "ext4", "-L", "segos-root", "-d"])
-            .arg(&tree)
-            .arg(&part)
-            .arg(format!("{}k", root_sectors * gpt::SECTOR / 1024)),
-    )?;
+    let root_sectors = make_ext4(&tree, &part, 96)?;
     let fs = read(&part)?;
     let sector = gpt::SECTOR as usize;
     let mut disk = vec![0u8; (ROOT_FIRST_LBA + root_sectors + 2048) as usize * sector];
@@ -318,6 +313,65 @@ fn root_disk(u: &userland::Userland) -> Result<PathBuf, String> {
     std::fs::write(&path, disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     let _ = std::fs::remove_file(&part);
     Ok(path)
+}
+
+/// Makes the ext4 image `out` holding `tree`, with room for its files,
+/// ext4's own structures and `spare_mib` more; returns its size in
+/// sectors.
+fn make_ext4(tree: &Path, out: &Path, spare_mib: u64) -> Result<u64, String> {
+    let mib = (glibc::tree_size(tree) / (1 << 20)) * 5 / 4 + spare_mib;
+    let sectors = mib * 1024 * 1024 / gpt::SECTOR;
+    let _ = std::fs::remove_file(out);
+    status(
+        Command::new("mke2fs")
+            .args(["-q", "-F", "-t", "ext4", "-L", "segos-root", "-d"])
+            .arg(tree)
+            .arg(out)
+            .arg(format!("{}k", sectors * gpt::SECTOR / 1024)),
+    )?;
+    Ok(sectors)
+}
+
+/// `target/segos.iso`: the live and install disc (see iso.rs). Its root
+/// file system is the root disk's tree marked as live (/etc/segos-live:
+/// /init starts the desktop and the installer) with the installer in
+/// the launcher.
+fn iso(opts: &Opts) -> Result<PathBuf, String> {
+    let img = image(opts, false)?;
+    let target = root().join("target");
+    let tree = target.join("rootfs");
+    let live = tree.join("etc/segos-live");
+    let apps = tree.join("etc/segdesk/apps");
+    let normal_apps = std::fs::read_to_string(&apps).map_err(|e| e.to_string())?;
+    std::fs::write(&live, "SegOS live system\n").map_err(|e| e.to_string())?;
+    std::fs::write(
+        &apps,
+        format!(
+            "{}Install SegOS | seginstall | Put SegOS on this computer's disk\n",
+            normal_apps
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    let ext4 = target.join("live.ext4");
+    // Room for what the live session writes before /tmp and /run hold it.
+    let made = make_ext4(&tree, &ext4, 64);
+    let _ = std::fs::remove_file(&live);
+    std::fs::write(&apps, normal_apps).map_err(|e| e.to_string())?;
+    made?;
+    let root_len = std::fs::metadata(&ext4).map_err(|e| e.to_string())?.len();
+    let out = target.join("segos.iso");
+    iso::write(
+        &out,
+        (&img, ESP_FIRST_LBA * gpt::SECTOR, ESP_SECTORS * gpt::SECTOR),
+        (&ext4, 0, root_len),
+        [
+            gpt::random_guid(random_bytes()),
+            gpt::random_guid(random_bytes()),
+            gpt::random_guid(random_bytes()),
+        ],
+    )?;
+    let _ = std::fs::remove_file(&ext4);
+    Ok(out)
 }
 
 fn qemu(img: &Path) -> Command {

@@ -388,6 +388,10 @@ pub fn root(root: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> {
             ("stat".into(), file(INO_BASE | 10, me, stat)),
             ("cmdline".into(), file(INO_BASE | 11, me, || "\n".into())),
             (
+                "partitions".into(),
+                file(INO_BASE | 40, me, crate::block::proc_partitions)
+            ),
+            (
                 "net".into(),
                 GenDir::create(INO_BASE | 12, Arc::downgrade(me), |net| {
                     alloc::vec![
@@ -435,6 +439,7 @@ fn sys_dir(proc_dir: &Arc<dyn Inode>) -> Arc<dyn Inode> {
                 use crate::ipc::{SHMALL, SHMMAX, SHMMNI};
                 alloc::vec![
                     ("hostname".into(), uts_file(INO_BASE | 19, k, false)),
+                    ("segos_gaming".into(), gaming_file(INO_BASE | 41, k)),
                     ("domainname".into(), uts_file(INO_BASE | 20, k, true)),
                     (
                         "osrelease".into(),
@@ -509,6 +514,38 @@ fn uts_file(ino: u64, parent: &Arc<dyn Inode>, domain: bool) -> Arc<dyn Inode> {
             let line = data.split(|&b| b == b'\n').next().unwrap_or(&[]);
             let name = &line[..line.len().min(crate::proc::ns::UTS_LEN)];
             crate::proc::ns::current_uts().set(domain, name, &caller_user_ns()?)?;
+            Ok(data.len())
+        }),
+        parent: Arc::downgrade(parent),
+    })
+}
+
+/// `/proc/sys/kernel/segos_gaming`: 1 while gaming mode is on (see
+/// gaming.rs); root writes 1 or 0.
+fn gaming_file(ino: u64, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
+    Arc::new(RwFile {
+        ino,
+        generate: Box::new(|| {
+            if crate::gaming::enabled() {
+                b"1\n".to_vec()
+            } else {
+                b"0\n".to_vec()
+            }
+        }),
+        write: Box::new(|off, data| {
+            if off != 0 {
+                return Ok(data.len());
+            }
+            let t = crate::task::current();
+            let u = t.user().ok_or(Errno::EPERM)?;
+            if !crate::proc::cred::capable(u, crate::proc::cred::CAP_SYS_ADMIN) {
+                return Err(Errno::EPERM);
+            }
+            match data.first() {
+                Some(b'1') => crate::gaming::set(true),
+                Some(b'0') => crate::gaming::set(false),
+                _ => return Err(Errno::EINVAL),
+            }
             Ok(data.len())
         }),
         parent: Arc::downgrade(parent),

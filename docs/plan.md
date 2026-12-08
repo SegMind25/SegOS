@@ -411,17 +411,24 @@ Not yet: GPU acceleration beyond virtio-gpu 2D (virgl/3D, AMD/Intel).
 
 The demo: Firefox and Chromium run on the Wayland desktop.
 
-1. **GPU** (`drivers/virtio_gpu.rs` + `drm.rs`, partly done): 2D scanout on
+1. **GPU** (`drivers/virtio_gpu.rs` + `drm.rs`, 2D done): 2D scanout on
    virtio-gpu — the driver takes the device through the virtio 1.x PCI
-   handshake, sets up the control queue, and turns a dumb buffer into a
-   resource with its physical frames as backing (`RESOURCE_CREATE_2D`,
-   `RESOURCE_ATTACH_BACKING`, `SET_SCANOUT`, `RESOURCE_FLUSH`). `drm.rs` uses
-   it as the present backend when the device exists, falling back to the
-   firmware framebuffer otherwise. Atomic KMS and dma-buf are done (above).
-   Not yet: 3D (virgl), hardware cursors over the virtio-gpu cursor queue,
-   and real AMD/Intel GPUs. Local QEMU has no virtio-gpu device, so only the
-   command layouts are covered by kernel tests; the device path is not
-   exercised here.
+   handshake, sets up the control and cursor queues, and turns a dumb
+   buffer into a resource with its physical frames as backing
+   (`RESOURCE_CREATE_2D`, `RESOURCE_ATTACH_BACKING`, `SET_SCANOUT`,
+   `TRANSFER_TO_HOST_2D`, `RESOURCE_FLUSH`). Every command starts with the
+   24-byte `virtio_gpu_ctrl_hdr`; QEMU silently drops a command with a
+   shorter header, which is what kept the first version from ever getting
+   an answer. `drm.rs` uses it as the present backend when the device
+   exists, falling back to the firmware framebuffer otherwise; on a
+   machine whose only display is virtio-gpu (OVMF then offers no linear
+   framebuffer) `/dev/dri/card0` takes the GPU's mode. The DRM cursor
+   plane goes to the device's cursor queue (`UPDATE_CURSOR`, `MOVE_CURSOR`)
+   and the text console stays on screen as a resource while no DRM program
+   shows a picture. `cargo xtask test` boots SegOS once with
+   `-vga none -device virtio-gpu-pci`, checks drmtest's frame with a
+   screendump and the cursor with QEMU's `virtio_gpu_update_cursor` trace.
+   Not yet: 3D (virgl) and real AMD/Intel GPUs.
 2. **What browsers need**: seccomp-BPF, `inotify`, user, PID, network,
    mount, UTS and IPC namespaces, `/dev/shm` and System V shared memory,
    fontconfig, a D-Bus session bus, `chroot` and CLONE_FS (all done,

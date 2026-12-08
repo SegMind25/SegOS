@@ -36,9 +36,13 @@ pub fn add(tree: &Path) -> Result<(), String> {
     let dest = tree.join("usr/bin");
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
     std::fs::copy(&bin, dest.join("segdesk")).map_err(|e| format!("{}: {e}", bin.display()))?;
-    let term = dest.join("segterm");
-    let _ = std::fs::remove_file(&term);
-    std::os::unix::fs::symlink("segdesk", &term).map_err(|e| e.to_string())?;
+    // The terminal, the installer and the gaming switch are the same
+    // program under other names.
+    for name in ["segterm", "seginstall", "segos-gamemode"] {
+        let link = dest.join(name);
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink("segdesk", &link).map_err(|e| e.to_string())?;
+    }
     let etc = tree.join("etc/segdesk");
     std::fs::create_dir_all(&etc).map_err(|e| e.to_string())?;
     std::fs::write(etc.join("apps"), APPS).map_err(|e| e.to_string())?;

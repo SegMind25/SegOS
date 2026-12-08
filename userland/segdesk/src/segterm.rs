@@ -39,16 +39,16 @@ unsafe extern "C" {
 }
 
 /// The Wayland connection.
-struct Wl {
-    sock: UnixStream,
-    next: u32,
-    out: Vec<u8>,
-    inbuf: Vec<u8>,
-    fds: Vec<i32>,
+pub(crate) struct Wl {
+    pub(crate) sock: UnixStream,
+    pub(crate) next: u32,
+    pub(crate) out: Vec<u8>,
+    pub(crate) inbuf: Vec<u8>,
+    pub(crate) fds: Vec<i32>,
 }
 
 impl Wl {
-    fn connect() -> io::Result<Wl> {
+    pub(crate) fn connect() -> io::Result<Wl> {
         let dir = std::env::var("XDG_RUNTIME_DIR").unwrap_or("/run/user/0".into());
         let name = std::env::var("WAYLAND_DISPLAY").unwrap_or("wayland-0".into());
         let path = if name.starts_with('/') {
@@ -64,14 +64,14 @@ impl Wl {
             fds: Vec::new(),
         })
     }
-    fn id(&mut self) -> u32 {
+    pub(crate) fn id(&mut self) -> u32 {
         self.next += 1;
         self.next - 1
     }
-    fn send(&mut self, e: Event) {
+    pub(crate) fn send(&mut self, e: Event) {
         self.out.extend_from_slice(&e.finish());
     }
-    fn flush(&mut self, fds: &[i32]) -> io::Result<()> {
+    pub(crate) fn flush(&mut self, fds: &[i32]) -> io::Result<()> {
         let fd = self.sock.as_raw_fd();
         let mut at = 0;
         let mut first = true;
@@ -97,7 +97,7 @@ impl Wl {
         Ok(())
     }
     /// Reads what arrived; Ok(false) when the desktop went away.
-    fn read(&mut self) -> io::Result<bool> {
+    pub(crate) fn read(&mut self) -> io::Result<bool> {
         let mut buf = [0u8; 8192];
         match sys::recv_with_fds(self.sock.as_raw_fd(), &mut buf, &mut self.fds) {
             Ok(0) => Ok(false),
@@ -718,7 +718,7 @@ fn outline(c: &mut Canvas, r: Rect, color: u32) {
     c.fill(Rect::new(r.x + r.w - 1, r.y, 1, r.h), color);
 }
 
-fn memfd(len: usize) -> io::Result<RawFd> {
+pub(crate) fn memfd(len: usize) -> io::Result<RawFd> {
     let fd = sys::memfd_with(&[])?;
     let f = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
     f.set_len(len as u64)?;
@@ -727,7 +727,7 @@ fn memfd(len: usize) -> io::Result<RawFd> {
 
 /// What a key sends (a US keyboard), with the modifiers' mask (Shift 1,
 /// Caps Lock 2, Control 4, Alt 8).
-fn key_bytes(key: u32, mods: u32, app_cursor: bool) -> Vec<u8> {
+pub(crate) fn key_bytes(key: u32, mods: u32, app_cursor: bool) -> Vec<u8> {
     let shift = mods & 1 != 0;
     let caps = mods & 2 != 0;
     let ctrl = mods & 4 != 0;

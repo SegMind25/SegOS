@@ -10,8 +10,12 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub const TIMER_VECTOR: u8 = 0x20;
 pub const SPURIOUS_VECTOR: u8 = 0xff;
-/// Timer interrupts per second, per CPU.
+/// Timer interrupts per second, per CPU, at boot; also the clock tick
+/// programs see (`AT_CLKTCK`, `times`), which never changes.
 pub const HZ: u64 = 100;
+/// The tick rate gaming mode switches to: timers and sleeps wake within
+/// a millisecond, and real-time threads preempt others that soon.
+pub const FAST_HZ: u64 = 1000;
 
 const MMIO_VIRT: u64 = 0xffff_e000_0000_0000;
 
@@ -33,6 +37,40 @@ const DIVIDE_BY_16: u32 = 0x3;
 static BASE: AtomicU64 = AtomicU64::new(0);
 /// Timer counts per tick at divide-by-16, measured on the BSP.
 static COUNTS_PER_TICK: AtomicU32 = AtomicU32::new(0);
+/// Timer counts per 10 ms (the measurement).
+static PER_10MS: AtomicU32 = AtomicU32::new(0);
+/// The tick rate now (see `set_tick_hz`).
+static TICK_HZ: AtomicU64 = AtomicU64::new(HZ);
+/// What each CPU's timer was last programmed with, by CPU index.
+static PROGRAMMED: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+
+/// The timer's rate now.
+pub fn tick_hz() -> u64 {
+    TICK_HZ.load(Ordering::Relaxed)
+}
+
+/// Changes every CPU's timer to `hz` interrupts a second (each CPU takes
+/// the new rate at its next tick).
+pub fn set_tick_hz(hz: u64) {
+    let hz = hz.clamp(HZ, 2000);
+    let per = PER_10MS.load(Ordering::Relaxed) as u64;
+    if per == 0 {
+        return;
+    }
+    COUNTS_PER_TICK.store((per * 100 / hz).max(1) as u32, Ordering::Relaxed);
+    TICK_HZ.store(hz, Ordering::Relaxed);
+}
+
+/// Called on each timer interrupt: reprograms this CPU's timer if the
+/// rate changed.
+pub fn retune(cpu: usize) {
+    let want = COUNTS_PER_TICK.load(Ordering::Relaxed);
+    if let Some(p) = PROGRAMMED.get(cpu)
+        && p.swap(want, Ordering::Relaxed) != want
+    {
+        write(REG_TIMER_INIT, want);
+    }
+}
 
 fn read(reg: u32) -> u32 {
     unsafe { ((BASE.load(Ordering::Relaxed) + reg as u64) as *const u32).read_volatile() }
@@ -69,6 +107,7 @@ pub fn init_bsp() {
     enable_this_cpu();
 
     let per_10ms = calibrate_10ms();
+    PER_10MS.store(per_10ms, Ordering::Relaxed);
     let per_tick = (per_10ms as u64 * 100 / HZ) as u32;
     COUNTS_PER_TICK.store(per_tick, Ordering::Relaxed);
     crate::info!(
@@ -89,7 +128,11 @@ pub fn init_ap() {
 fn start_timer() {
     write(REG_TIMER_DIVIDE, DIVIDE_BY_16);
     write(REG_LVT_TIMER, TIMER_VECTOR as u32 | TIMER_PERIODIC);
-    write(REG_TIMER_INIT, COUNTS_PER_TICK.load(Ordering::Relaxed));
+    let count = COUNTS_PER_TICK.load(Ordering::Relaxed);
+    write(REG_TIMER_INIT, count);
+    if let Some(p) = PROGRAMMED.get(super::percpu::this_cpu().index as usize) {
+        p.store(count, Ordering::Relaxed);
+    }
 }
 
 const PIT_HZ: u64 = 1_193_182;

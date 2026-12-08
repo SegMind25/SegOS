@@ -1,4 +1,6 @@
-//! The scheduler: round-robin over one shared run queue, preemptive.
+//! The scheduler: round-robin over one shared run queue, preemptive, with
+//! real-time (SCHED_FIFO/SCHED_RR) threads ahead of the rest and
+//! SCHED_IDLE ones behind.
 //!
 //! Each CPU runs its current task until it blocks, exits, yields, or the
 //! timer interrupt preempts it (every tick, 1/HZ s). A per-CPU idle task
@@ -18,7 +20,68 @@ use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use core::sync::atomic::Ordering;
 
-static RUN_QUEUE: SpinLock<VecDeque<Arc<Task>>> = SpinLock::new(VecDeque::new());
+/// The ready tasks, by class: real-time (SCHED_FIFO and SCHED_RR, the
+/// highest priority first), normal, and SCHED_IDLE (only when nothing
+/// else is ready).
+struct Queues {
+    rt: VecDeque<Arc<Task>>,
+    normal: VecDeque<Arc<Task>>,
+    idle: VecDeque<Arc<Task>>,
+    /// Real-time picks in a row while normal tasks waited: after 19 the
+    /// next pick is a normal task, so real-time threads get at most 95%
+    /// of the CPU, as Linux's sched_rt_runtime_us does by default.
+    rt_streak: u32,
+}
+
+static RUN_QUEUE: SpinLock<Queues> = SpinLock::new(Queues {
+    rt: VecDeque::new(),
+    normal: VecDeque::new(),
+    idle: VecDeque::new(),
+    rt_streak: 0,
+});
+
+const SCHED_FIFO: u64 = 1;
+const SCHED_RR: u64 = 2;
+const SCHED_IDLE: u64 = 5;
+
+/// A task's real-time priority (1..=99), 0 for a normal one, or -1 for
+/// SCHED_IDLE.
+fn rt_priority(t: &Task) -> i32 {
+    let Some(u) = t.user() else { return 0 };
+    let v = u.sched.load(Ordering::Relaxed);
+    match v & 0xff {
+        SCHED_FIFO | SCHED_RR => (v >> 32) as i32,
+        SCHED_IDLE => -1,
+        _ => 0,
+    }
+}
+
+impl Queues {
+    fn push(&mut self, t: Arc<Task>) {
+        match rt_priority(&t) {
+            p if p > 0 => self.rt.push_back(t),
+            0 => self.normal.push_back(t),
+            _ => self.idle.push_back(t),
+        }
+    }
+
+    fn pop(&mut self) -> Option<Arc<Task>> {
+        if !self.rt.is_empty() && (self.rt_streak < 19 || self.normal.is_empty()) {
+            // The first of the highest priority (FIFO among equals).
+            let (mut best, mut at) = (0, 0);
+            for (i, t) in self.rt.iter().enumerate() {
+                let p = rt_priority(t);
+                if p > best {
+                    (best, at) = (p, i);
+                }
+            }
+            self.rt_streak += 1;
+            return self.rt.remove(at);
+        }
+        self.rt_streak = 0;
+        self.normal.pop_front().or_else(|| self.idle.pop_front())
+    }
+}
 
 core::arch::global_asm!(
     ".section .text",
@@ -113,7 +176,7 @@ pub fn init_cpu() {
     cpu.idle.call_once(|| idle.clone());
     unsafe { *cpu.current.get() = Some(idle) };
     if cpu.index == 0 {
-        RUN_QUEUE.lock().reserve(64);
+        RUN_QUEUE.lock().normal.reserve(64);
     }
 }
 
@@ -131,7 +194,7 @@ pub fn spawn(f: impl FnOnce() + Send + 'static) -> Arc<Task> {
 
 pub(super) fn spawn_task(task: Task) -> Arc<Task> {
     let task = Arc::new(task);
-    RUN_QUEUE.lock().push_back(task.clone());
+    RUN_QUEUE.lock().push(task.clone());
     task
 }
 
@@ -150,7 +213,7 @@ pub fn try_current() -> Option<Arc<Task>> {
 
 /// Puts a blocked or new task on the run queue.
 pub(crate) fn make_ready(task: Arc<Task>) {
-    RUN_QUEUE.lock().push_back(task);
+    RUN_QUEUE.lock().push(task);
 }
 
 /// Called from the timer interrupt.
@@ -174,9 +237,9 @@ pub fn schedule() {
     let next = {
         let mut q = RUN_QUEUE.lock();
         if !cur_is_idle && cur.cas_state(State::Running, State::Ready) {
-            q.push_back(cur.clone());
+            q.push(cur.clone());
         }
-        match q.pop_front() {
+        match q.pop() {
             Some(t) => t,
             None if cur_is_idle => idle.clone(),
             // A blocked or dead task cannot continue; a woken one (Ready,

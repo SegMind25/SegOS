@@ -260,6 +260,7 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
             let cpu = super::percpu::this_cpu();
             cpu.ticks
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            super::apic::retune(cpu.index as usize);
             if cpu.index == 0 {
                 crate::time::tick();
             }

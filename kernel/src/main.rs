@@ -19,6 +19,7 @@ mod drivers;
 mod drm;
 mod font;
 mod fs;
+mod gaming;
 mod hal;
 mod input;
 mod ipc;

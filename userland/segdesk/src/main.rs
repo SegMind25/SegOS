@@ -5,13 +5,17 @@
 //!     segdesk [--socket NAME] [--log] [--run CMD]...
 //!     segdesk --snapshot FILE.png [WxH]   (draw the shell, no screen)
 //!     segterm [-e COMMAND...]   (or segdesk --term: the terminal)
+//!     seginstall [--list | --auto DISK [NAME]]   (the installer)
+//!     segos-gamemode on | off | status | run COMMAND...
 
 mod apps;
 mod desk;
 mod drm;
 mod font;
+mod gamemode;
 mod gfx;
 mod input;
+mod installer;
 mod png;
 mod proto;
 mod segterm;
@@ -34,6 +38,14 @@ fn main() {
     let name = args
         .first()
         .map_or("", |a| a.rsplit('/').next().unwrap_or(a));
+    if name == "seginstall" || args.get(1).is_some_and(|a| a == "--install") {
+        installer::main(&args);
+        return;
+    }
+    if name == "segos-gamemode" {
+        gamemode::main(&args);
+        return;
+    }
     if name == "segterm" || args.get(1).is_some_and(|a| a == "--term") {
         segterm::main(&args);
         return;

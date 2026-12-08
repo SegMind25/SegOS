@@ -53,7 +53,8 @@ enum Key {
 struct Waiter {
     woken: AtomicBool,
     bitset: u32,
-    queue: WaitQueue,
+    /// Shared by the waiters of one `futex_waitv`.
+    queue: Arc<WaitQueue>,
     /// Changed (by requeue) only with `TABLE` held.
     key: SpinLock<Key>,
 }
@@ -170,7 +171,7 @@ fn wait(
     let w = Arc::new(Waiter {
         woken: AtomicBool::new(false),
         bitset,
-        queue: WaitQueue::new(),
+        queue: Arc::new(WaitQueue::new()),
         key: SpinLock::new(k),
     });
     TABLE.lock().entry(k).or_default().push_back(w.clone());
@@ -414,5 +415,99 @@ pub fn exit_robust_list(mm: &AddressSpace, head: u64, tid: u32) {
     }
     if pending != 0 {
         handle_death(mm, pending.wrapping_add(offset as u64), tid, true);
+    }
+}
+
+/// `futex_waitv(waiters, nr, flags, timeout, clockid)` (Linux 5.16): waits
+/// until any of up to 128 futexes is woken, each with the value it must
+/// still hold. Returns the index of a woken one. Wine and Proton's
+/// "fsync" build their Windows wait-for-multiple-objects on it.
+pub fn futex_waitv(
+    mm: &AddressSpace,
+    waiters: u64,
+    nr: u32,
+    flags: u32,
+    timeout: u64,
+    clockid: u32,
+) -> KResult<u64> {
+    const FUTEX2_SIZE_MASK: u32 = 3;
+    const FUTEX2_SIZE_U32: u32 = 2;
+    const FUTEX2_PRIVATE: u32 = 128;
+    const CLOCK_REALTIME: u32 = 0;
+    const CLOCK_MONOTONIC: u32 = 1;
+    if flags != 0 || nr == 0 || nr > 128 || waiters == 0 {
+        return Err(Errno::EINVAL);
+    }
+    let deadline = if timeout != 0 {
+        if clockid != CLOCK_REALTIME && clockid != CLOCK_MONOTONIC {
+            return Err(Errno::EINVAL);
+        }
+        deadline(mm, timeout, true, clockid == CLOCK_REALTIME)?
+    } else {
+        None
+    };
+    // struct futex_waitv { u64 val; u64 uaddr; u32 flags; u32 reserved; }
+    let mut list = alloc::vec::Vec::with_capacity(nr as usize);
+    for i in 0..nr as u64 {
+        let e: [u64; 3] = mm.read(waiters + i * 24)?;
+        let (val, addr, f) = (e[0], e[1], e[2] as u32);
+        let reserved = (e[2] >> 32) as u32;
+        if reserved != 0
+            || f & !(FUTEX2_SIZE_MASK | FUTEX2_PRIVATE) != 0
+            || f & FUTEX2_SIZE_MASK != FUTEX2_SIZE_U32
+            || val > u32::MAX as u64
+        {
+            return Err(Errno::EINVAL);
+        }
+        list.push((addr, val as u32, key(mm, addr, f & FUTEX2_PRIVATE != 0)?));
+    }
+    let queue = Arc::new(WaitQueue::new());
+    let ws: alloc::vec::Vec<Arc<Waiter>> = list
+        .iter()
+        .map(|&(_, _, k)| {
+            Arc::new(Waiter {
+                woken: AtomicBool::new(false),
+                bitset: FUTEX_BITSET_MATCH_ANY,
+                queue: queue.clone(),
+                key: SpinLock::new(k),
+            })
+        })
+        .collect();
+    {
+        let mut t = TABLE.lock();
+        for w in &ws {
+            t.entry(*w.key.lock()).or_default().push_back(w.clone());
+        }
+    }
+    let any = || ws.iter().any(|w| w.woken.load(Ordering::Acquire));
+    let mut result = Ok(());
+    for &(addr, val, _) in &list {
+        match mm.read::<u32>(addr) {
+            Err(e) => result = Err(e),
+            Ok(cur) if cur != val => result = Err(Errno::EAGAIN),
+            Ok(_) => continue,
+        }
+        break;
+    }
+    if result.is_ok() {
+        let _timer = deadline.map(crate::time::wake_at);
+        let timed_out = || deadline.is_some_and(|d| crate::time::monotonic_ns() >= d);
+        result = match queue.wait_interruptible(|| any() || timed_out()) {
+            Ok(()) if any() => Ok(()),
+            Ok(()) => Err(Errno::ETIMEDOUT),
+            Err(_) if deadline.is_some() => Err(Errno::EINTR),
+            Err(e) => Err(e),
+        };
+    }
+    // Leave every queue; a waiter a waker already took was woken.
+    let mut first_woken = None;
+    for (i, w) in ws.iter().enumerate() {
+        if !dequeue(w) && first_woken.is_none() {
+            first_woken = Some(i);
+        }
+    }
+    match first_woken {
+        Some(i) => Ok(i as u64),
+        None => result.map(|()| 0),
     }
 }

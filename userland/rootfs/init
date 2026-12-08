@@ -11,6 +11,15 @@ if [ -d /run ]; then
 	printf 'I:1\nE:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\nG:seat\nQ:seat\n' > /run/udev/data/c13:65
 	printf 'I:1\nE:ID_SEAT=seat0\nG:seat\nG:master-of-seat\nQ:seat\nQ:master-of-seat\n' > /run/udev/data/c226:0
 fi
+[ -r /etc/hostname ] && hostname "$(cat /etc/hostname)" 2>/dev/null
+# The live disc starts the desktop with the installer; an installed
+# system starts the desktop (the console keeps a shell either way).
+if [ -e /etc/segos-live ] && [ ! -e /etc/segos-installed ] && [ -e /dev/dri/card0 ]; then
+	segdesk --run seginstall > /tmp/segdesk.log 2>&1 &
+elif [ -e /etc/segos-desktop ] && [ -e /dev/dri/card0 ]; then
+	[ -e /etc/segos-gaming ] && segos-gamemode on > /dev/null 2>&1
+	segdesk > /tmp/segdesk.log 2>&1 &
+fi
 cat /etc/motd
 while true; do
 	/bin/sh -l

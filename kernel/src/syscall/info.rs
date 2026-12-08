@@ -690,7 +690,10 @@ pub fn sched_priority_limit(policy: u32, max: bool) -> KResult<u64> {
 /// `sched_rr_get_interval(tid, ts)`: the scheduler's 10 ms tick.
 pub fn sched_rr_get_interval(ctx: &Ctx, tid: u32, ts: u64) -> KResult<u64> {
     sched_target(ctx, tid)?;
-    ctx.mm().write(ts, &[0i64, 10_000_000])?;
+    ctx.mm().write(
+        ts,
+        &[0i64, (NS_PER_SEC / crate::hal::apic::tick_hz()) as i64],
+    )?;
     Ok(0)
 }
 

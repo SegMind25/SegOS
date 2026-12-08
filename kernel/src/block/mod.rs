@@ -149,6 +149,26 @@ pub fn register_disk(disk: Arc<dyn BlockDevice>, major: u32, minor_base: u32) {
         if disk.read_only() { ", read-only" } else { "" }
     );
     add(disk.clone());
+    DISKS.lock().push((disk.name().into(), major, minor_base));
+    scan_partitions(&disk, major, minor_base);
+}
+
+/// The whole disks: name, major, first minor.
+static DISKS: SpinLock<Vec<(alloc::string::String, u32, u32)>> = SpinLock::new(Vec::new());
+
+/// The name of `disk`'s partition `n` (Linux puts a "p" after names that
+/// end in a digit).
+fn part_name(disk: &str, n: u32) -> alloc::string::String {
+    let sep = if disk.ends_with(|c: char| c.is_ascii_digit()) {
+        "p"
+    } else {
+        ""
+    };
+    alloc::format!("{disk}{sep}{n}")
+}
+
+/// Adds the partitions of `disk`'s GPT.
+fn scan_partitions(disk: &Arc<dyn BlockDevice>, major: u32, minor_base: u32) {
     let parts = match gpt::read(disk.as_ref()) {
         Ok(p) => p,
         Err(e) => {
@@ -157,14 +177,8 @@ pub fn register_disk(disk: Arc<dyn BlockDevice>, major: u32, minor_base: u32) {
         }
     };
     for p in parts {
-        // Linux names partitions of disks ending in a digit with a "p".
-        let sep = if disk.name().ends_with(|c: char| c.is_ascii_digit()) {
-            "p"
-        } else {
-            ""
-        };
         let part = Arc::new(Partition {
-            name: alloc::format!("{}{}{}", disk.name(), sep, p.number),
+            name: part_name(disk.name(), p.number),
             disk: disk.clone(),
             start: p.first_lba,
             sectors: p.last_lba - p.first_lba + 1,
@@ -182,6 +196,50 @@ pub fn register_disk(disk: Arc<dyn BlockDevice>, major: u32, minor_base: u32) {
         );
         add(part);
     }
+}
+
+/// BLKRRPART: forgets `disk`'s partitions and reads its GPT again (after
+/// a partitioning program wrote a new one).
+pub fn rescan(disk: &Arc<dyn BlockDevice>) -> KResult<()> {
+    let Some((name, major, minor_base)) = DISKS.lock().iter().find(|d| d.0 == disk.name()).cloned()
+    else {
+        return Err(Errno::EINVAL);
+    };
+    sync_all();
+    let old: Vec<alloc::string::String> = DEVICES
+        .lock()
+        .iter()
+        .map(|d| d.name().into())
+        .filter(|n: &alloc::string::String| {
+            n.len() > name.len()
+                && n.starts_with(name.as_str())
+                && (1..=128).any(|k| *n == part_name(&name, k))
+        })
+        .collect();
+    for n in &old {
+        let _ = fs::dev_dir().remove(n, false);
+    }
+    DEVICES
+        .lock()
+        .retain(|d| !old.iter().any(|n| n == d.name()));
+    scan_partitions(disk, major, minor_base);
+    Ok(())
+}
+
+/// `/proc/partitions`.
+pub fn proc_partitions() -> alloc::string::String {
+    let mut s = alloc::string::String::from("major minor  #blocks  name\n\n");
+    for d in all() {
+        let r = d.rdev();
+        let major = ((r >> 8) & 0xfff) | ((r >> 32) & !0xfff);
+        let minor = (r & 0xff) | ((r >> 12) & !0xff);
+        s += &alloc::format!(
+            "{major:4} {minor:7} {:10} {}\n",
+            d.size_bytes() / 1024,
+            d.name()
+        );
+    }
+    s
 }
 
 fn add(dev: Arc<dyn BlockDevice>) {
@@ -281,6 +339,28 @@ impl Inode for Node {
     }
     fn truncate(&self, _len: u64) -> KResult<()> {
         Ok(()) // O_TRUNC on a device is ignored, as on Linux
+    }
+    fn ioctl(&self, req: u32, arg: u64, mm: &crate::mm::vm::AddressSpace) -> KResult<u64> {
+        const BLKRRPART: u32 = 0x125f;
+        const BLKGETSIZE: u32 = 0x1260;
+        const BLKFLSBUF: u32 = 0x1261;
+        const BLKSSZGET: u32 = 0x1268;
+        const BLKROGET: u32 = 0x125e;
+        const BLKGETSIZE64: u32 = 0x8008_1272;
+        const BLKPBSZGET: u32 = 0x127b;
+        match req {
+            BLKGETSIZE64 => mm.write(arg, &self.dev.size_bytes())?,
+            BLKGETSIZE => mm.write(arg, &self.dev.sector_count())?,
+            BLKSSZGET | BLKPBSZGET => mm.write(arg, &(SECTOR_SIZE as i32))?,
+            BLKROGET => mm.write(arg, &(self.dev.read_only() as i32))?,
+            BLKFLSBUF => {
+                crate::fs::pagecache::sync_all();
+                sync_all();
+            }
+            BLKRRPART => rescan(&self.dev)?,
+            _ => return Err(Errno::ENOTTY),
+        }
+        Ok(0)
     }
 }
 
