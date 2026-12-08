@@ -696,6 +696,8 @@ fn shell_session(img: &Path) -> Result<(), String> {
     let fail = |what: String, child: &mut std::process::Child| {
         let _ = child.kill();
         let log = text();
+        // All of it, for a closer look.
+        let _ = std::fs::write(root().join("target/serial.log"), &log);
         let tail: String = log
             .chars()
             .rev()
