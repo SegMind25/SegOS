@@ -229,9 +229,12 @@ int main(void)
 		CHECK(strcmp(get(b, "pids.max"), "1\n") == 0);
 		CHECK(move(b, getpid()) == 0);
 		pid_t p = fork();
+		int fork_errno = errno;
 		if (p == 0)
 			_exit(0);
-		CHECK(p == -1 && errno == EAGAIN);
+		if (p > 0)
+			waitpid(p, NULL, 0);
+		CHECK(p == -1 && fork_errno == EAGAIN);
 		CHECK(strcmp(get(b, "pids.events"), "max 1\n") == 0);
 		CHECK(move(home, getpid()) == 0);
 		CHECK(rmdir(b) == 0);
