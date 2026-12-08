@@ -1063,6 +1063,12 @@ fn thread_dir(pid: u32, tid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Ar
                     })
                     .unwrap_or_default())
             ),
+            (
+                "syscall".into(),
+                file(ino_of(tid, 14), me, move || crate::proc::find_thread(tid)
+                    .and_then(|t| t.user().map(|u| crate::proc::ptrace::syscall_line(&t, u)))
+                    .unwrap_or_default())
+            ),
         ]
     })
 }

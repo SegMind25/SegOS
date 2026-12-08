@@ -1145,7 +1145,22 @@ fn shell_session(img: &Path) -> Result<(), String> {
                 &mut child,
             )?;
             let start = std::time::Instant::now();
+            // XTASK_DEBUG_FF: every two minutes, what each thread is doing
+            // (its state and system call) and the screen, kept as
+            // target/ff-<seconds>.ppm.
+            let debug = std::env::var_os("XTASK_DEBUG_FF").is_some();
+            let mut last_dump = start;
             loop {
+                if debug && last_dump.elapsed() > Duration::from_secs(120) {
+                    last_dump = std::time::Instant::now();
+                    let _ = std::fs::copy(
+                        root().join("target/screen.ppm"),
+                        root().join(format!("target/ff-{}.ppm", start.elapsed().as_secs())),
+                    );
+                    send(
+                        "for t in /proc/[0-9]*/task/*; do echo \"T $t $(cat $t/comm) $(cut -d' ' -f3 $t/stat) $(cat $t/syscall)\"; done 2>/dev/null | grep -v ' sh \\| ash \\| cat \\| cut '; tail -5 /tmp/ffw.log; tail -5 /tmp/weston.log",
+                    );
+                }
                 match screen(&[(0.5, 0.3), (0.5, 0.85)]) {
                     Ok((w, h, got)) if got == ["red", "blue"] => {
                         println!(

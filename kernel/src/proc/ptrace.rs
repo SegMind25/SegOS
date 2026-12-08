@@ -172,6 +172,32 @@ fn frame_of(task: &Task) -> *mut TrapFrame {
     (task.kernel_stack_top() - size_of::<TrapFrame>() as u64) as *mut TrapFrame
 }
 
+/// `/proc/<pid>/task/<tid>/syscall`, as Linux writes it: the system
+/// call a thread is in, its six arguments, stack pointer and
+/// instruction pointer; `-1 sp pc` outside one, `running` for the
+/// thread that reads it.
+pub fn syscall_line(t: &Task, u: &UserThread) -> alloc::string::String {
+    if crate::task::try_current().is_some_and(|c| core::ptr::eq(&*c, t)) {
+        return alloc::string::String::from("running\n");
+    }
+    let f = unsafe { &*frame_of(t) };
+    let nr = u.orig_rax.load(Ordering::Relaxed);
+    if nr == u64::MAX {
+        return alloc::format!("-1 {:#x} {:#x}\n", f.rsp, f.rip);
+    }
+    alloc::format!(
+        "{nr} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x} {:#x}\n",
+        f.rdi,
+        f.rsi,
+        f.rdx,
+        f.r10,
+        f.r8,
+        f.r9,
+        f.rsp,
+        f.rip
+    )
+}
+
 pub fn link(u: &UserThread) -> Option<Arc<Link>> {
     u.ptrace.lock().clone()
 }
