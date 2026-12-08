@@ -626,7 +626,9 @@ pub fn clone(
     {
         return Err(Errno::EINVAL);
     }
-    crate::fs::cgroup::charge_task(&t.process.cgroup.lock().clone())?;
+    // (The lock is let go first: charge_task looks at every process.)
+    let cg = crate::fs::cgroup::of(&t.process);
+    crate::fs::cgroup::charge_task(&cg)?;
     // A new namespace cannot share the caller's thread group, and a new
     // user or mount namespace cannot share its filesystem state; the init
     // of a PID namespace cannot give itself siblings.
@@ -819,7 +821,8 @@ fn clone_thread(
 ) -> KResult<u32> {
     use clone_flags::*;
     let p = &t.process;
-    crate::fs::cgroup::charge_task(&p.cgroup.lock().clone())?;
+    let cg = crate::fs::cgroup::of(p);
+    crate::fs::cgroup::charge_task(&cg)?;
     // A thread must be in its process's PID namespace.
     if !Arc::ptr_eq(&p.child_pid_ns.lock(), &p.pid_ns) {
         return Err(Errno::EINVAL);

@@ -80,7 +80,12 @@ fn main() -> ExitCode {
         "test" => userland::build()
             .and_then(|u| userland::check_on_host(&u))
             .and_then(|()| image(&opts, true))
-            .and_then(|img| test(&img))
+            // XTASK_ONLY=<text>: no kernel tests, and only the shell
+            // session's commands that contain <text> (for debugging one).
+            .and_then(|img| match std::env::var_os("XTASK_ONLY") {
+                Some(_) => Ok(()),
+                None => test(&img),
+            })
             .and_then(|()| image(&opts, false))
             .and_then(|img| shell_session(&img)),
         "-h" | "--help" | "help" => {
@@ -374,7 +379,7 @@ fn qemu(img: &Path) -> Command {
             ))
             .args(["-device", "virtio-blk-pci,drive=arch"]);
     }
-    // A USB stick behind a USB hub, for the shell session (/dev/sda).
+    // A USB stick behind a USB hub, for the shell session (/dev/sdX).
     let stick = root().join("target/usbstick.img");
     if stick.exists() && img.file_name().is_some_and(|n| n == "segos.img") {
         cmd.arg("-drive")
@@ -825,7 +830,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
     // USB mass storage behind a USB hub: read the stick, write a sector
     // and read it back.
     steps.push((
-        "printf USB-WROTE | dd of=/dev/sda bs=512 seek=100 conv=notrunc 2>/dev/null; echo \"$(head -c 16 /dev/sda)-$(dd if=/dev/sda bs=512 skip=100 count=1 2>/dev/null | head -c 9)\"",
+        "for d in /dev/sd?; do [ \"$(head -c 16 $d)\" = SEGOS-USB-STICK! ] && S=$d; done; printf USB-WROTE | dd of=$S bs=512 seek=100 conv=notrunc 2>/dev/null; echo \"$(head -c 16 $S)-$(dd if=$S bs=512 skip=100 count=1 2>/dev/null | head -c 9)\"",
         "SEGOS-USB-STICK!-USB-WROTE",
     ));
     if rootfs.join("python3").exists() {
@@ -905,7 +910,9 @@ fn shell_session(img: &Path) -> Result<(), String> {
         }
     }
     let steps = steps.into_iter().map(|(c, w)| (c, w, 120));
-    for (cmd, want, secs) in steps.chain(slow) {
+    let only = std::env::var("XTASK_ONLY").ok();
+    let picked = |s: &(&str, &str, u64)| only.as_deref().is_none_or(|o| s.0.contains(o));
+    for (cmd, want, secs) in steps.chain(slow).filter(picked) {
         let _ = stdin.write_all(format!("{cmd}\n").as_bytes());
         let _ = stdin.flush();
         let Some(end) = wait_for(want, at, secs) else {
