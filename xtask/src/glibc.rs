@@ -88,6 +88,11 @@ const PACKAGES: &[&str] = &[
     "libuno-salhelpergcc3-3t64",
     "fonts-liberation",
     "fonts-opensymbol",
+    "libreoffice-base-core",
+    // Language tags (Writer's autocorrect reads them at start).
+    "liblangtag-common",
+    // NSS's crypto modules, which PDF export dlopens.
+    "libnss3",
     // Phase 9: a debugging tool on ptrace.
     "strace",
 ];

@@ -893,7 +893,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         .exists()
     {
         slow.push((
-            "cd /tmp && echo 'SegOS writes with LibreOffice' > lo.txt && HOME=/root soffice --headless --convert-to pdf --outdir /tmp lo.txt > /tmp/lo.log 2>&1; head -c 5 /tmp/lo.pdf | sed 's/^%/LO-/'; echo; tail -c 2000 /tmp/lo.log | grep -v '^convert'",
+            "cd /tmp && echo 'SegOS writes with LibreOffice' > lo.txt && HOME=/root soffice --headless --convert-to pdf --outdir /tmp lo.txt > /tmp/lo.log 2>&1; head -c 5 /tmp/lo.pdf | sed 's/^%/LO-/'; echo; grep -v '^convert' /tmp/lo.log | head -c 3000",
             "LO-PDF-",
         ));
     }
