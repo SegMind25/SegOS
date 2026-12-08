@@ -18,7 +18,7 @@ use crate::abi::{Errno, KResult};
 use crate::fs::{FileType, Inode, new_ino, poll};
 use crate::mm::vm::AddressSpace;
 use crate::mm::{PAGE_SIZE, frame, phys_to_virt};
-use crate::sync::{Once, SpinLock};
+use crate::sync::{Mutex, Once, SpinLock};
 use crate::task::wait::WaitQueue;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
@@ -156,7 +156,7 @@ struct Fb {
 }
 
 /// What the screen shows: (file id, framebuffer).
-static SCANOUT: SpinLock<Option<(u64, Arc<Fb>)>> = SpinLock::new(None);
+static SCANOUT: Mutex<Option<(u64, Arc<Fb>)>> = Mutex::new(None);
 static NEXT_FILE: AtomicU64 = AtomicU64::new(1);
 
 /// The cursor overlays the scanout. It is blended onto the screen in
@@ -211,7 +211,50 @@ pub fn present() -> bool {
 static GPU: Once<crate::drivers::virtio_gpu::Gpu> = Once::new();
 
 pub fn register_gpu(gpu: crate::drivers::virtio_gpu::Gpu) {
-    GPU.call_once(|| gpu);
+    let gpu = GPU.call_once(|| gpu);
+    // No linear framebuffer from the firmware (OVMF's virtio-gpu driver
+    // only offers Blt): the screen is the GPU's mode, and `/dev/dri/card0`
+    // appears now rather than when /dev was filled.
+    if SCREEN.get().is_none() {
+        let (width, height) = (gpu.width(), gpu.height());
+        if width == 0 || height == 0 {
+            return;
+        }
+        SCREEN.call_once(|| Screen {
+            base: 0,
+            width,
+            height,
+            pitch: width * 4,
+            rgb: false,
+        });
+        let dev = crate::fs::dev_dir();
+        let dri = dev
+            .lookup("dri")
+            .or_else(|_| dev.create("dri", crate::fs::FileType::Directory, 0o755));
+        if let Ok(dri) = dri {
+            let _ = dri.insert("card0", node());
+        }
+        crate::info!("drm: card0, {width}x{height} on virtio-gpu");
+        return;
+    }
+    // The console keeps drawing into the firmware framebuffer: it becomes
+    // a resource, sent to the screen ten times a second while no DRM
+    // program shows a picture of its own.
+    let Some(s) = SCREEN.get() else { return };
+    if let Err(e) = gpu.attach_console(s.base, s.pitch, s.height) {
+        crate::warn!("virtio-gpu: no console on the screen: {e:?}");
+        return;
+    }
+    crate::task::spawn_named("gpuconsole", || {
+        loop {
+            crate::time::sleep_ms(100);
+            if SCANOUT.lock().is_none()
+                && let Some(gpu) = GPU.get()
+            {
+                let _ = gpu.refresh_console();
+            }
+        }
+    });
 }
 
 /// Copies `fb` to the screen (virtio-gpu scanout if available, otherwise
@@ -271,6 +314,10 @@ fn blend_byte(dst: *mut u8, src: u8, alpha: u8) {
 /// Blends the cursor image (ARGB8888) over whatever is on screen now.
 /// Called with SCANOUT held (so the picture underneath cannot change).
 fn blend_cursor() {
+    // virtio-gpu has a cursor plane of its own (see `cursor_to_gpu`).
+    if GPU.get().is_some() {
+        return;
+    }
     let Some(s) = SCREEN.get() else { return };
     let cur = CURSOR.lock();
     let Some(image) = cur.image.as_ref() else {
@@ -317,6 +364,10 @@ fn blend_cursor() {
 
 /// Redraws the current picture and cursor after a cursor change.
 fn redraw() {
+    // virtio-gpu's cursor plane needs no repaint of the picture.
+    if GPU.get().is_some() {
+        return;
+    }
     let sc = SCANOUT.lock();
     if let Some((_, fb)) = sc.as_ref() {
         show(fb);
@@ -336,6 +387,18 @@ fn set_cursor_state(
     hot_x: i32,
     hot_y: i32,
 ) {
+    if let Some(gpu) = GPU.get() {
+        let moved_only = {
+            let cur = CURSOR.lock();
+            match (&cur.image, &image) {
+                (Some(a), Some(b)) => {
+                    Arc::ptr_eq(a, b) && cur.width == width && cur.height == height
+                }
+                _ => false,
+            }
+        };
+        cursor_to_gpu(gpu, image.as_deref(), width, height, x, y, moved_only);
+    }
     {
         let mut cur = CURSOR.lock();
         cur.file = file;
@@ -350,6 +413,38 @@ fn set_cursor_state(
     redraw();
 }
 
+/// The cursor on virtio-gpu's cursor plane: a new image (cut to the
+/// device's 64x64), a move, or hidden.
+fn cursor_to_gpu(
+    gpu: &crate::drivers::virtio_gpu::Gpu,
+    image: Option<&Buffer>,
+    width: u32,
+    height: u32,
+    x: i32,
+    y: i32,
+    moved_only: bool,
+) {
+    use crate::drivers::virtio_gpu::CURSOR_SIZE;
+    let Some(buf) = image.filter(|_| width > 0 && height > 0) else {
+        let _ = gpu.set_cursor(None, 0, 0);
+        return;
+    };
+    if moved_only {
+        let _ = gpu.move_cursor(x, y);
+        return;
+    }
+    let side = CURSOR_SIZE as usize;
+    let mut argb = vec![0u8; side * side * 4];
+    for row in 0..(height as usize).min(side) {
+        for col in 0..(width as usize).min(side) * 4 {
+            if let Some(v) = buf_byte(buf, row * buf.pitch as usize + col) {
+                argb[row * side * 4 + col] = v;
+            }
+        }
+    }
+    let _ = gpu.set_cursor(Some(&argb), x, y);
+}
+
 fn set_scanout(file: u64, fb: Option<Arc<Fb>>) {
     let mut sc = SCANOUT.lock();
     match fb {
@@ -362,6 +457,9 @@ fn set_scanout(file: u64, fb: Option<Arc<Fb>>) {
         None => {
             if sc.take().is_some() {
                 crate::console::set_graphics(false);
+                if let Some(gpu) = GPU.get() {
+                    let _ = gpu.show_console();
+                }
             }
         }
     }
@@ -740,6 +838,8 @@ impl DrmFile {
             }
             Some(buf)
         };
+        // A new image, even in the same buffer: virtio-gpu takes it again.
+        CURSOR.lock().image = None;
         set_cursor_state(
             self.id,
             image,

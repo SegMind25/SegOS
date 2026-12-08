@@ -1,15 +1,17 @@
 //! virtio-gpu: 2D scanout on QEMU's virtio-gpu PCI device.
 //!
 //! Virtio 1.x over PCI (the modern interface), with split virtqueues:
-//! control (0) for resource commands and cursor (1), which we leave idle.
-//! A dumb buffer is exported as a 2D resource whose backing is the buffer's
-//! own physical frames; showing it creates the resource once, sets it as the
-//! scanout and flushes its rectangle. Commands are one at a time, completed
-//! by polling the used ring.
+//! control (0) for resource commands and cursor (1) for the hardware
+//! cursor. A dumb buffer is exported as a 2D resource whose backing is the
+//! buffer's own physical frames; showing it creates the resource once,
+//! sets it as the scanout, transfers its pixels to the host and flushes its
+//! rectangle. The cursor is a 64x64 ARGB resource of its own, shown and
+//! moved with UPDATE_CURSOR and MOVE_CURSOR. Commands are one at a time,
+//! completed by polling the used ring.
 //!
 //! This complements `drm.rs`: when a virtio-gpu device is present its
 //! scanout replaces the firmware framebuffer; otherwise the firmware path
-//! is used. No 3D (virgl) or hardware cursor commands yet.
+//! is used. No 3D (virgl) yet.
 
 use super::pci;
 use super::virtio_blk::{self, Mmio, common};
@@ -28,6 +30,13 @@ const DEVICE_IDS: [u16; 2] = [0x1050, 0x1001];
 const SUBSYSTEM_GPU: u16 = 16;
 const QUEUE_SIZE: u16 = 64;
 const CONTROL_QUEUE: u16 = 0;
+const CURSOR_QUEUE: u16 = 1;
+/// The cursor's size (what QEMU and Linux's virtio-gpu use).
+pub(crate) const CURSOR_SIZE: u32 = 64;
+/// The cursor resource's id (dumb buffers count up from 1).
+const CURSOR_RESOURCE: u32 = 0x7fff_0000;
+/// The console's (the firmware framebuffer's) resource id.
+const CONSOLE_RESOURCE: u32 = 0x7fff_0001;
 
 // Feature bits.
 const F_VERSION_1: u64 = 1 << 32;
@@ -37,7 +46,10 @@ const CMD_RESOURCE_CREATE_2D: u32 = 0x0101;
 const CMD_RESOURCE_UNREF: u32 = 0x0102;
 const CMD_SET_SCANOUT: u32 = 0x0103;
 const CMD_RESOURCE_FLUSH: u32 = 0x0104;
+const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const CMD_UPDATE_CURSOR: u32 = 0x0300;
+const CMD_MOVE_CURSOR: u32 = 0x0301;
 
 // Responses (`enum virtio_gpu_ctrl_type`).
 const RESP_OK_NODATA: u32 = 0x1100;
@@ -45,6 +57,8 @@ const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
 
 /// `VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM`: XRGB8888 dumb buffers in memory.
 const FORMAT_XRGB8888: u32 = 2;
+/// `VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM`: the ARGB8888 cursor.
+const FORMAT_ARGB8888: u32 = 1;
 
 // Descriptor flags.
 const D_NEXT: u16 = 1;
@@ -63,52 +77,88 @@ fn put_u64(b: &mut [u8], off: usize, v: u64) {
     b[off..off + 8].copy_from_slice(&v.to_le_bytes());
 }
 
-/// `struct virtio_gpu_ctrl_hdr`.
-fn header(ty: u32) -> [u8; 16] {
-    let mut h = [0u8; 16];
-    put_u32(&mut h, 0, ty);
-    h
+/// Bytes in `struct virtio_gpu_ctrl_hdr`: type, flags, fence_id (u64),
+/// ctx_id, ring_idx and padding. QEMU drops a command whose header is
+/// short without answering it.
+const HDR: usize = 24;
+
+/// A command of `N` bytes starting with a `struct virtio_gpu_ctrl_hdr`.
+fn command_of<const N: usize>(ty: u32) -> [u8; N] {
+    let mut b = [0u8; N];
+    put_u32(&mut b, 0, ty);
+    b
+}
+
+/// `struct virtio_gpu_ctrl_hdr` alone.
+fn header(ty: u32) -> [u8; HDR] {
+    command_of(ty)
 }
 
 /// `struct virtio_gpu_resource_create_2d`.
-fn create_2d(id: u32, width: u32, height: u32) -> [u8; 32] {
-    let mut b = [0u8; 32];
-    b[..16].copy_from_slice(&header(CMD_RESOURCE_CREATE_2D));
-    put_u32(&mut b, 16, id);
-    put_u32(&mut b, 20, FORMAT_XRGB8888);
-    put_u32(&mut b, 24, width);
-    put_u32(&mut b, 28, height);
+fn create_2d(id: u32, width: u32, height: u32) -> [u8; 40] {
+    create_2d_format(id, FORMAT_XRGB8888, width, height)
+}
+
+fn create_2d_format(id: u32, format: u32, width: u32, height: u32) -> [u8; 40] {
+    let mut b = command_of(CMD_RESOURCE_CREATE_2D);
+    put_u32(&mut b, HDR, id);
+    put_u32(&mut b, HDR + 4, format);
+    put_u32(&mut b, HDR + 8, width);
+    put_u32(&mut b, HDR + 12, height);
     b
 }
 
 /// `struct virtio_gpu_resource_attach_backing` (mem entries follow).
-fn attach_backing(id: u32, entries: u32) -> [u8; 24] {
-    let mut b = [0u8; 24];
-    b[..16].copy_from_slice(&header(CMD_RESOURCE_ATTACH_BACKING));
-    put_u32(&mut b, 16, id);
-    put_u32(&mut b, 20, entries);
+fn attach_backing(id: u32, entries: u32) -> [u8; 32] {
+    let mut b = command_of(CMD_RESOURCE_ATTACH_BACKING);
+    put_u32(&mut b, HDR, id);
+    put_u32(&mut b, HDR + 4, entries);
     b
 }
 
-/// `struct virtio_gpu_set_scanout`.
-fn set_scanout(id: u32, width: u32, height: u32) -> [u8; 40] {
-    let mut b = [0u8; 40];
-    b[..16].copy_from_slice(&header(CMD_SET_SCANOUT));
-    // rect = { x = 0, y = 0, width, height } at offset 16.
-    put_u32(&mut b, 24, width);
-    put_u32(&mut b, 28, height);
-    put_u32(&mut b, 32, 0); // scanout_id
-    put_u32(&mut b, 36, id); // resource_id
+/// `struct virtio_gpu_set_scanout`: rect { x, y, width, height },
+/// scanout_id, resource_id.
+fn set_scanout(id: u32, width: u32, height: u32) -> [u8; 48] {
+    let mut b = command_of(CMD_SET_SCANOUT);
+    put_u32(&mut b, HDR + 8, width);
+    put_u32(&mut b, HDR + 12, height);
+    put_u32(&mut b, HDR + 16, 0); // scanout_id
+    put_u32(&mut b, HDR + 20, id); // resource_id
     b
 }
 
-/// `struct virtio_gpu_resource_flush`.
-fn flush(id: u32, width: u32, height: u32) -> [u8; 40] {
-    let mut b = [0u8; 40];
-    b[..16].copy_from_slice(&header(CMD_RESOURCE_FLUSH));
-    put_u32(&mut b, 24, width);
-    put_u32(&mut b, 28, height);
-    put_u32(&mut b, 32, id); // resource_id
+/// `struct virtio_gpu_resource_flush`: rect, resource_id, padding.
+fn flush(id: u32, width: u32, height: u32) -> [u8; 48] {
+    let mut b = command_of(CMD_RESOURCE_FLUSH);
+    put_u32(&mut b, HDR + 8, width);
+    put_u32(&mut b, HDR + 12, height);
+    put_u32(&mut b, HDR + 16, id); // resource_id
+    b
+}
+
+/// `struct virtio_gpu_transfer_to_host_2d`: rect, offset (u64),
+/// resource_id, padding; the whole resource, from offset 0 of its
+/// backing.
+fn transfer_2d(id: u32, width: u32, height: u32) -> [u8; 56] {
+    let mut b = command_of(CMD_TRANSFER_TO_HOST_2D);
+    put_u32(&mut b, HDR + 8, width);
+    put_u32(&mut b, HDR + 12, height);
+    put_u64(&mut b, HDR + 16, 0); // offset
+    put_u32(&mut b, HDR + 24, id);
+    b
+}
+
+/// `struct virtio_gpu_update_cursor`: pos { scanout_id, x, y, padding },
+/// resource_id, hot_x, hot_y, padding. UPDATE_CURSOR (a new image, or
+/// none with resource 0) or MOVE_CURSOR, at (`x`, `y`) on scanout 0.
+fn cursor_cmd(ty: u32, x: u32, y: u32, id: u32, hot_x: u32, hot_y: u32) -> [u8; 56] {
+    let mut b = command_of(ty);
+    put_u32(&mut b, HDR, 0); // scanout_id
+    put_u32(&mut b, HDR + 4, x);
+    put_u32(&mut b, HDR + 8, y);
+    put_u32(&mut b, HDR + 16, id);
+    put_u32(&mut b, HDR + 20, hot_x);
+    put_u32(&mut b, HDR + 24, hot_y);
     b
 }
 
@@ -129,6 +179,9 @@ struct Queue {
     /// Eight pages of `struct virtio_gpu_mem_entry` (2048 entries).
     data: Vec<u64>,
     notify: Mmio,
+    index: u16,
+    /// Entries in its rings (the cursor queue may be smaller).
+    size: u16,
     last_used: u16,
     /// Mode from GET_DISPLAY_INFO (scanout 0).
     width: u32,
@@ -149,7 +202,7 @@ impl Queue {
     /// Submits the descriptor chain starting at 0 and waits for the used
     /// ring; returns the response header's `type`.
     fn submit(&mut self, n: usize) -> KResult<u32> {
-        if n == 0 || n > QUEUE_SIZE as usize {
+        if n == 0 || n > self.size as usize {
             return Err(Errno::EINVAL);
         }
         let avail = phys_to_virt(self.ring + 1024);
@@ -157,14 +210,14 @@ impl Queue {
         unsafe {
             let idx = read_volatile(avail.add(2).cast::<u16>());
             write_volatile(
-                avail.add(4 + 2 * (idx % QUEUE_SIZE) as usize).cast::<u16>(),
+                avail.add(4 + 2 * (idx % self.size) as usize).cast::<u16>(),
                 0,
             );
             fence(Ordering::SeqCst);
             write_volatile(avail.add(2).cast::<u16>(), idx.wrapping_add(1));
             fence(Ordering::SeqCst);
         }
-        self.notify.w16(0, CONTROL_QUEUE);
+        self.notify.w16(0, self.index);
 
         let mut spins: u64 = 0;
         loop {
@@ -197,17 +250,35 @@ impl Queue {
     fn command(&mut self, cmd: &[u8]) -> KResult<()> {
         unsafe { core::ptr::copy_nonoverlapping(cmd.as_ptr(), phys_to_virt(self.cmd), cmd.len()) };
         self.desc(0, self.cmd, cmd.len() as u32, D_NEXT, 1);
-        self.desc(1, self.resp, 16, D_WRITE, 0);
+        self.desc(1, self.resp, PAGE_SIZE as u32, D_WRITE, 0);
         self.response(2)
+    }
+
+    /// A command that has no response (the cursor queue's).
+    fn post(&mut self, cmd: &[u8]) -> KResult<()> {
+        unsafe { core::ptr::copy_nonoverlapping(cmd.as_ptr(), phys_to_virt(self.cmd), cmd.len()) };
+        self.desc(0, self.cmd, cmd.len() as u32, 0, 0);
+        self.submit(1).map(|_| ())
     }
 
     /// Creates a 2D resource and attaches `frames` as its backing pages.
     fn create_resource(&mut self, id: u32, width: u32, height: u32, frames: &[u64]) -> KResult<()> {
+        self.create_resource_format(id, FORMAT_XRGB8888, width, height, frames)
+    }
+
+    fn create_resource_format(
+        &mut self,
+        id: u32,
+        format: u32,
+        width: u32,
+        height: u32,
+        frames: &[u64],
+    ) -> KResult<()> {
         if frames.is_empty() || frames.len() > MAX_FRAMES {
             return Err(Errno::EINVAL);
         }
         // 1. RESOURCE_CREATE_2D.
-        let create = create_2d(id, width, height);
+        let create = create_2d_format(id, format, width, height);
         self.command(&create)?;
 
         // 2. RESOURCE_ATTACH_BACKING with one descriptor per data page.
@@ -227,7 +298,7 @@ impl Queue {
             let next = (p + 2) as u16;
             self.desc(p + 1, page, len as u32, D_NEXT, next);
         }
-        self.desc(pages + 1, self.resp, 16, D_WRITE, 0);
+        self.desc(pages + 1, self.resp, PAGE_SIZE as u32, D_WRITE, 0);
         self.response(pages + 2)
     }
 }
@@ -237,6 +308,9 @@ impl Queue {
 /// ids already exist in the device.
 pub(crate) struct Gpu {
     ctrl: Mutex<Queue>,
+    cursor: Mutex<Cursor>,
+    /// The firmware framebuffer as a resource: (id, width, height).
+    console: Mutex<Option<(u32, u32, u32)>>,
     resources: Mutex<BTreeMap<u64, u32>>,
     created: Mutex<BTreeSet<u32>>,
     next_id: AtomicU32,
@@ -265,8 +339,137 @@ impl Gpu {
             self.created.lock().insert(id);
         }
         q.command(&set_scanout(id, width, height))?;
+        // QEMU shows what it was given last: the pixels go over first.
+        q.command(&transfer_2d(id, width, height))?;
         q.command(&flush(id, width, height))
     }
+
+    /// Makes the firmware framebuffer (which the device stopped showing
+    /// when it was reset) a resource of its own, for the console.
+    pub(crate) fn attach_console(&self, base: u64, pitch: u32, height: u32) -> KResult<()> {
+        let width = pitch / 4;
+        let pages = (pitch as u64 * height as u64).div_ceil(PAGE_SIZE);
+        let frames: Vec<u64> = (0..pages).map(|i| base + i * PAGE_SIZE).collect();
+        let id = CONSOLE_RESOURCE;
+        self.ctrl
+            .lock()
+            .create_resource(id, width, height, &frames)?;
+        *self.console.lock() = Some((id, width, height));
+        self.show_console()
+    }
+
+    /// Shows the console's framebuffer again (a DRM program let go).
+    pub(crate) fn show_console(&self) -> KResult<()> {
+        let Some((id, w, h)) = *self.console.lock() else {
+            return Ok(());
+        };
+        let mut q = self.ctrl.lock();
+        q.command(&set_scanout(id, w, h))?;
+        q.command(&transfer_2d(id, w, h))?;
+        q.command(&flush(id, w, h))
+    }
+
+    /// Sends what the console drew since.
+    pub(crate) fn refresh_console(&self) -> KResult<()> {
+        let Some((id, w, h)) = *self.console.lock() else {
+            return Ok(());
+        };
+        let mut q = self.ctrl.lock();
+        q.command(&transfer_2d(id, w, h))?;
+        q.command(&flush(id, w, h))
+    }
+
+    /// Shows `image` (CURSOR_SIZE x CURSOR_SIZE ARGB8888, rows of
+    /// CURSOR_SIZE * 4 bytes) as the cursor with its top left corner at
+    /// (`x`, `y`), or hides the cursor (`None`).
+    pub(crate) fn set_cursor(&self, image: Option<&[u8]>, x: i32, y: i32) -> KResult<()> {
+        let mut c = self.cursor.lock();
+        let Some(image) = image else {
+            return c.queue.post(&cursor_cmd(CMD_UPDATE_CURSOR, 0, 0, 0, 0, 0));
+        };
+        let bytes = (CURSOR_SIZE * CURSOR_SIZE * 4) as usize;
+        if c.frames.is_empty() {
+            for _ in 0..bytes.div_ceil(PAGE_SIZE as usize) {
+                c.frames.push(frame::alloc_zeroed().ok_or(Errno::ENOMEM)?);
+            }
+        }
+        for (i, chunk) in image[..bytes.min(image.len())]
+            .chunks(PAGE_SIZE as usize)
+            .enumerate()
+        {
+            unsafe {
+                core::ptr::copy_nonoverlapping(
+                    chunk.as_ptr(),
+                    phys_to_virt(c.frames[i]),
+                    chunk.len(),
+                )
+            };
+        }
+        {
+            let mut q = self.ctrl.lock();
+            if !c.created {
+                q.create_resource_format(
+                    CURSOR_RESOURCE,
+                    FORMAT_ARGB8888,
+                    CURSOR_SIZE,
+                    CURSOR_SIZE,
+                    &c.frames,
+                )?;
+                c.created = true;
+            }
+            q.command(&transfer_2d(CURSOR_RESOURCE, CURSOR_SIZE, CURSOR_SIZE))?;
+        }
+        let (px, py, hx, hy) = place(x, y);
+        c.queue.post(&cursor_cmd(
+            CMD_UPDATE_CURSOR,
+            px,
+            py,
+            CURSOR_RESOURCE,
+            hx,
+            hy,
+        ))
+    }
+
+    /// Moves the cursor shown, its top left corner to (`x`, `y`).
+    pub(crate) fn move_cursor(&self, x: i32, y: i32) -> KResult<()> {
+        let (px, py, hx, hy) = place(x, y);
+        let mut c = self.cursor.lock();
+        // MOVE_CURSOR keeps the hot spot: off the left or top edge the
+        // image is shown again with the hot spot that puts it there.
+        if (hx, hy) != c.hot {
+            c.hot = (hx, hy);
+            return c.queue.post(&cursor_cmd(
+                CMD_UPDATE_CURSOR,
+                px,
+                py,
+                CURSOR_RESOURCE,
+                hx,
+                hy,
+            ));
+        }
+        c.queue.post(&cursor_cmd(CMD_MOVE_CURSOR, px, py, 0, 0, 0))
+    }
+}
+
+/// The cursor queue and the cursor's image resource.
+struct Cursor {
+    queue: Queue,
+    frames: Vec<u64>,
+    created: bool,
+    hot: (u32, u32),
+}
+
+/// A cursor at (`x`, `y`) as the device takes it: a position on screen
+/// and a hot spot in the image (so a cursor partly off the top or left
+/// edge has its hot spot at the edge).
+fn place(x: i32, y: i32) -> (u32, u32, u32, u32) {
+    let max = CURSOR_SIZE as i32 - 1;
+    (
+        x.max(0) as u32,
+        y.max(0) as u32,
+        (-x).clamp(0, max) as u32,
+        (-y).clamp(0, max) as u32,
+    )
 }
 
 /// Finds a virtio-gpu device, initialises its control queue and registers
@@ -290,10 +493,10 @@ pub fn init() {
 }
 
 impl Gpu {
-    fn width(&self) -> u32 {
+    pub(crate) fn width(&self) -> u32 {
         self.ctrl.lock().width
     }
-    fn height(&self) -> u32 {
+    pub(crate) fn height(&self) -> u32 {
         self.ctrl.lock().height
     }
 }
@@ -340,7 +543,25 @@ fn setup(d: &pci::Device) -> Result<Gpu, &'static str> {
         return Err("features not accepted");
     }
 
-    // Queue 0 is the control queue; queue 1 (cursor) is left disabled.
+    // Queue 1, the cursor queue: no responses, so a ring and a command
+    // page.
+    common.w16(common::QUEUE_SELECT, CURSOR_QUEUE);
+    let csize = common.r16(common::QUEUE_SIZE).min(QUEUE_SIZE);
+    if csize == 0 {
+        common.w8(common::DEVICE_STATUS, virtio_blk::FAILED);
+        return Err("no cursor queue");
+    }
+    let cring = frame::alloc_zeroed().ok_or("out of memory")?;
+    let ccmd = frame::alloc_zeroed().ok_or("out of memory")?;
+    common.w16(common::QUEUE_SIZE, csize);
+    common.w16(common::QUEUE_MSIX_VECTOR, 0xffff);
+    common.w64(common::QUEUE_DESC, cring);
+    common.w64(common::QUEUE_DRIVER, cring + 1024);
+    common.w64(common::QUEUE_DEVICE, cring + 2048);
+    let cnotify_off = common.r16(common::QUEUE_NOTIFY_OFF) as u64;
+    common.w16(common::QUEUE_ENABLE, 1);
+
+    // Queue 0, the control queue.
     common.w16(common::QUEUE_SELECT, CONTROL_QUEUE);
     if common.r16(common::QUEUE_SIZE) < QUEUE_SIZE {
         common.w8(common::DEVICE_STATUS, virtio_blk::FAILED);
@@ -375,24 +596,47 @@ fn setup(d: &pci::Device) -> Result<Gpu, &'static str> {
         resp,
         data,
         notify: Mmio(notify_base + notify_off * caps.notify.2 as u64),
+        index: CONTROL_QUEUE,
+        size: QUEUE_SIZE,
         last_used: 0,
         width: 0,
         height: 0,
     };
+    let cursor = Cursor {
+        queue: Queue {
+            ring: cring,
+            cmd: ccmd,
+            resp: ccmd,
+            data: Vec::new(),
+            notify: Mmio(notify_base + cnotify_off * caps.notify.2 as u64),
+            index: CURSOR_QUEUE,
+            size: csize,
+            last_used: 0,
+            width: 0,
+            height: 0,
+        },
+        frames: Vec::new(),
+        created: false,
+        hot: (0, 0),
+    };
     let info = header(0x0100); // VIRTIO_GPU_CMD_GET_DISPLAY_INFO
-    queue
-        .command(&info)
-        .map_err(|_| "GET_DISPLAY_INFO failed")?;
-    // `struct virtio_gpu_resp_display_info`: hdr (16), then pmodes[0].r
-    // = { x @16, y @20, width @24, height @28 }.
+    if let Err(e) = queue.command(&info) {
+        let ty = unsafe { read_volatile(phys_to_virt(queue.resp).cast::<u32>()) };
+        crate::warn!("virtio-gpu: GET_DISPLAY_INFO: {e:?}, response {ty:#x}");
+        return Err("GET_DISPLAY_INFO failed");
+    }
+    // `struct virtio_gpu_resp_display_info`: hdr (24), then pmodes[0].r
+    // = { x @24, y @28, width @32, height @36 }.
     let response = phys_to_virt(queue.resp);
-    let width = unsafe { read_volatile(response.add(24).cast::<u32>()) };
-    let height = unsafe { read_volatile(response.add(28).cast::<u32>()) };
+    let width = unsafe { read_volatile(response.add(32).cast::<u32>()) };
+    let height = unsafe { read_volatile(response.add(36).cast::<u32>()) };
     queue.width = width;
     queue.height = height;
 
     Ok(Gpu {
         ctrl: Mutex::new(queue),
+        cursor: Mutex::new(cursor),
+        console: Mutex::new(None),
         resources: Mutex::new(BTreeMap::new()),
         created: Mutex::new(BTreeSet::new()),
         next_id: AtomicU32::new(1),
@@ -406,31 +650,47 @@ pub(crate) mod tests {
     pub(crate) fn create_2d_layout() {
         let c = create_2d(7, 1280, 800);
         assert_eq!(&c[..4], &0x0101u32.to_le_bytes());
-        assert_eq!(&c[16..20], &7u32.to_le_bytes());
-        assert_eq!(&c[20..24], &FORMAT_XRGB8888.to_le_bytes());
-        assert_eq!(&c[24..28], &1280u32.to_le_bytes());
-        assert_eq!(&c[28..32], &800u32.to_le_bytes());
+        assert_eq!(&c[24..28], &7u32.to_le_bytes());
+        assert_eq!(&c[28..32], &FORMAT_XRGB8888.to_le_bytes());
+        assert_eq!(&c[32..36], &1280u32.to_le_bytes());
+        assert_eq!(&c[36..40], &800u32.to_le_bytes());
     }
 
     pub(crate) fn set_scanout_layout() {
         let s = set_scanout(3, 640, 480);
         assert_eq!(&s[..4], &0x0103u32.to_le_bytes());
-        assert_eq!(&s[16..20], &0u32.to_le_bytes()); // x
-        assert_eq!(&s[20..24], &0u32.to_le_bytes()); // y
-        assert_eq!(&s[24..28], &640u32.to_le_bytes());
-        assert_eq!(&s[28..32], &480u32.to_le_bytes());
-        assert_eq!(&s[32..36], &0u32.to_le_bytes()); // scanout_id
-        assert_eq!(&s[36..40], &3u32.to_le_bytes()); // resource_id
+        assert_eq!(&s[24..28], &0u32.to_le_bytes()); // x
+        assert_eq!(&s[28..32], &0u32.to_le_bytes()); // y
+        assert_eq!(&s[32..36], &640u32.to_le_bytes());
+        assert_eq!(&s[36..40], &480u32.to_le_bytes());
+        assert_eq!(&s[40..44], &0u32.to_le_bytes()); // scanout_id
+        assert_eq!(&s[44..48], &3u32.to_le_bytes()); // resource_id
     }
 
     pub(crate) fn flush_and_attach_layout() {
         let f = flush(9, 100, 200);
         assert_eq!(&f[..4], &0x0104u32.to_le_bytes());
-        assert_eq!(&f[32..36], &9u32.to_le_bytes());
+        assert_eq!(&f[40..44], &9u32.to_le_bytes());
         let a = attach_backing(9, 4);
         assert_eq!(&a[..4], &0x0106u32.to_le_bytes());
-        assert_eq!(&a[16..20], &9u32.to_le_bytes());
-        assert_eq!(&a[20..24], &4u32.to_le_bytes());
+        assert_eq!(&a[24..28], &9u32.to_le_bytes());
+        assert_eq!(&a[28..32], &4u32.to_le_bytes());
+    }
+
+    pub(crate) fn transfer_and_cursor_layout() {
+        let t = transfer_2d(5, 64, 32);
+        assert_eq!(&t[..4], &0x0105u32.to_le_bytes());
+        assert_eq!(&t[32..36], &64u32.to_le_bytes());
+        assert_eq!(&t[36..40], &32u32.to_le_bytes());
+        assert_eq!(&t[48..52], &5u32.to_le_bytes());
+        let c = cursor_cmd(CMD_UPDATE_CURSOR, 10, 20, 7, 1, 2);
+        assert_eq!(&c[..4], &0x0300u32.to_le_bytes());
+        assert_eq!(&c[28..32], &10u32.to_le_bytes());
+        assert_eq!(&c[32..36], &20u32.to_le_bytes());
+        assert_eq!(&c[40..44], &7u32.to_le_bytes());
+        assert_eq!(&c[44..48], &1u32.to_le_bytes());
+        assert_eq!(&c[48..52], &2u32.to_le_bytes());
+        assert_eq!(place(-5, 7), (0, 7, 5, 0));
     }
 
     pub(crate) fn mem_entry_layout() {

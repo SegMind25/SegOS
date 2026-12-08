@@ -85,6 +85,10 @@ const TESTS: &[(&str, fn())] = &[
         crate::drivers::virtio_gpu::tests::mem_entry_layout,
     ),
     (
+        "virtio-gpu: TRANSFER_TO_HOST_2D and cursor layouts",
+        crate::drivers::virtio_gpu::tests::transfer_and_cursor_layout,
+    ),
+    (
         "fanotify: mark add, replace, remove and flush",
         crate::fs::event::fan_tests::mark_add_remove_flush,
     ),

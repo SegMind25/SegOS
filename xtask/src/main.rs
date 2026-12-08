@@ -87,6 +87,7 @@ fn main() -> ExitCode {
                 None => test(&img),
             })
             .and_then(|()| image(&opts, false))
+            .and_then(|img| gpu_session(&img).map(|()| img))
             .and_then(|img| shell_session(&img)),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
@@ -648,6 +649,137 @@ fn test(img: &Path) -> Result<(), String> {
     }
 }
 
+/// Boots the normal image on a virtio-gpu (no VGA) and checks the
+/// virtio-gpu driver: drmtest's picture reaches the screen (resources,
+/// transfers, flushes), and its cursor goes to the device's cursor plane
+/// (QEMU's `virtio_gpu_update_cursor` trace: shown, then hidden).
+fn gpu_session(img: &Path) -> Result<(), String> {
+    use std::io::{Read, Write};
+    use std::sync::{Arc, Mutex};
+    let trace = root().join("target/gpu-trace.log");
+    let _ = std::fs::remove_file(&trace);
+    let mut child = qemu(img)
+        .args(["-vga", "none", "-device", "virtio-gpu-pci"])
+        // (Ubuntu's QEMU traces through its log: -D names the file.)
+        .args(["-trace", "virtio_gpu_update_cursor", "-D"])
+        .arg(&trace)
+        // XTASK_GPU_TRACE: more QEMU trace events, comma-separated.
+        .args(
+            std::env::var("XTASK_GPU_TRACE")
+                .into_iter()
+                .flat_map(|t| t.split(',').map(str::to_string).collect::<Vec<_>>())
+                .flat_map(|e| ["-trace".to_string(), e]),
+        )
+        .args(["-display", "none"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("cannot start QEMU: {e}"))?;
+    let output = Arc::new(Mutex::new(Vec::<u8>::new()));
+    let mut stdout = child.stdout.take().unwrap();
+    let sink = output.clone();
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 4096];
+        while let Ok(n) = stdout.read(&mut buf) {
+            if n == 0 {
+                break;
+            }
+            sink.lock().unwrap().extend_from_slice(&buf[..n]);
+        }
+    });
+    let mut stdin = child.stdin.take().unwrap();
+    let text = || String::from_utf8_lossy(&output.lock().unwrap()).into_owned();
+    let wait_for = |needle: &str, secs: u64| -> bool {
+        let start = std::time::Instant::now();
+        while start.elapsed() < Duration::from_secs(secs) {
+            if text().contains(needle) {
+                return true;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        false
+    };
+    let result = (|| {
+        if !wait_for("root@segos:~# ", 180) {
+            return Err("no shell prompt within 180 s".to_string());
+        }
+        if !text().contains("virtio-gpu: ") {
+            return Err("the kernel did not find the virtio-gpu".into());
+        }
+        let mut send = |cmd: &str| {
+            let _ = stdin.write_all(format!("{cmd}\n").as_bytes());
+            let _ = stdin.flush();
+        };
+        let cursors = || {
+            std::fs::read_to_string(&trace)
+                .unwrap_or_default()
+                .lines()
+                .filter(|l| l.contains("virtio_gpu_update_cursor"))
+                .map(str::to_string)
+                .collect::<Vec<_>>()
+        };
+        send("drmtest --pause &");
+        if !wait_for("DRMTEST-SHOWN", 60) {
+            return Err("drmtest did not show its frame".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let got = screen(&[(0.25, 0.5), (0.75, 0.5)])?.2;
+        if got != ["red", "blue"] {
+            return Err(format!("the screen is {got:?}, not drmtest's red|blue"));
+        }
+        println!("xtask: virtio-gpu: drmtest's frame on the screen: {got:?}");
+        let before = cursors().len();
+        send("kill -USR1 $!");
+        if !wait_for("DRMTEST-CURSOR", 60) {
+            return Err("drmtest did not set its cursor".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let set = cursors();
+        // QEMU: "scanout 0, x X, y Y, update|move, res 0xN".
+        let Some(shown) = set[before..]
+            .iter()
+            .find(|l| l.contains("update") && !l.contains("res 0x0"))
+        else {
+            return Err(format!(
+                "no cursor reached the device: {:?}",
+                &set[before..]
+            ));
+        };
+        println!("xtask: virtio-gpu: cursor plane: {}", shown.trim());
+        let before = set.len();
+        send("kill -USR1 $!");
+        if !wait_for("DRMTEST-OK", 60) {
+            return Err("drmtest did not finish".into());
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let after = cursors();
+        if !after[before..]
+            .iter()
+            .any(|l| l.contains("update, res 0x0"))
+        {
+            return Err(format!("the cursor was not hidden: {:?}", &after[before..]));
+        }
+        println!("xtask: virtio-gpu: cursor hidden");
+        send("kill $!; poweroff -f");
+        Ok(())
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    result.map_err(|e| {
+        let log = text();
+        let tail: String = log
+            .chars()
+            .rev()
+            .take(2000)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
+        format!("virtio-gpu session: {e}\n--- serial output (end) ---\n{tail}")
+    })
+}
+
 /// Boots the normal image, waits for BusyBox's prompt on the serial port,
 /// types commands as a user would and checks what they print, then powers
 /// the machine off from the shell.
@@ -1055,13 +1187,22 @@ fn shell_session(img: &Path) -> Result<(), String> {
                     None => fail(format!("`{cmd}` did not print `{want}`"), child).map(|()| from),
                 }
             };
-        at = step(
-            "XDG_RUNTIME_DIR=/run/user/0 LIBSEAT_BACKEND=noop weston --backend=drm --renderer=pixman --shell=kiosk --log=/tmp/weston.log & WESTON=$!; echo WESTON-$((1+1))",
-            "WESTON-2",
-            at,
-            30,
-            &mut child,
-        )?;
+        // XTASK_WESTON_ENV: more variables for weston (debugging), whose
+        // stderr then goes to /tmp/weston.err.
+        let weston_env = std::env::var("XTASK_WESTON_ENV").ok();
+        let weston_cmd = format!(
+            "XDG_RUNTIME_DIR=/run/user/0 LIBSEAT_BACKEND=noop {}weston --backend=drm --renderer=pixman --shell=kiosk --log=/tmp/weston.log {}& WESTON=$!; echo WESTON-$((1+1))",
+            weston_env
+                .as_ref()
+                .map(|v| format!("{v} "))
+                .unwrap_or_default(),
+            if weston_env.is_some() {
+                "2>/tmp/weston.err "
+            } else {
+                ""
+            },
+        );
+        at = step(&weston_cmd, "WESTON-2", at, 30, &mut child)?;
         at = step(
             "for i in $(seq 240); do W=$(ls /run/user/0 | grep -v lock); [ -n \"$W\" ] && break; sleep 0.5; done; echo SOCKET-$W",
             "SOCKET-wayland-",
@@ -1164,7 +1305,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
                         root().join(format!("target/ff-{}.ppm", start.elapsed().as_secs())),
                     );
                     send(
-                        "for t in /proc/[0-9]*/task/*; do echo \"T $t $(cat $t/comm) $(cut -d' ' -f3 $t/stat) $(cat $t/syscall)\"; done 2>/dev/null | grep -v ' sh \\| ash \\| cat \\| cut '; tail -5 /tmp/ffw.log; tail -5 /tmp/weston.log",
+                        "for t in /proc/[0-9]*/task/*; do echo \"T $t $(cat $t/comm) $(cut -d' ' -f3 $t/stat) $(cat $t/syscall)\"; done 2>/dev/null | grep -v ' sh \\| ash \\| cat \\| cut '; grep -a 'xdg_\\|wl_surface\\|wl_display\\|zwp\\|wl_shm' /tmp/ffw.log | tail -25; tail -5 /tmp/ffw.log; tail -5 /tmp/weston.log",
                     );
                 }
                 match screen(&[(0.5, 0.3), (0.5, 0.85)]) {
@@ -1175,7 +1316,9 @@ fn shell_session(img: &Path) -> Result<(), String> {
                         );
                         break;
                     }
-                    Ok((w, h, got)) if start.elapsed() > Duration::from_secs(900) => {
+                    Ok((w, h, got))
+                        if start.elapsed() > Duration::from_secs(if debug { 400 } else { 900 }) =>
+                    {
                         let _ = step(
                             "tail -20 /tmp/ffw.log; echo FFLOG-$((5+5))",
                             "FFLOG-10",
@@ -1183,6 +1326,17 @@ fn shell_session(img: &Path) -> Result<(), String> {
                             20,
                             &mut child,
                         );
+                        // The whole logs, onto the USB stick from its second
+                        // MiB (target/usbstick.img, for a look afterwards).
+                        if debug {
+                            let _ = step(
+                                "for d in /dev/sd?; do [ \"$(head -c 16 $d)\" = SEGOS-USB-STICK! ] && S=$d; done; for f in /tmp/ffw.log /tmp/weston.log /tmp/weston.err; do echo \"=== $f\"; cat $f; done 2>&1 | dd of=$S bs=65536 seek=16 conv=notrunc 2>/dev/null; sync; echo SAVED-$((6+6))",
+                                "SAVED-12",
+                                at,
+                                120,
+                                &mut child,
+                            );
+                        }
                         return fail(
                             format!(
                                 "weston: the {w}x{h} screen is {got:?} (top, bottom), not Firefox's page"
