@@ -439,7 +439,10 @@ pub fn on_vfork_done(u: &UserThread, child_tid: u32) {
     if let Some(l) = link(u)
         && l.opt(O_TRACEVFORKDONE)
     {
-        let msg = l.tracer.upgrade().map_or(child_tid, |t| t.pid_ns.nr(child_tid));
+        let msg = l
+            .tracer
+            .upgrade()
+            .map_or(child_tid, |t| t.pid_ns.nr(child_tid));
         event(u, &l, EVENT_VFORK_DONE, msg as u64);
     }
 }
@@ -678,8 +681,12 @@ fn may_trace(me: &UserThread, p: &Process) -> bool {
         return false;
     };
     let c = me.creds.lock().clone();
-    let same = [target.uid, target.euid, target.suid].iter().all(|&i| i == c.uid)
-        && [target.gid, target.egid, target.sgid].iter().all(|&i| i == c.gid);
+    let same = [target.uid, target.euid, target.suid]
+        .iter()
+        .all(|&i| i == c.uid)
+        && [target.gid, target.egid, target.sgid]
+            .iter()
+            .all(|&i| i == c.gid);
     same || super::cred::ns_capable(me, &p.user_ns.lock(), CAP_SYS_PTRACE)
 }
 
@@ -766,11 +773,12 @@ pub fn ptrace(me: &UserThread, request: i64, pid: i32, addr: u64, data: u64) -> 
             Ok(0)
         }
         req::POKETEXT | req::POKEDATA => {
-            tmm.fill(addr, &data.to_le_bytes()).map_err(|_| Errno::EIO)?;
+            tmm.fill(addr, &data.to_le_bytes())
+                .map_err(|_| Errno::EIO)?;
             Ok(0)
         }
         req::PEEKUSER => {
-            if addr % 8 != 0 || addr >= USER_SIZE {
+            if !addr.is_multiple_of(8) || addr >= USER_SIZE {
                 return Err(Errno::EIO);
             }
             let i = (addr / 8) as usize;
@@ -779,7 +787,7 @@ pub fn ptrace(me: &UserThread, request: i64, pid: i32, addr: u64, data: u64) -> 
             Ok(0)
         }
         req::POKEUSER => {
-            if addr % 8 != 0 || addr >= USER_SIZE {
+            if !addr.is_multiple_of(8) || addr >= USER_SIZE {
                 return Err(Errno::EIO);
             }
             let i = (addr / 8) as usize;

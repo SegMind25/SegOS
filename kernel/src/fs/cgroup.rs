@@ -238,7 +238,11 @@ fn parse_limit(s: &str) -> KResult<u64> {
 }
 
 fn show_limit(v: u64) -> String {
-    if v == MAX { "max\n".into() } else { format!("{v}\n") }
+    if v == MAX {
+        "max\n".into()
+    } else {
+        format!("{v}\n")
+    }
 }
 
 fn names(mask: u32) -> String {
@@ -315,8 +319,8 @@ fn viewer_root() -> Arc<Cgroup> {
 }
 
 fn read_file(cg: &Arc<Cgroup>, name: &str) -> KResult<String> {
-    let viewer_ns = crate::task::try_current()
-        .and_then(|t| t.user().map(|u| u.process.pid_ns.clone()));
+    let viewer_ns =
+        crate::task::try_current().and_then(|t| t.user().map(|u| u.process.pid_ns.clone()));
     let nr = |pid: u32| viewer_ns.as_ref().map_or(pid, |ns| ns.nr(pid));
     Ok(match name {
         "cgroup.controllers" => names(cg.controllers()),
@@ -440,9 +444,7 @@ fn write_file(cg: &Arc<Cgroup>, name: &str, data: &[u8]) -> KResult<usize> {
             }
         }
         "cgroup.max.depth" => cg.max_depth.store(parse_limit(t)?, Ordering::Relaxed),
-        "cgroup.max.descendants" => {
-            cg.max_descendants.store(parse_limit(t)?, Ordering::Relaxed)
-        }
+        "cgroup.max.descendants" => cg.max_descendants.store(parse_limit(t)?, Ordering::Relaxed),
         "pids.max" => cg.pids_max.store(parse_limit(t)?, Ordering::Relaxed),
         "memory.max" => cg.memory_max.store(parse_limit(t)?, Ordering::Relaxed),
         "memory.high" => cg.memory_high.store(parse_limit(t)?, Ordering::Relaxed),
@@ -557,7 +559,10 @@ impl Inode for Dir {
         if ty != FileType::Directory {
             return Err(Errno::EPERM);
         }
-        if name.is_empty() || name.contains('/') || name.contains('.') && files(&self.cg).iter().any(|(n, _)| *n == name) {
+        if name.is_empty()
+            || name.contains('/')
+            || name.contains('.') && files(&self.cg).iter().any(|(n, _)| *n == name)
+        {
             return Err(Errno::EINVAL);
         }
         if self.cg.removed.load(Ordering::Relaxed) {
@@ -581,10 +586,12 @@ impl Inode for Dir {
         }
         let c = Cgroup::new(name.into(), Some(self.cg.clone()));
         *c.owner.lock() = crate::task::try_current()
-            .and_then(|t| t.user().map(|u| {
-                let cr = u.creds.lock();
-                (cr.fsuid, cr.fsgid)
-            }))
+            .and_then(|t| {
+                t.user().map(|u| {
+                    let cr = u.creds.lock();
+                    (cr.fsuid, cr.fsgid)
+                })
+            })
             .unwrap_or((0, 0));
         kids.insert(name.into(), c.clone());
         Ok(dir(c))

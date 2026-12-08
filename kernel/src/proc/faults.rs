@@ -11,7 +11,6 @@ const SEGV_MAPERR: i32 = 1;
 const SEGV_ACCERR: i32 = 2;
 const ILL_ILLOPN: i32 = 2;
 const FPE_INTDIV: i32 = 1;
-const TRAP_BRKPT: i32 = 1;
 const BUS_ADRALN: i32 = 1;
 const SI_KERNEL: i32 = 0x80;
 
@@ -22,7 +21,8 @@ pub fn user_exception(frame: &mut TrapFrame) {
     x86::enable_interrupts();
     let task = super::current();
     let u = task.user().unwrap();
-    u.orig_rax.store(u64::MAX, core::sync::atomic::Ordering::Relaxed);
+    u.orig_rax
+        .store(u64::MAX, core::sync::atomic::Ordering::Relaxed);
     let (sig, info) = match frame.vector {
         vector::PAGE_FAULT => {
             let write = frame.error_code & 2 != 0;
@@ -41,7 +41,9 @@ pub fn user_exception(frame: &mut TrapFrame) {
         vector::DIVIDE_ERROR => (signo::SIGFPE, SigInfo::fault(FPE_INTDIV, frame.rip)),
         16 | 19 => (signo::SIGFPE, SigInfo::fault(0, frame.rip)),
         vector::INVALID_OPCODE => (signo::SIGILL, SigInfo::fault(ILL_ILLOPN, frame.rip)),
-        vector::BREAKPOINT => (signo::SIGTRAP, SigInfo::fault(TRAP_BRKPT, frame.rip)),
+        // int3: Linux sends it as a plain kernel signal (SI_KERNEL, no
+        // address), which is what debuggers expect on x86.
+        vector::BREAKPOINT => (signo::SIGTRAP, SigInfo::fault(SI_KERNEL, 0)),
         // A single step (the trap flag): DR6 says why.
         1 => {
             const TRAP_TRACE: i32 = 2;
@@ -86,7 +88,10 @@ pub fn user_exception(frame: &mut TrapFrame) {
             }
         }
     }
-    if !handled {
+    // A traced thread's trap goes to its tracer first: it is not (yet)
+    // killed.
+    let traced = u.ptrace.lock().is_some();
+    if !handled && !traced {
         crate::info!(
             "{}[{}]: {} at rip {:#x}{} (vector {}, error {:#x}): killed by signal {}",
             p.name.lock().as_str(),

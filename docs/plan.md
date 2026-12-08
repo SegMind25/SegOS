@@ -484,9 +484,9 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    own, a PID namespace only at or below one's own, a mount namespace
    moving the root and working directory to its root) and which answer
    NS_GET_USERNS, NS_GET_PARENT, NS_GET_NSTYPE and NS_GET_OWNER_UID.
-   **Cgroup namespaces** (CLONE_NEWCGROUP): there is one cgroup, so a
-   namespace only changes what `/proc/<pid>/ns/cgroup` names, and
-   `/proc/<pid>/cgroup` reads `0::/`. **`/proc` per PID namespace**: a
+   **Cgroup namespaces** (CLONE_NEWCGROUP): the namespace is rooted at
+   the creator's cgroup, and `/proc/<pid>/cgroup` shows paths from
+   there (see section 15). **`/proc` per PID namespace**: a
    proc mount shows the mounter's PID namespace: only its processes,
    numbered (directory names, `self`, `task/`, the ids in `stat` and
    `status`) as there, as `unshare -pf --mount-proc` expects.
@@ -599,10 +599,17 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    devices addressed and descriptors read, and HID boot interfaces get
    their interrupt-IN endpoints configured. A polling thread handles the
    reports: keyboard usages become set-1 scan codes for the PS/2 path
-   (evdev and the console), mouse motion goes to the evdev mouse. No
-   hubs or other device classes yet. The QEMU test machine has no i8042
-   (as on most new PCs) and types a shell command on the USB keyboard and
-   moves the USB mouse through QMP.
+   (evdev and the console), mouse motion goes to the evdev mouse.
+   **Hubs**: a hub's ports are powered and reset, and the devices behind
+   them addressed with a route string (and a transaction translator for
+   low- and full-speed devices behind a high-speed hub). **Mass storage**
+   (`drivers/usb_storage.rs`): Bulk-Only Transport with SCSI INQUIRY,
+   TEST UNIT READY, READ CAPACITY(10), MODE SENSE(6), READ(10),
+   WRITE(10) and SYNCHRONIZE CACHE(10); a stall is cleared on both
+   sides. The disk becomes `/dev/sdX` (major 8) with its partitions.
+   The QEMU test machine has no i8042 (as on most new PCs) and types a
+   shell command on the USB keyboard and moves the USB mouse through
+   QMP; a USB stick behind a USB hub is read and written from the shell.
  5. **dma-buf** (`drm.rs`, done): DRM PRIME exports a dumb buffer as an
     anonymous fd (`PRIME_HANDLE_TO_FD`) whose mmap aliases the same pages,
     and imports it back as a new GEM handle (`PRIME_FD_TO_HANDLE`). The fd
@@ -635,3 +642,28 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    the master reads EIO once every slave is closed. Each process has its
    own controlling terminal, so `/dev/tty` reaches the right pty.
    `userland/tests/pty.c` checks all of this against Linux.
+
+## 15. Phase 9, as begun
+
+1. **ptrace** (`proc/ptrace.rs`, done): TRACEME, ATTACH, SEIZE,
+   INTERRUPT, LISTEN, KILL, PEEK/POKE of text, data and the user area,
+   GET/SETREGS, GET/SETFPREGS, GET/SETREGSET (NT_PRSTATUS, NT_PRFPREG),
+   SETOPTIONS (TRACESYSGOOD, TRACEFORK/VFORK/CLONE/EXEC/VFORKDONE/EXIT,
+   EXITKILL), GETEVENTMSG, GET/SETSIGINFO, GET/SETSIGMASK,
+   GET_SYSCALL_INFO, CONT, SYSCALL, SINGLESTEP and DETACH. Signal-
+   delivery, group, syscall-entry and -exit and event stops follow
+   Linux, a tracer's `wait` reports its tracees, `/proc/<pid>/status`
+   shows TracerPid, and the tracer's exit detaches them.
+   `userland/tests/ptrace.c` checks 78 behaviours against Linux, and the
+   shell session runs Ubuntu's `strace` on SegOS.
+2. **cgroup v2** (`fs/cgroup.rs`, done as a subset): the unified
+   hierarchy at `/sys/fs/cgroup` (also mountable as `cgroup2`), with
+   cgroup.procs, cgroup.threads, cgroup.events, cgroup.type,
+   cgroup.controllers, cgroup.subtree_control, cgroup.stat and the
+   descendant limits; Linux's rules (no rmdir of a busy cgroup, no
+   internal processes once controllers are handed down). The pids
+   controller is enforced (`pids.max`, `pids.events`); memory and cpu
+   files take their values but limit nothing yet. `cgtest` checks this
+   as root.
+3. **Not yet**: Wine/Proton, Steam, and drivers for real AMD and Intel
+   GPUs.

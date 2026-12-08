@@ -316,7 +316,11 @@ pub fn count_user(pml4: u64) -> u64 {
             if e & flags::PRESENT == 0 {
                 continue;
             }
-            n += if level == 0 { 1 } else { count(e & ADDR_MASK, level - 1) };
+            n += if level == 0 {
+                1
+            } else {
+                count(e & ADDR_MASK, level - 1)
+            };
         }
         n
     }

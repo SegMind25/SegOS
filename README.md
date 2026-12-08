@@ -314,9 +314,9 @@ musl-gcc -static -O2 -o /tmp/t userland/tests/NAME.c && /tmp/t > userland/tests/
 | `kernel/src/proc/` | processes: `fork`/`clone`, `execve` (with `#!`), exit and `wait4`, process groups and sessions, signals, the ELF loader, user faults, namespaces (user, PID, mount, network, UTS, IPC, cgroup), `ptrace` |
 | `kernel/src/ipc/` | System V IPC: shared memory, semaphore sets and message queues, one set of tables per IPC namespace |
 | `kernel/src/syscall/` | the Linux system calls, by Linux number |
-| `kernel/src/fs/` | the VFS with symbolic links, tmpfs, `/dev` devices, pipes, `/proc`, the initramfs (cpio) unpacker |
+| `kernel/src/fs/` | the VFS with symbolic links, tmpfs, `/dev` devices, pipes, `/proc`, cgroup v2 (`/sys/fs/cgroup`), the initramfs (cpio) unpacker |
 | `kernel/src/tty.rs` | the console terminal: line discipline, termios, job control |
-| `kernel/src/drivers/` | PS/2 keyboard |
+| `kernel/src/drivers/` | PCI and MSI, virtio (block, network, GPU), NVMe, AHCI, Intel HD Audio, xHCI with USB hubs, HID keyboards and mice and mass storage, PS/2 keyboard |
 | `kernel/src/abi.rs` | Linux's error numbers, flags and structure layouts |
 | `kernel/src/task/` | kernel threads, scheduler and context switch, wait queues |
 | `kernel/src/sync.rs` | interrupt-safe spinlock, sleeping mutex |

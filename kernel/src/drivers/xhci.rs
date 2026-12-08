@@ -1,20 +1,26 @@
 //! USB: the xHCI host controller (every PC since about 2012; QEMU's
-//! `qemu-xhci`) and HID boot-protocol keyboards and mice on its root
-//! ports.
+//! `qemu-xhci`), hubs, HID boot-protocol keyboards and mice, and mass
+//! storage (`usb_storage.rs`).
 //!
 //! The controller is taken from the firmware (USB legacy support),
 //! reset, and given a device context array, a command ring and one event
-//! ring. Each connected port is reset; its device gets a slot and an
-//! address, its descriptors are read, and a HID interface in the boot
-//! protocol gets its interrupt IN endpoint configured. A kernel thread
-//! keeps a transfer queued on each such endpoint and handles the reports:
-//! keys become set-1 scan codes for the PS/2 keyboard's path (evdev and
-//! the console), mouse reports go to the evdev mouse. No interrupts: the
-//! event ring is polled. No hubs, no other device classes yet.
+//! ring. Each connected root port is reset; its device gets a slot and an
+//! address, its configuration descriptor is read and the device is set
+//! up by class. A hub has its ports powered and reset one by one and the
+//! devices behind it are addressed through its route string, to any
+//! depth. A HID interface in the boot protocol gets its interrupt IN
+//! endpoint configured; a kernel thread keeps a transfer queued on each
+//! such endpoint and handles the reports: keys become set-1 scan codes
+//! for the PS/2 keyboard's path (evdev and the console), mouse reports
+//! go to the evdev mouse. A mass storage interface (SCSI over Bulk-Only
+//! Transport) gets its two bulk endpoints and becomes a disk.
+//!
+//! No interrupts: the event ring is polled. Devices are found at boot
+//! (no hot plugging yet).
 
 use super::pci::{self, Bar};
 use crate::mm::{frame, paging, phys_to_virt};
-use crate::sync::SpinLock;
+use crate::sync::Mutex;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -27,14 +33,27 @@ const LINK: u32 = 6;
 const ENABLE_SLOT: u32 = 9;
 const ADDRESS_DEVICE: u32 = 11;
 const CONFIGURE_ENDPOINT: u32 = 12;
+const RESET_ENDPOINT: u32 = 14;
+const SET_TR_DEQUEUE: u32 = 16;
 const TRANSFER_EVENT: u32 = 32;
 const COMMAND_COMPLETION: u32 = 33;
 
 const SUCCESS: u32 = 1;
+const STALL: u32 = 6;
 const SHORT_PACKET: u32 = 13;
 
+/// Endpoint types in an endpoint context.
+pub(super) const EP_BULK_OUT: u32 = 2;
+pub(super) const EP_INTERRUPT_IN: u32 = 7;
+pub(super) const EP_BULK_IN: u32 = 6;
+
+/// xHCI port speeds.
+const FULL: u32 = 1;
+const LOW: u32 = 2;
+const HIGH: u32 = 3;
+
 /// A ring of TRBs in one page (the last is a link back to the start).
-struct Ring {
+pub(super) struct Ring {
     phys: u64,
     index: usize,
     cycle: u32,
@@ -43,7 +62,7 @@ struct Ring {
 const RING_TRBS: usize = 256;
 
 impl Ring {
-    fn new() -> Option<Ring> {
+    pub(super) fn new() -> Option<Ring> {
         let phys = frame::alloc_zeroed()?;
         let r = Ring {
             phys,
@@ -72,17 +91,23 @@ impl Ring {
         self.store(self.index, param, status, control | self.cycle);
         self.index += 1;
         if self.index == RING_TRBS - 1 {
-            // Hand the link TRB over with the current cycle, then toggle.
+            // Hand the link TRB over with the current cycle (keeping the
+            // chain bit of the TRB before it), then toggle.
             self.store(
                 RING_TRBS - 1,
                 self.phys,
                 0,
-                LINK << 10 | 1 << 1 | self.cycle,
+                LINK << 10 | 1 << 1 | (control & 1 << 4) | self.cycle,
             );
             self.index = 0;
             self.cycle ^= 1;
         }
         at
+    }
+
+    /// Where the controller should continue (after a stall).
+    fn dequeue(&self) -> u64 {
+        (self.phys + self.index as u64 * 16) | self.cycle as u64
     }
 }
 
@@ -104,7 +129,26 @@ struct Hid {
     last: [u8; 8],
 }
 
-struct Xhci {
+/// Where a device is: its root port, route string and speed.
+#[derive(Clone, Copy)]
+pub(super) struct Place {
+    pub root_port: u32,
+    pub route: u32,
+    depth: u32,
+    speed: u32,
+}
+
+/// What `configure` sets up: endpoint number with direction (0x81...),
+/// type, max packet size, interval exponent, and its ring.
+pub(super) struct EpSetup<'a> {
+    pub addr: u8,
+    pub ty: u32,
+    pub mps: u32,
+    pub exp: u32,
+    pub ring: &'a Ring,
+}
+
+pub(super) struct Xhci {
     op: u64,
     db: u64,
     rt: u64,
@@ -117,9 +161,11 @@ struct Xhci {
     ev_cycle: u32,
     ep0: Vec<(u32, Ring)>,
     hids: Vec<Hid>,
+    /// Input context page (reused for every command).
+    input: u64,
 }
 
-static XHCI: SpinLock<Option<Xhci>> = SpinLock::new(None);
+pub(super) static XHCI: Mutex<Option<Xhci>> = Mutex::new(None);
 
 fn r32(a: u64) -> u32 {
     unsafe { read_volatile(a as *const u32) }
@@ -144,6 +190,16 @@ fn wait_for(mut cond: impl FnMut() -> bool, ms: u32) -> bool {
 
 /// An event TRB: (param, status, control).
 type Event = (u64, u32, u32);
+
+/// The DCI (device context index) of endpoint address `addr`.
+pub(super) fn dci_of(addr: u8) -> u32 {
+    (addr & 0xf) as u32 * 2 + (addr >> 7) as u32
+}
+
+/// A standard GET_DESCRIPTOR request.
+fn get_descriptor(ty: u16, index: u8, len: u16) -> [u8; 8] {
+    [0x80, 6, index, ty as u8, 0, 0, len as u8, (len >> 8) as u8]
+}
 
 impl Xhci {
     fn ctx_size(&self) -> usize {
@@ -177,11 +233,11 @@ impl Xhci {
         Some(ev)
     }
 
-    /// Waits for an event of `kind` (others are handled meanwhile).
-    fn wait_event(&mut self, kind: u32, ms: u32) -> Option<Event> {
+    /// Waits for an event `want` accepts (others are handled meanwhile).
+    fn wait_matching(&mut self, want: impl Fn(&Event) -> bool, ms: u32) -> Option<Event> {
         for _ in 0..ms * 4 {
             while let Some(ev) = self.next_event() {
-                if (ev.2 >> 10) & 0x3f == kind {
+                if want(&ev) {
                     return Some(ev);
                 }
                 self.handle(ev);
@@ -194,15 +250,31 @@ impl Xhci {
     fn command(&mut self, param: u64, control: u32) -> Option<Event> {
         self.cmd.push(param, 0, control);
         w32(self.db, 0);
-        let ev = self.wait_event(COMMAND_COMPLETION, 500)?;
+        let ev = self.wait_matching(|e| (e.2 >> 10) & 0x3f == COMMAND_COMPLETION, 500)?;
         (ev.1 >> 24 == SUCCESS).then_some(ev)
     }
 
-    /// A control transfer on slot `slot`'s endpoint 0; returns the bytes
-    /// read (IN) into a fresh page.
-    fn control(&mut self, slot: u32, setup: [u8; 8], len: u16) -> Option<Vec<u8>> {
+    /// Waits for the transfer event of slot `slot`, endpoint `dci`.
+    fn wait_transfer(&mut self, slot: u32, dci: u32, ms: u32) -> Option<Event> {
+        self.wait_matching(
+            |e| {
+                (e.2 >> 10) & 0x3f == TRANSFER_EVENT
+                    && e.2 >> 24 == slot
+                    && (e.2 >> 16) & 0x1f == dci
+            },
+            ms,
+        )
+    }
+
+    /// A control transfer on slot `slot`'s endpoint 0: `data` is sent
+    /// (OUT) or filled (IN, up to its length). Returns the bytes moved.
+    fn control(&mut self, slot: u32, setup: [u8; 8], data: &mut [u8]) -> Option<usize> {
+        let len = data.len().min(4096);
         let input = setup[0] & 0x80 != 0;
         let buf = frame::alloc_zeroed()?;
+        if !input && len > 0 {
+            unsafe { core::ptr::copy_nonoverlapping(data.as_ptr(), phys_to_virt(buf), len) };
+        }
         let ring = &mut self.ep0.iter_mut().find(|(s, _)| *s == slot)?.1;
         let trt = if len == 0 {
             0
@@ -211,6 +283,8 @@ impl Xhci {
         } else {
             2
         };
+        let mut setup = setup;
+        setup[6..8].copy_from_slice(&(len as u16).to_le_bytes());
         ring.push(
             u64::from_le_bytes(setup),
             8,
@@ -222,23 +296,209 @@ impl Xhci {
         let status_in = len == 0 || !input;
         ring.push(0, 0, STATUS << 10 | 1 << 5 | (status_in as u32) << 16);
         w32(self.db + slot as u64 * 4, 1);
-        let ev = self.wait_event(TRANSFER_EVENT, 1000);
+        let ev = self.wait_transfer(slot, 1, 1000);
         let out = ev.and_then(|ev| {
             let code = ev.1 >> 24;
             (code == SUCCESS || code == SHORT_PACKET).then(|| {
-                let mut v = alloc::vec![0u8; len as usize];
-                unsafe {
-                    core::ptr::copy_nonoverlapping(phys_to_virt(buf), v.as_mut_ptr(), len as usize)
-                };
-                v
+                let moved = len - ((ev.1 & 0xff_ffff) as usize).min(len);
+                let moved = if code == SUCCESS { len } else { moved };
+                if input {
+                    unsafe {
+                        core::ptr::copy_nonoverlapping(phys_to_virt(buf), data.as_mut_ptr(), len)
+                    };
+                }
+                moved
             })
         });
+        if ev.is_some_and(|e| e.1 >> 24 == STALL) {
+            // A stalled control endpoint recovers by itself at the next
+            // SETUP on real devices; the controller needs the reset.
+            self.recover(slot, 1);
+        }
         frame::free(buf);
         out
     }
 
-    /// Resets port `p` (1-based) and sets up the device on it.
-    fn attach(&mut self, p: u32) {
+    /// A control request without data (or with data to send).
+    fn request(&mut self, slot: u32, setup: [u8; 8]) -> bool {
+        self.control(slot, setup, &mut []).is_some()
+    }
+
+    /// After a stall: reset the endpoint and move its dequeue pointer
+    /// past what was queued.
+    fn recover(&mut self, slot: u32, dci: u32) {
+        let _ = self.command(0, RESET_ENDPOINT << 10 | dci << 16 | slot << 24);
+        let deq = if dci == 1 {
+            self.ep0
+                .iter()
+                .find(|(s, _)| *s == slot)
+                .map(|(_, r)| r.dequeue())
+        } else {
+            None
+        };
+        if let Some(d) = deq {
+            let _ = self.command(d, SET_TR_DEQUEUE << 10 | dci << 16 | slot << 24);
+        }
+    }
+
+    /// Resets the endpoint after a stall and points it at `ring`'s next
+    /// free TRB.
+    pub(super) fn recover_ring(&mut self, slot: u32, dci: u32, ring: &Ring) {
+        let _ = self.command(0, RESET_ENDPOINT << 10 | dci << 16 | slot << 24);
+        let _ = self.command(
+            ring.dequeue(),
+            SET_TR_DEQUEUE << 10 | dci << 16 | slot << 24,
+        );
+    }
+
+    /// CLEAR_FEATURE(ENDPOINT_HALT) for endpoint `addr` (0x81...): the
+    /// device's side of recovering from a stall.
+    pub(super) fn clear_halt(&mut self, slot: u32, addr: u8) -> bool {
+        self.request(slot, [0x02, 0x01, 0, 0, addr, 0, 0, 0])
+    }
+
+    /// A bulk transfer of `len` bytes to or from the physical pages
+    /// `pages` (one TRB per page, chained). Returns the bytes moved, or
+    /// the completion code of a failure.
+    pub(super) fn bulk(
+        &mut self,
+        slot: u32,
+        dci: u32,
+        ring: &mut Ring,
+        pages: &[u64],
+        len: usize,
+    ) -> Result<usize, u32> {
+        let mut left = len;
+        // (TRB address, bytes) of each TRB of the transfer.
+        let mut trbs: Vec<(u64, usize)> = Vec::new();
+        let n = pages.len().min(len.div_ceil(4096).max(1));
+        for (i, &p) in pages.iter().take(n).enumerate() {
+            let part = left.min(4096);
+            left -= part;
+            let end = i + 1 == n;
+            let flags = if end { 1 << 5 } else { 1 << 4 };
+            let td_size = ((n - 1 - i).min(31) as u32) << 17;
+            // ISP: a short packet ends the transfer with an event.
+            let at = ring.push(p, part as u32 | td_size, NORMAL << 10 | 1 << 2 | flags);
+            trbs.push((at, part));
+        }
+        w32(self.db + slot as u64 * 4, dci);
+        let Some(ev) = self.wait_transfer(slot, dci, 5000) else {
+            return Err(0);
+        };
+        match ev.1 >> 24 {
+            SUCCESS => Ok(len),
+            SHORT_PACKET => {
+                let k = trbs
+                    .iter()
+                    .position(|t| t.0 == ev.0)
+                    .unwrap_or(trbs.len() - 1);
+                // The rest of the TD is skipped; its last TRB still
+                // reports (IOC).
+                if k + 1 < trbs.len() {
+                    let _ = self.wait_transfer(slot, dci, 20);
+                }
+                let before: usize = trbs[..k].iter().map(|t| t.1).sum();
+                let residue = (ev.1 & 0xff_ffff) as usize;
+                Ok(before + trbs[k].1.saturating_sub(residue))
+            }
+            STALL => {
+                self.recover_ring(slot, dci, ring);
+                Err(STALL)
+            }
+            c => Err(c),
+        }
+    }
+
+    /// Gives a device behind `place` a slot and an address. Returns the
+    /// slot.
+    fn address(&mut self, place: Place, tt: Option<(u32, u32)>) -> Option<u32> {
+        let ev = self.command(0, ENABLE_SLOT << 10)?;
+        let slot = ev.2 >> 24;
+        let (Some(ring), Some(out)) = (Ring::new(), frame::alloc_zeroed()) else {
+            return None;
+        };
+        unsafe {
+            write_volatile(
+                (phys_to_virt(self.dcbaa) as *mut u64).add(slot as usize),
+                out,
+            )
+        };
+        let cs = self.ctx_size();
+        let ictx = phys_to_virt(self.input) as *mut u32;
+        let mps0 = match place.speed {
+            LOW => 8,
+            FULL => 64,
+            HIGH => 64,
+            _ => 512,
+        };
+        unsafe {
+            core::ptr::write_bytes(ictx as *mut u8, 0, 4096);
+            write_volatile(ictx.add(1), 0b11); // add slot and EP0
+            let slotc = ictx.add(cs / 4);
+            write_volatile(slotc, 1 << 27 | place.speed << 20 | place.route);
+            write_volatile(slotc.add(1), place.root_port << 16);
+            if let Some((hub_slot, hub_port)) = tt {
+                write_volatile(slotc.add(2), hub_slot | hub_port << 8);
+            }
+            let ep0 = ictx.add(2 * cs / 4);
+            write_volatile(ep0.add(1), mps0 << 16 | 4 << 3 | 3 << 1);
+            write_volatile(ep0.add(2), ring.phys as u32 | 1);
+            write_volatile(ep0.add(3), (ring.phys >> 32) as u32);
+            write_volatile(ep0.add(4), 8);
+        }
+        self.ep0.push((slot, ring));
+        self.command(self.input, ADDRESS_DEVICE << 10 | slot << 24)?;
+        Some(slot)
+    }
+
+    /// Configures endpoints `eps` of the device in `slot` (and marks it
+    /// a hub with `hub_ports`).
+    pub(super) fn configure(
+        &mut self,
+        slot: u32,
+        place: Place,
+        eps: &[EpSetup],
+        hub_ports: Option<u32>,
+    ) -> bool {
+        let cs = self.ctx_size();
+        let ictx = phys_to_virt(self.input) as *mut u32;
+        let last = eps.iter().map(|e| dci_of(e.addr)).max().unwrap_or(1);
+        let mut add = 1u32;
+        for e in eps {
+            add |= 1 << dci_of(e.addr);
+        }
+        unsafe {
+            core::ptr::write_bytes(ictx as *mut u8, 0, 4096);
+            write_volatile(ictx.add(1), add);
+            let slotc = ictx.add(cs / 4);
+            let hub = hub_ports.is_some() as u32;
+            write_volatile(
+                slotc,
+                last << 27 | hub << 26 | place.speed << 20 | place.route,
+            );
+            write_volatile(
+                slotc.add(1),
+                place.root_port << 16 | hub_ports.unwrap_or(0) << 24,
+            );
+            for e in eps {
+                let dci = dci_of(e.addr) as usize;
+                let ep = ictx.add((dci + 1) * cs / 4);
+                write_volatile(ep, e.exp << 16);
+                write_volatile(ep.add(1), e.mps << 16 | e.ty << 3 | 3 << 1);
+                write_volatile(ep.add(2), e.ring.phys as u32 | 1);
+                write_volatile(ep.add(3), (e.ring.phys >> 32) as u32);
+                let avg = if e.ty == EP_INTERRUPT_IN { e.mps } else { 3072 };
+                let esit = if e.ty == EP_INTERRUPT_IN { e.mps } else { 0 };
+                write_volatile(ep.add(4), esit << 16 | avg);
+            }
+        }
+        self.command(self.input, CONFIGURE_ENDPOINT << 10 | slot << 24)
+            .is_some()
+    }
+
+    /// Resets root port `p` (1-based) and sets up the device on it.
+    fn attach_root(&mut self, p: u32) {
         let portsc = self.op + 0x400 + 0x10 * (p as u64 - 1);
         let sc = r32(portsc);
         if sc & 1 == 0 {
@@ -254,142 +514,223 @@ impl Xhci {
         if sc & 1 << 1 == 0 {
             return;
         }
-        let speed = (sc >> 10) & 0xf;
-        let Some(ev) = self.command(0, ENABLE_SLOT << 10) else {
-            return;
+        let place = Place {
+            root_port: p,
+            route: 0,
+            depth: 0,
+            speed: (sc >> 10) & 0xf,
         };
-        let slot = ev.2 >> 24;
-        let (Some(ring), Some(out), Some(input)) =
-            (Ring::new(), frame::alloc_zeroed(), frame::alloc_zeroed())
-        else {
-            return;
-        };
-        unsafe {
-            write_volatile(
-                (phys_to_virt(self.dcbaa) as *mut u64).add(slot as usize),
-                out,
-            )
-        };
-        let cs = self.ctx_size();
-        let ictx = phys_to_virt(input) as *mut u32;
-        let mps0 = match speed {
-            1 | 2 => 8,
-            3 => 64,
-            _ => 512,
-        };
-        unsafe {
-            write_volatile(ictx.add(1), 0b11); // add slot and EP0
-            let slotc = ictx.add(cs / 4);
-            write_volatile(slotc, 1 << 27 | speed << 20);
-            write_volatile(slotc.add(1), p << 16);
-            let ep0 = ictx.add(2 * cs / 4);
-            write_volatile(ep0.add(1), mps0 << 16 | 4 << 3 | 3 << 1);
-            write_volatile(ep0.add(2), ring.phys as u32 | 1);
-            write_volatile(ep0.add(3), (ring.phys >> 32) as u32);
-            write_volatile(ep0.add(4), 8);
+        if let Some(slot) = self.address(place, None) {
+            self.probe(slot, place);
         }
-        self.ep0.push((slot, ring));
+    }
+
+    /// Reads the device's configuration and sets it up by class.
+    fn probe(&mut self, slot: u32, place: Place) {
+        let mut dev = [0u8; 18];
         if self
-            .command(input, ADDRESS_DEVICE << 10 | slot << 24)
+            .control(slot, get_descriptor(1, 0, 18), &mut dev)
             .is_none()
         {
             return;
         }
-        let get = |ty: u16, len: u16| [0x80, 6, 0, ty as u8, 0, 0, len as u8, (len >> 8) as u8];
-        let Some(head) = self.control(slot, get(2, 9), 9) else {
+        let mut head = [0u8; 9];
+        if self
+            .control(slot, get_descriptor(2, 0, 9), &mut head)
+            .is_none()
+        {
             return;
-        };
-        let total = u16::from_le_bytes([head[2], head[3]]).min(1024);
-        let Some(conf) = self.control(slot, get(2, total), total) else {
-            return;
-        };
-        // The first HID boot interface and its interrupt IN endpoint.
-        let mut i = 0;
-        let mut iface = None;
-        let mut found = None;
-        while i + 2 <= conf.len() {
-            let (len, ty) = (conf[i] as usize, conf[i + 1]);
-            if len < 2 {
-                break;
-            }
-            match ty {
-                4 if i + 9 <= conf.len() => {
-                    iface =
-                        (conf[i + 5] == 3 && conf[i + 6] == 1 && (1..=2).contains(&conf[i + 7]))
-                            .then_some((conf[i + 2], conf[i + 7]));
-                }
-                5 if i + 7 <= conf.len() && found.is_none() => {
-                    if let Some((num, proto)) = iface
-                        && conf[i + 2] & 0x80 != 0
-                        && conf[i + 3] & 3 == 3
-                    {
-                        let mps = u16::from_le_bytes([conf[i + 4], conf[i + 5]]) as u32 & 0x7ff;
-                        found = Some((num, proto, conf[i + 2] & 0xf, mps, conf[i + 6]));
-                    }
-                }
-                _ => {}
-            }
-            i += len;
         }
-        let Some((num, proto, epnum, mps, interval)) = found else {
+        let total = (u16::from_le_bytes([head[2], head[3]]) as usize).min(1024);
+        let mut conf = alloc::vec![0u8; total];
+        let Some(n) = self.control(slot, get_descriptor(2, 0, total as u16), &mut conf) else {
             return;
         };
-        let value = conf[5];
-        self.control(slot, [0, 9, value, 0, 0, 0, 0, 0], 0);
-        self.control(slot, [0x21, 0x0b, 0, 0, num, 0, 0, 0], 0); // SET_PROTOCOL boot
-        self.control(slot, [0x21, 0x0a, 0, 0, num, 0, 0, 0], 0); // SET_IDLE
-        let dci = epnum as u32 * 2 + 1;
+        conf.truncate(n);
+        let value = conf.get(5).copied().unwrap_or(1);
+        let ifaces = interfaces(&conf);
+        let Some(first) = ifaces.first() else {
+            return;
+        };
+        if dev[4] == 9 || first.class == 9 {
+            self.request(slot, [0, 9, value, 0, 0, 0, 0, 0]);
+            self.setup_hub(slot, place);
+            return;
+        }
+        if let Some(i) = ifaces
+            .iter()
+            .find(|i| i.class == 8 && i.subclass == 6 && i.protocol == 0x50)
+        {
+            self.request(slot, [0, 9, value, 0, 0, 0, 0, 0]);
+            super::usb_storage::attach(self, slot, place, &i.endpoints);
+            return;
+        }
+        if let Some(i) = ifaces
+            .iter()
+            .find(|i| i.class == 3 && i.subclass == 1 && (1..=2).contains(&i.protocol))
+        {
+            self.request(slot, [0, 9, value, 0, 0, 0, 0, 0]);
+            self.setup_hid(slot, place, i);
+            return;
+        }
+        crate::info!(
+            "usb: port {} route {:#x}: device {:04x}:{:04x} class {:02x}/{:02x}/{:02x}: no driver",
+            place.root_port,
+            place.route,
+            u16::from_le_bytes([dev[8], dev[9]]),
+            u16::from_le_bytes([dev[10], dev[11]]),
+            first.class,
+            first.subclass,
+            first.protocol
+        );
+    }
+
+    fn setup_hid(&mut self, slot: u32, place: Place, i: &Interface) {
+        let Some(&(addr, _, mps, interval)) = i
+            .endpoints
+            .iter()
+            .find(|(a, attr, _, _)| a & 0x80 != 0 && attr & 3 == 3)
+        else {
+            return;
+        };
+        self.request(slot, [0x21, 0x0b, 0, 0, i.number, 0, 0, 0]); // SET_PROTOCOL boot
+        self.request(slot, [0x21, 0x0a, 0, 0, i.number, 0, 0, 0]); // SET_IDLE
         let (Some(ring), Some(buf)) = (Ring::new(), frame::alloc_zeroed()) else {
             return;
         };
         // Interval as a power of two of 125 µs units.
-        let exp = match speed {
-            1 | 2 => (31 - ((interval.max(1) as u32) * 8).leading_zeros()).clamp(3, 10),
+        let exp = match place.speed {
+            LOW | FULL => (31 - ((interval.max(1) as u32) * 8).leading_zeros()).clamp(3, 10),
             _ => (interval.clamp(1, 16) - 1) as u32,
         };
-        unsafe {
-            core::ptr::write_bytes(ictx as *mut u8, 0, 4096);
-            write_volatile(ictx.add(1), 1 | 1 << dci);
-            let slotc = ictx.add(cs / 4);
-            write_volatile(slotc, dci << 27 | speed << 20);
-            write_volatile(slotc.add(1), p << 16);
-            let ep = ictx.add((dci as usize + 1) * cs / 4);
-            write_volatile(ep, exp << 16);
-            write_volatile(ep.add(1), mps << 16 | 7 << 3 | 3 << 1);
-            write_volatile(ep.add(2), ring.phys as u32 | 1);
-            write_volatile(ep.add(3), (ring.phys >> 32) as u32);
-            write_volatile(ep.add(4), mps << 16 | mps);
-        }
-        if self
-            .command(input, CONFIGURE_ENDPOINT << 10 | slot << 24)
-            .is_none()
-        {
+        let ok = self.configure(
+            slot,
+            place,
+            &[EpSetup {
+                addr,
+                ty: EP_INTERRUPT_IN,
+                mps: mps as u32,
+                exp,
+                ring: &ring,
+            }],
+            None,
+        );
+        if !ok {
             return;
         }
-        let kind = if proto == 1 {
+        let kind = if i.protocol == 1 {
             Kind::Keyboard
         } else {
             Kind::Mouse
         };
         crate::info!(
-            "usb: port {p}: {} (slot {slot}, endpoint {epnum})",
+            "usb: port {} route {:#x}: {} (slot {slot}, endpoint {})",
+            place.root_port,
+            place.route,
             if kind == Kind::Keyboard {
                 "keyboard"
             } else {
                 "mouse"
-            }
+            },
+            addr & 0xf
         );
         let mut hid = Hid {
             slot,
-            dci,
+            dci: dci_of(addr),
             kind,
             ring,
             buf,
-            mps: mps.min(64),
+            mps: (mps as u32).min(64),
             last: [0; 8],
         };
         self.queue(&mut hid);
         self.hids.push(hid);
+    }
+
+    /// A hub: its ports are powered and reset one at a time; each device
+    /// found is addressed behind it (route string: one nibble per tier).
+    fn setup_hub(&mut self, slot: u32, place: Place) {
+        let mut desc = [0u8; 9];
+        // Class-specific GET_DESCRIPTOR (hub descriptor, type 0x29).
+        if self
+            .control(slot, [0xa0, 6, 0, 0x29, 0, 0, 9, 0], &mut desc)
+            .is_none()
+        {
+            return;
+        }
+        let ports = (desc[2] as u32).min(15);
+        let power_wait = (desc[5] as u32 * 2).max(20);
+        self.configure(slot, place, &[], Some(ports));
+        crate::info!(
+            "usb: port {} route {:#x}: hub with {ports} ports",
+            place.root_port,
+            place.route
+        );
+        if place.depth >= 5 {
+            return;
+        }
+        for port in 1..=ports {
+            // SET_FEATURE(PORT_POWER).
+            self.request(slot, [0x23, 3, 8, 0, port as u8, 0, 0, 0]);
+        }
+        crate::time::sleep_ms(power_wait.min(500) as u64);
+        for port in 1..=ports {
+            let status = |x: &mut Self| -> Option<(u16, u16)> {
+                let mut s = [0u8; 4];
+                x.control(slot, [0xa3, 0, 0, 0, port as u8, 0, 4, 0], &mut s)?;
+                Some((
+                    u16::from_le_bytes([s[0], s[1]]),
+                    u16::from_le_bytes([s[2], s[3]]),
+                ))
+            };
+            let Some((st, _)) = status(self) else {
+                continue;
+            };
+            if st & 1 == 0 {
+                continue;
+            }
+            // SET_FEATURE(PORT_RESET), then wait for C_PORT_RESET.
+            self.request(slot, [0x23, 3, 4, 0, port as u8, 0, 0, 0]);
+            let mut done = None;
+            for _ in 0..50 {
+                crate::time::sleep_ms(10);
+                if let Some((st, ch)) = status(self)
+                    && ch & 1 << 4 != 0
+                {
+                    done = Some(st);
+                    break;
+                }
+            }
+            let Some(st) = done else {
+                continue;
+            };
+            // CLEAR_FEATURE(C_PORT_RESET) and C_PORT_CONNECTION.
+            self.request(slot, [0x23, 1, 20, 0, port as u8, 0, 0, 0]);
+            self.request(slot, [0x23, 1, 16, 0, port as u8, 0, 0, 0]);
+            if st & 1 << 1 == 0 {
+                continue;
+            }
+            crate::time::sleep_ms(10);
+            let speed = if st & 1 << 9 != 0 {
+                LOW
+            } else if st & 1 << 10 != 0 {
+                HIGH
+            } else {
+                FULL
+            };
+            let child = Place {
+                root_port: place.root_port,
+                route: place.route | port << (4 * place.depth),
+                depth: place.depth + 1,
+                speed,
+            };
+            // Low- and full-speed devices behind a high-speed hub go
+            // through its transaction translator.
+            let tt = (place.speed == HIGH && speed != HIGH).then_some((slot, port));
+            if let Some(s) = self.address(child, tt) {
+                self.probe(s, child);
+            }
+        }
     }
 
     fn queue(&self, h: &mut Hid) {
@@ -433,6 +774,56 @@ impl Xhci {
         self.queue(&mut h);
         self.hids.push(h);
     }
+}
+
+/// An interface of a configuration descriptor: its number, class and
+/// endpoints (address, attributes, max packet size, interval).
+pub(super) struct Interface {
+    number: u8,
+    class: u8,
+    subclass: u8,
+    protocol: u8,
+    pub endpoints: Vec<(u8, u8, u16, u8)>,
+}
+
+/// The interfaces (alternate setting 0) of a configuration descriptor.
+fn interfaces(conf: &[u8]) -> Vec<Interface> {
+    let mut out: Vec<Interface> = Vec::new();
+    let mut i = 0;
+    let mut current_alt0 = false;
+    while i + 2 <= conf.len() {
+        let (len, ty) = (conf[i] as usize, conf[i + 1]);
+        if len < 2 || i + len > conf.len() {
+            break;
+        }
+        match ty {
+            4 if len >= 9 => {
+                current_alt0 = conf[i + 3] == 0;
+                if current_alt0 {
+                    out.push(Interface {
+                        number: conf[i + 2],
+                        class: conf[i + 5],
+                        subclass: conf[i + 6],
+                        protocol: conf[i + 7],
+                        endpoints: Vec::new(),
+                    });
+                }
+            }
+            5 if len >= 7 && current_alt0 => {
+                if let Some(last) = out.last_mut() {
+                    last.endpoints.push((
+                        conf[i + 2],
+                        conf[i + 3],
+                        u16::from_le_bytes([conf[i + 4], conf[i + 5]]) & 0x7ff,
+                        conf[i + 6],
+                    ));
+                }
+            }
+            _ => {}
+        }
+        i += len;
+    }
+    out
 }
 
 /// HID usage (0x04..=0x64) -> set-1 scan code (0xE000 | code: behind 0xE0).
@@ -593,7 +984,7 @@ fn init_controller(d: &pci::Device) -> Option<Xhci> {
         return None;
     }
     let slots = (hcs1 & 0xff).min(32);
-    let mut x = Xhci {
+    let x = Xhci {
         op,
         db: base + (r32(base + 0x14) & !3) as u64,
         rt: base + (r32(base + 0x18) & !0x1f) as u64,
@@ -606,6 +997,7 @@ fn init_controller(d: &pci::Device) -> Option<Xhci> {
         ev_cycle: 1,
         ep0: Vec::new(),
         hids: Vec::new(),
+        input: frame::alloc_zeroed()?,
     };
     w32(op + 0x38, slots);
     // Scratchpad buffers, if the controller wants any.
@@ -637,14 +1029,11 @@ fn init_controller(d: &pci::Device) -> Option<Xhci> {
         return None;
     }
     crate::time::sleep_ms(50);
-    for p in 1..=x.ports {
-        x.attach(p);
-    }
     Some(x)
 }
 
 /// Sets up the first xHCI controller (PCI class 0C, subclass 03, 0x30)
-/// and its keyboards and mice; then keeps polling for their reports.
+/// and the devices on it; then keeps polling for HID reports.
 pub fn init() {
     for d in pci::devices() {
         if d.class != 0x0c || d.subclass != 0x03 || d.prog_if != 0x30 {
@@ -658,17 +1047,25 @@ pub fn init() {
             );
             continue;
         };
-        let devices = x.hids.len();
+        let ports = x.ports;
+        *XHCI.lock() = Some(x);
+        // Devices are set up with the controller in place: a storage
+        // device registers its disk, which reads it at once.
+        for p in 1..=ports {
+            if let Some(x) = XHCI.lock().as_mut() {
+                x.attach_root(p);
+            }
+        }
+        let hids = XHCI.lock().as_ref().map_or(0, |x| x.hids.len());
+        super::usb_storage::register_found();
         crate::info!(
-            "usb: xHCI {:04x}:{:04x}, {} ports, {devices} HID device(s)",
+            "usb: xHCI {:04x}:{:04x}, {ports} ports, {hids} HID device(s)",
             d.vendor,
             d.device,
-            x.ports
         );
-        if devices == 0 {
+        if hids == 0 {
             return;
         }
-        *XHCI.lock() = Some(x);
         crate::task::spawn(|| {
             loop {
                 crate::time::sleep_ms(4);

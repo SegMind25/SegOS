@@ -374,6 +374,17 @@ fn qemu(img: &Path) -> Command {
             ))
             .args(["-device", "virtio-blk-pci,drive=arch"]);
     }
+    // A USB stick behind a USB hub, for the shell session (/dev/sda).
+    let stick = root().join("target/usbstick.img");
+    if stick.exists() && img.file_name().is_some_and(|n| n == "segos.img") {
+        cmd.arg("-drive")
+            .arg(format!(
+                "format=raw,if=none,id=stick,file={}",
+                stick.display()
+            ))
+            .args(["-device", "usb-hub,bus=xhci.0,port=3,id=uhub"])
+            .args(["-device", "usb-storage,bus=xhci.0,port=3.2,drive=stick"]);
+    }
     // Usable KVM only: CI runners often have /dev/kvm without permission.
     if std::fs::OpenOptions::new()
         .read(true)
@@ -650,6 +661,12 @@ fn shell_session(img: &Path) -> Result<(), String> {
                 .arg(&arch_run),
         )?;
     }
+    // A 16 MiB USB stick whose first sector says what it is.
+    let mut stick = vec![0u8; 16 << 20];
+    stick[..16].copy_from_slice(b"SEGOS-USB-STICK!");
+    let stick_path = root().join("target/usbstick.img");
+    std::fs::write(&stick_path, stick)
+        .map_err(|e| format!("cannot write {}: {e}", stick_path.display()))?;
     let mut child = qemu(img)
         .args(["-display", "none"])
         .stdin(std::process::Stdio::piped())
@@ -805,6 +822,12 @@ fn shell_session(img: &Path) -> Result<(), String> {
     // Phase 9: cgroup v2 at /sys/fs/cgroup: cgroups, moving processes,
     // the pids controller's limit, a cgroup namespace (see cgtest.c).
     steps.push(("cgtest | grep -v '^ok'", "CGTEST-PASSED"));
+    // USB mass storage behind a USB hub: read the stick, write a sector
+    // and read it back.
+    steps.push((
+        "printf USB-WROTE | dd of=/dev/sda bs=512 seek=100 conv=notrunc 2>/dev/null; echo \"$(head -c 16 /dev/sda)-$(dd if=/dev/sda bs=512 skip=100 count=1 2>/dev/null | head -c 9)\"",
+        "SEGOS-USB-STICK!-USB-WROTE",
+    ));
     if rootfs.join("python3").exists() {
         steps.push((
             "python3 -c \"import ctypes as c; l=c.CDLL(None); l.shmat.restype=c.c_void_p; i=l.shmget(0,4096,0o1600); p=l.shmat(i,None,0); c.memmove(p,b'SYSV-42',8); q=l.shmat(i,None,0); s=c.string_at(q).decode(); l.shmdt(c.c_void_p(p)); l.shmdt(c.c_void_p(q)); print(s+'-'+str(l.shmctl(i,0,None)))\"",
@@ -1259,7 +1282,9 @@ fn shell_session(img: &Path) -> Result<(), String> {
                         break;
                     }
                     Ok((w, h, got)) if start.elapsed() > Duration::from_secs(900) => {
-                        send("tail -20 /tmp/ffsd.log; tail -20 /tmp/segdesk.log; echo FFLOG-$((6+6))");
+                        send(
+                            "tail -20 /tmp/ffsd.log; tail -20 /tmp/segdesk.log; echo FFLOG-$((6+6))",
+                        );
                         wait_for("FFLOG-12", at, 20);
                         return fail(
                             format!(

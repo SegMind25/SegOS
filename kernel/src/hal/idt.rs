@@ -295,7 +295,8 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
 fn return_to_user(frame: &mut TrapFrame) {
     if crate::proc::signal::pending() {
         if let Some(u) = crate::task::current().user() {
-            u.orig_rax.store(u64::MAX, core::sync::atomic::Ordering::Relaxed);
+            u.orig_rax
+                .store(u64::MAX, core::sync::atomic::Ordering::Relaxed);
         }
         x86::enable_interrupts();
         crate::proc::signal::on_return_to_user(frame, None);
