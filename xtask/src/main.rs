@@ -1138,7 +1138,11 @@ fn shell_session(img: &Path) -> Result<(), String> {
         if firefox {
             at = step(
                 &format!(
-                    "XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=$W MOZ_ENABLE_WAYLAND=1 HOME=/root MOZ_CRASHREPORTER_DISABLE=1 firefox --kiosk file://{}/page.html > /tmp/ffw.log 2>&1 & FF=$!; echo FIREFOX-$((2+2))",
+                    "XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=$W MOZ_ENABLE_WAYLAND=1 HOME=/root MOZ_CRASHREPORTER_DISABLE=1 {}firefox --kiosk file://{}/page.html > /tmp/ffw.log 2>&1 & FF=$!; echo FIREFOX-$((2+2))",
+                    // XTASK_FF_ENV: more variables for Firefox (debugging).
+                    std::env::var("XTASK_FF_ENV")
+                        .map(|v| v + " ")
+                        .unwrap_or_default(),
                     firefox::TEST_DIR
                 ),
                 "FIREFOX-4",
