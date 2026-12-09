@@ -483,14 +483,16 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         300 => event::fanotify_init(ctx, a[0] as u32, a[1] as u32),
         301 => event::fanotify_mark(ctx, fd, a[1] as u32, a[2], a[3] as i32, a[4]),
         309 => info::getcpu(ctx, a[0], a[1]),
-        310 => Err(Errno::ENOSYS), // process_vm_readv: not implemented
+        310 => process::process_vm(ctx, a[0] as i32, a[1], a[2], a[3], a[4], a[5], false),
+        311 => process::process_vm(ctx, a[0] as i32, a[1], a[2], a[3], a[4], a[5], true),
         292 => fs::dup3(ctx, fd, a[1] as i32, a[2] as u32, false),
         293 => fs::pipe2(ctx, a[0], a[1] as u32),
         302 => info::prlimit64(ctx, a[0] as u32, a[1] as u32, a[2], a[3]),
         316 => fs::renameat(ctx, fd, a[1], a[2] as i32, a[3], a[4] as u32),
         318 => info::getrandom(ctx, a[0], a[1]),
         319 => fs::memfd_create(ctx, a[0], a[1] as u32),
-        434 => Err(Errno::ENOSYS), // pidfd_open: not implemented
+        424 => process::pidfd_send_signal(ctx, a[0] as i32, a[1] as i32, a[2], a[3] as u32),
+        434 => process::pidfd_open(ctx, a[0] as i32, a[1] as u32),
         // rseq, clone3, membarrier: the C libraries probe these and fall
         // back without them; no log line.
         334 | 435 | 324 => Err(Errno::ENOSYS),

@@ -23,6 +23,7 @@ pub mod mount;
 pub mod nsfs;
 pub mod pagecache;
 pub mod perm;
+pub mod pidfd;
 pub mod pipe;
 pub mod procfs;
 pub mod sysfs;

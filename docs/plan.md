@@ -648,6 +648,8 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    master hangs the slave up (SIGHUP; reads return 0, writes EIO), and
    the master reads EIO once every slave is closed. Each process has its
    own controlling terminal, so `/dev/tty` reaches the right pty.
+   `TIOCGPTPEER` opens the slave from the master (with its open flags
+   and `O_CLOEXEC`), still refusing it until `unlockpt`, as on Linux.
    `userland/tests/pty.c` checks all of this against Linux.
 
 ## 15. Phase 9, as begun
@@ -662,7 +664,10 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    Linux, a tracer's `wait` reports its tracees, `/proc/<pid>/status`
    shows TracerPid, and the tracer's exit detaches them.
    `userland/tests/ptrace.c` checks 78 behaviours against Linux, and the
-   shell session runs Ubuntu's `strace` on SegOS.
+   shell session runs Ubuntu's `strace` on SegOS. Cross-process memory
+   (`process_vm_readv`/`writev`, with the ptrace permission check) and
+   process descriptors (`pidfd_open`, `pidfd_send_signal`, pollable for
+   exit, `waitid(P_PIDFD)`) are in too; `tests/process` covers them.
 2. **cgroup v2** (`fs/cgroup.rs`, done as a subset): the unified
    hierarchy at `/sys/fs/cgroup` (also mountable as `cgroup2`), with
    cgroup.procs, cgroup.threads, cgroup.events, cgroup.type,

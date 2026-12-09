@@ -698,7 +698,7 @@ fn tracee(me: &Arc<Process>, pid: u32, any: bool) -> KResult<(Arc<Task>, Arc<Lin
 /// Whether `me` may trace process `p` (Linux's ptrace_may_access, with
 /// Yama's scope 0): the same real, effective and saved ids, or
 /// CAP_SYS_PTRACE over its user namespace.
-fn may_trace(me: &UserThread, p: &Process) -> bool {
+pub(crate) fn may_trace(me: &UserThread, p: &Process) -> bool {
     const CAP_SYS_PTRACE: u32 = 19;
     let Some(target) = p
         .thread()

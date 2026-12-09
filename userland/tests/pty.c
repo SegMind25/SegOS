@@ -74,6 +74,7 @@ static void opening(void)
 	CHECK(m >= 0);
 	CHECK(strncmp(name, "/dev/pts/", 9) == 0);
 	CHECK(open(name, O_RDWR | O_NOCTTY) == -1 && errno == EIO);
+	CHECK(ioctl(m, TIOCGPTPEER, O_RDWR) == -1 && errno == EIO);
 	CHECK(unlockpt(m) == 0);
 	CHECK(fstat(m, &st) == 0 && S_ISCHR(st.st_mode) &&
 	      major(st.st_rdev) == 5 && minor(st.st_rdev) == 2);
@@ -106,6 +107,16 @@ static void opening(void)
 	struct winsize w = {30, 100, 0, 0}, w2;
 	CHECK(ioctl(m, TIOCSWINSZ, &w) == 0);
 	CHECK(ioctl(s, TIOCGWINSZ, &w2) == 0 && w2.ws_row == 30 && w2.ws_col == 100);
+
+	printf("# TIOCGPTPEER\n");
+	int peer = ioctl(m, TIOCGPTPEER, O_RDWR | O_CLOEXEC);
+	CHECK(peer >= 0);
+	CHECK(peer >= 0 && isatty(peer));
+	CHECK(peer >= 0 && (fcntl(peer, F_GETFD) & FD_CLOEXEC));
+	CHECK(peer >= 0 && write(m, "peer\n", 5) == 5);
+	CHECK(peer >= 0 && rd(peer, buf, 5) == 5 && strcmp(buf, "peer\n") == 0);
+	if (peer >= 0)
+		close(peer);
 
 	printf("# hangups\n");
 	close(s);

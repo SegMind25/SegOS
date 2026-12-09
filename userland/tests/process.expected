@@ -50,4 +50,21 @@ ok   WEXITSTATUS(status_of(p)) == 0
 ok   WEXITSTATUS(status_of(p)) == 0
 ok   kill(-getpgrp(), 0) == 0
 ok   kill(999999, 0) == -1 && errno == ESRCH
+# process_vm_readv and process_vm_writev
+ok   pipe(addr_pipe) == 0 && pipe(go_pipe) == 0
+ok   read(addr_pipe[0], &where, sizeof where) == (ssize_t)sizeof where
+ok   process_vm_readv(p, &local, 1, &remote, 1, 0) == (ssize_t)where.len
+ok   strcmp(got, "vm-secret") == 0
+ok   process_vm_writev(p, &local, 1, &remote, 1, 0) == (ssize_t)sizeof msg
+ok   write(go_pipe[1], "x", 1) == 1
+ok   waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0
+ok   process_vm_readv(999999, &local, 1, &remote, 1, 0) == -1 && errno == ESRCH
+# pidfd
+ok   pipe(fds) == 0
+ok   fd >= 0
+ok   poll(&q, 1, 0) == 0
+ok   syscall(424, fd, SIGTERM, 0, 0) == 0
+ok   waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM
+ok   poll(&q, 1, 1000) == 1 && (q.revents & POLLIN)
+ok   syscall(434, 999999, 0) == -1 && errno == ESRCH
 0 failures

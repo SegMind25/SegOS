@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -309,6 +310,85 @@ static void groups(void)
 	CHECK(kill(999999, 0) == -1 && errno == ESRCH);
 }
 
+static void vm_copy(void)
+{
+	printf("# process_vm_readv and process_vm_writev\n");
+	fflush(stdout);
+	int addr_pipe[2], go_pipe[2];
+	CHECK(pipe(addr_pipe) == 0 && pipe(go_pipe) == 0);
+	pid_t p = fork();
+	if (p == 0) {
+		close(addr_pipe[0]);
+		close(go_pipe[1]);
+		char buf[32] = "vm-secret";
+		struct {
+			void *addr;
+			size_t len;
+		} where = {buf, sizeof buf};
+		if (write(addr_pipe[1], &where, sizeof where) !=
+		    (ssize_t)sizeof where)
+			_exit(1);
+		char c;
+		if (read(go_pipe[0], &c, 1) != 1)
+			_exit(2);
+		_exit(strcmp(buf, "vm-written") == 0 ? 0 : 3);
+	}
+	close(addr_pipe[1]);
+	close(go_pipe[0]);
+	struct {
+		void *addr;
+		size_t len;
+	} where;
+	CHECK(read(addr_pipe[0], &where, sizeof where) ==
+	      (ssize_t)sizeof where);
+	char got[32] = {0};
+	struct iovec local = {got, where.len};
+	struct iovec remote = {where.addr, where.len};
+	CHECK(process_vm_readv(p, &local, 1, &remote, 1, 0) ==
+	      (ssize_t)where.len);
+	CHECK(strcmp(got, "vm-secret") == 0);
+
+	char msg[] = "vm-written";
+	local.iov_base = msg;
+	local.iov_len = sizeof msg;
+	CHECK(process_vm_writev(p, &local, 1, &remote, 1, 0) ==
+	      (ssize_t)sizeof msg);
+	CHECK(write(go_pipe[1], "x", 1) == 1);
+	int st;
+	CHECK(waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0);
+	close(addr_pipe[0]);
+	close(go_pipe[1]);
+	CHECK(process_vm_readv(999999, &local, 1, &remote, 1, 0) == -1 &&
+	      errno == ESRCH);
+}
+
+static void pidfd(void)
+{
+	printf("# pidfd\n");
+	fflush(stdout);
+	int fds[2];
+	CHECK(pipe(fds) == 0);
+	pid_t p = fork();
+	if (p == 0) {
+		close(fds[1]);
+		char c;
+		(void)read(fds[0], &c, 1);
+		_exit(0);
+	}
+	close(fds[0]);
+	int fd = syscall(434, p, 0);
+	CHECK(fd >= 0);
+	struct pollfd q = {fd, POLLIN, 0};
+	CHECK(poll(&q, 1, 0) == 0);
+	CHECK(syscall(424, fd, SIGTERM, 0, 0) == 0);
+	int st;
+	CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM);
+	CHECK(poll(&q, 1, 1000) == 1 && (q.revents & POLLIN));
+	close(fd);
+	close(fds[1]);
+	CHECK(syscall(434, 999999, 0) == -1 && errno == ESRCH);
+}
+
 int main(int argc, char **argv)
 {
 	self = argv[0];
@@ -322,6 +402,8 @@ int main(int argc, char **argv)
 	signals();
 	exec();
 	groups();
+	vm_copy();
+	pidfd();
 	printf("%d failures\n", failures);
 	return failures ? 1 : 0;
 }

@@ -1,13 +1,16 @@
 //! Process, thread and signal system calls.
 
 use super::{Ctx, path_arg};
-use crate::abi::{Errno, KResult};
+use crate::abi::{Errno, Iovec, KResult};
 use crate::hal::idt::TrapFrame;
 use crate::hal::x86;
+use crate::mm::vm::AddressSpace;
 use crate::proc::signal::{self, SigAction, SigInfo, UNBLOCKABLE, signo};
 use crate::proc::{self, wait_flags};
 use crate::task::wait::WaitQueue;
 use alloc::sync::Arc;
+use alloc::vec;
+use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
 /// `exit`: ends the calling thread (the process ends with its last one).
@@ -20,6 +23,104 @@ pub fn exit(ctx: &Ctx, code: i32) -> KResult<u64> {
 pub fn exit_group(ctx: &Ctx, code: i32) -> KResult<u64> {
     ctx.thread().request_exit((code & 0xff) << 8);
     Ok(0)
+}
+
+const IOV_MAX: u64 = 1024;
+/// Biggest piece copied per step, so a huge vector does not need a huge
+/// kernel buffer.
+const VM_CHUNK: usize = 64 * 1024;
+
+fn read_iovs(mm: &AddressSpace, iov: u64, count: u64) -> KResult<Vec<Iovec>> {
+    if count > IOV_MAX {
+        return Err(Errno::EINVAL);
+    }
+    let mut out = Vec::with_capacity(count as usize);
+    for i in 0..count {
+        let e: Iovec = mm.read(iov + i * 16)?;
+        if e.len > isize::MAX as u64 {
+            return Err(Errno::EINVAL);
+        }
+        out.push(e);
+    }
+    Ok(out)
+}
+
+/// `process_vm_readv` (`write: false`) and `process_vm_writev`
+/// (`write: true`): copy between the caller's memory and another
+/// process's. Linux's permission check is ptrace's attach check; pid 0
+/// means the caller.
+pub fn process_vm(
+    ctx: &Ctx,
+    pid: i32,
+    local_iov: u64,
+    liovcnt: u64,
+    remote_iov: u64,
+    riovcnt: u64,
+    flags: u64,
+    write: bool,
+) -> KResult<u64> {
+    if flags != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if pid < 0 {
+        return Err(Errno::ESRCH);
+    }
+    let target = if pid == 0 {
+        ctx.process().clone()
+    } else {
+        proc::lookup_in(ctx.process(), pid as u32).ok_or(Errno::ESRCH)?
+    };
+    if pid != 0 && !proc::ptrace::may_trace(ctx.thread(), &target) {
+        return Err(Errno::EPERM);
+    }
+    let remote_mm = target
+        .thread()
+        .and_then(|t| t.user().and_then(|u| u.try_mm()))
+        .ok_or(Errno::ESRCH)?;
+    let local = read_iovs(ctx.mm(), local_iov, liovcnt)?;
+    let remote = read_iovs(&remote_mm, remote_iov, riovcnt)?;
+    let (mut li, mut ri) = (0usize, 0usize);
+    let (mut loff, mut roff) = (0u64, 0u64);
+    let mut total = 0u64;
+    let mut buf = vec![0u8; VM_CHUNK];
+    while li < local.len() && ri < remote.len() {
+        let l = local[li];
+        let r = remote[ri];
+        if loff == l.len {
+            li += 1;
+            loff = 0;
+            continue;
+        }
+        if roff == r.len {
+            ri += 1;
+            roff = 0;
+            continue;
+        }
+        let n = (l.len - loff).min(r.len - roff).min(buf.len() as u64) as usize;
+        let laddr = l.base.checked_add(loff).ok_or(Errno::EFAULT)?;
+        let raddr = r.base.checked_add(roff).ok_or(Errno::EFAULT)?;
+        let res = if write {
+            match ctx.mm().copy_from(laddr, &mut buf[..n]) {
+                Ok(()) => remote_mm.copy_to(raddr, &buf[..n]),
+                Err(e) => Err(e),
+            }
+        } else {
+            match remote_mm.copy_from(raddr, &mut buf[..n]) {
+                Ok(()) => ctx.mm().copy_to(laddr, &buf[..n]),
+                Err(e) => Err(e),
+            }
+        };
+        if let Err(e) = res {
+            if total > 0 {
+                break;
+            }
+            return Err(e);
+        }
+        total += n as u64;
+        loff += n as u64;
+        roff += n as u64;
+    }
+    Ok(total)
 }
 
 pub fn clone(
@@ -74,17 +175,63 @@ pub fn wait4(ctx: &Ctx, pid: i32, status: u64, options: u32, rusage: u64) -> KRe
     }
 }
 
+/// `pidfd_open(pid, flags)`: a descriptor for a process, pollable for
+/// its exit.
+pub fn pidfd_open(ctx: &Ctx, pid: i32, flags: u32) -> KResult<u64> {
+    use crate::abi::open::{O_CLOEXEC, O_NONBLOCK};
+    if pid <= 0 {
+        return Err(Errno::EINVAL);
+    }
+    if flags & !(O_CLOEXEC | O_NONBLOCK) != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let target = proc::lookup_in(ctx.process(), pid as u32).ok_or(Errno::ESRCH)?;
+    let inode = crate::fs::pidfd::new(target);
+    let file = crate::fs::File::new(inode, flags & O_NONBLOCK);
+    let mut files = ctx.process().files.lock();
+    Ok(files.alloc(0, file, flags & O_CLOEXEC != 0)? as u64)
+}
+
+/// `pidfd_send_signal(pidfd, sig, info, flags)`.
+pub fn pidfd_send_signal(ctx: &Ctx, pidfd: i32, sig: i32, _info: u64, flags: u32) -> KResult<u64> {
+    if flags != 0 || !(0..=signal::NSIG as i32).contains(&sig) {
+        return Err(Errno::EINVAL);
+    }
+    let f = ctx.process().files.lock().get(pidfd)?;
+    let target = crate::fs::pidfd::target(&f.inode).ok_or(Errno::EBADF)?;
+    if target.exit_status().is_some() {
+        return Err(Errno::ESRCH);
+    }
+    if !proc::cred::may_signal(ctx.thread(), &target, sig) {
+        return Err(Errno::EPERM);
+    }
+    if sig != 0 {
+        signal::send(
+            &target,
+            sig,
+            SigInfo::user(target.pid_ns.nr(ctx.process().pid)),
+        );
+    }
+    Ok(0)
+}
+
 /// `waitid(idtype, id, infop, options)`.
 pub fn waitid(ctx: &Ctx, idtype: u32, id: u32, infop: u64, options: u32) -> KResult<u64> {
     const P_ALL: u32 = 0;
     const P_PID: u32 = 1;
     const P_PGID: u32 = 2;
+    const P_PIDFD: u32 = 3;
     const WSTOPPED: u32 = 2;
     const WEXITED: u32 = 4;
     let pid = match idtype {
         P_ALL => -1,
         P_PID => id as i32,
         P_PGID => -(id as i32),
+        P_PIDFD => {
+            let f = ctx.process().files.lock().get(id as i32)?;
+            let p = crate::fs::pidfd::target(&f.inode).ok_or(Errno::EBADF)?;
+            ctx.process().pid_ns.nr(p.pid) as i32
+        }
         _ => return Err(Errno::EINVAL),
     };
     if options & (WEXITED | WSTOPPED | wait_flags::WCONTINUED) == 0 {

@@ -95,6 +95,8 @@ pub struct Process {
     /// Bumped and woken whenever a child changes state.
     pub child_events: AtomicU64,
     pub child_wait: WaitQueue,
+    /// Bumped when this process exits (pidfd poll watches it).
+    pub exit_generation: AtomicU64,
     state: SpinLock<RunState>,
     /// A SIGCONT not yet reported to a `wait4(WCONTINUED)`.
     continued: AtomicBool,
@@ -458,6 +460,7 @@ fn new_process(
         children: SpinLock::new(Vec::new()),
         child_events: AtomicU64::new(0),
         child_wait: WaitQueue::new(),
+        exit_generation: AtomicU64::new(0),
         state: SpinLock::new(RunState::Running),
         continued: AtomicBool::new(false),
         stop_wait: WaitQueue::new(),
@@ -1073,7 +1076,10 @@ fn end_process(p: &Arc<Process>, status: i32) {
         }
     }
     *p.state.lock() = RunState::Zombie(status);
+    p.exit_generation.fetch_add(1, Ordering::Release);
     p.thread_exit_wait.wake_all();
+    // A pidfd polling this process has become readable.
+    crate::fs::poll_notify();
     let parent = lookup(p.ppid.load(Ordering::Relaxed));
     match parent {
         Some(parent) => {

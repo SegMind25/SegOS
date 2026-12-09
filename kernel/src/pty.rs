@@ -39,12 +39,13 @@ pub fn open_master() -> Arc<dyn Inode> {
         n
     };
     let tty = Arc::new(Tty::new(Some(PtyState::new(index))));
+    let slave_ino = new_ino();
     if let Some(dir) = pts_dir() {
         let _ = dir.remove(&index.to_string(), false);
         let _ = dir.insert(
             &index.to_string(),
             Arc::new(SlaveNode {
-                ino: new_ino(),
+                ino: slave_ino,
                 tty: tty.clone(),
             }),
         );
@@ -52,6 +53,7 @@ pub fn open_master() -> Arc<dyn Inode> {
     Arc::new(Master {
         ino: new_ino(),
         tty,
+        slave_ino,
     })
 }
 
@@ -63,6 +65,23 @@ fn state(tty: &Tty) -> &PtyState {
 pub struct Master {
     ino: u64,
     tty: Arc<Tty>,
+    /// The inode number `/dev/pts/N` has for this pair (TIOCGPTPEER
+    /// opens the slave without looking its name up).
+    slave_ino: u64,
+}
+
+impl Master {
+    /// The open file `TIOCGPTPEER` gives: the slave end of this pair.
+    /// `flags` are the ioctl's argument (open flags), as on Linux; the
+    /// slave lock still refuses it until `unlockpt`.
+    pub fn peer(&self, flags: u32) -> KResult<Arc<dyn Inode>> {
+        let p = state(&self.tty);
+        if p.locked.load(Ordering::Acquire) || !p.master_open.load(Ordering::Acquire) {
+            return Err(Errno::EIO);
+        }
+        self.tty.opened(flags);
+        Ok(slave(&self.tty, self.slave_ino))
+    }
 }
 
 impl Drop for Master {
@@ -109,6 +128,9 @@ impl Inode for Master {
     }
     fn poll(&self) -> u16 {
         self.tty.master_poll()
+    }
+    fn as_any(&self) -> Option<&dyn core::any::Any> {
+        Some(self)
     }
     fn ioctl(&self, req: u32, arg: u64, mm: &AddressSpace) -> KResult<u64> {
         let p = state(&self.tty);

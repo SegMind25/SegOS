@@ -572,7 +572,24 @@ pub fn ioctl(ctx: &Ctx, fd: i32, req: u32, arg: u64) -> KResult<u64> {
     const FIONCLEX: u32 = 0x5450;
     const FIOCLEX: u32 = 0x5451;
     const FIONBIO: u32 = 0x5421;
+    const TIOCGPTPEER: u32 = 0x5441;
     let f = file(ctx, fd)?;
+    // TIOCGPTPEER returns a new descriptor (the pty's slave end), so it
+    // is handled here where the file table is reachable.
+    if req == TIOCGPTPEER {
+        let Some(m) = f
+            .inode
+            .as_any()
+            .and_then(|a| a.downcast_ref::<crate::pty::Master>())
+        else {
+            return Err(Errno::ENOTTY);
+        };
+        let flags = arg as u32;
+        let peer = m.peer(flags)?;
+        let mut files = ctx.process().files.lock();
+        let new = files.alloc(0, File::new(peer, flags), flags & O_CLOEXEC != 0)?;
+        return Ok(new as u64);
+    }
     match req {
         FIOCLEX | FIONCLEX => {
             ctx.process().files.lock().set_cloexec(fd, req == FIOCLEX)?;
