@@ -112,6 +112,20 @@ static void ns_link(const char *name, char *out, size_t size)
 	out[n > 0 ? n : 0] = 0;
 }
 
+/* Whether /proc/self/ns/pid_for_children already names the new PID
+ * namespace. Newer Linux names it as soon as it is unshared; older Linux
+ * (and SegOS) leaves it unnamed (ENOENT) until its first process exists.
+ * Either is fine: what matters is that it never names the caller's own. */
+static int children_ns_ready(const char *current)
+{
+	char kids[64];
+	ssize_t n = readlink("/proc/self/ns/pid_for_children", kids, sizeof kids - 1);
+	if (n < 0)
+		return errno == ENOENT;
+	kids[n] = 0;
+	return strcmp(kids, current) != 0;
+}
+
 static int in_child(void (*fn)(void))
 {
 	fflush(stdout);
@@ -303,10 +317,9 @@ static void pid_ns(void)
 	CHECK(unshare(CLONE_NEWUSER | CLONE_NEWPID) == 0);
 	ns_link("pid", after, sizeof after);
 	/* The caller stays where it is; its children go to the new one,
-	 * which has no name until its first process exists. */
+	 * which may not have a name until its first process exists. */
 	CHECK(getpid() == me && strcmp(before, after) == 0);
-	CHECK(readlink("/proc/self/ns/pid_for_children", kids, sizeof kids) == -1 &&
-	      errno == ENOENT);
+	CHECK(children_ns_ready(after));
 	CHECK(unshare(CLONE_NEWPID) == -1 && errno == EINVAL);
 	/* Threads must stay in their process's PID namespace. */
 	CHECK(pthread_create(&t, NULL, waiter, NULL) != 0);

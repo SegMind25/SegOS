@@ -46,7 +46,7 @@ ok   WIFEXITED(status) && WEXITSTATUS(status) == 0
 # pid namespace
 ok   unshare(CLONE_NEWUSER | CLONE_NEWPID) == 0
 ok   getpid() == me && strcmp(before, after) == 0
-ok   readlink("/proc/self/ns/pid_for_children", kids, sizeof kids) == -1 && errno == ENOENT
+ok   children_ns_ready(after)
 ok   unshare(CLONE_NEWPID) == -1 && errno == EINVAL
 ok   pthread_create(&t, NULL, waiter, NULL) != 0
 ok   strcmp(kids, theirs) == 0 && strcmp(kids, after) != 0
