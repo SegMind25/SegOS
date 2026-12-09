@@ -20,6 +20,7 @@ mod drm;
 mod font;
 mod fs;
 mod gaming;
+mod gaps;
 mod hal;
 mod input;
 mod ipc;

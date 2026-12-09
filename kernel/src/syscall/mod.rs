@@ -78,6 +78,10 @@ extern "C" fn syscall_dispatch(frame: &mut TrapFrame) {
             Some(r) => r,
         };
         trace(&ctx, nr, a, &r);
+        crate::gaps::check(nr, a, &r, || {
+            let p = ctx.process();
+            alloc::format!("{}[{}]", p.name.lock().as_str(), p.pid)
+        });
         r
     };
     frame.rax = match result {

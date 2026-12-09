@@ -379,6 +379,7 @@ pub fn root(root: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> {
             ("mounts".into(), file(INO_BASE | 6, me, mounts)),
             ("cpuinfo".into(), file(INO_BASE | 7, me, cpuinfo)),
             ("version".into(), file(INO_BASE | 8, me, version)),
+            ("segos-gaps".into(), file(INO_BASE | 42, me, crate::gaps::report)),
             (
                 "filesystems".into(),
                 file(INO_BASE | 9, me, || {
