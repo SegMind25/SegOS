@@ -332,7 +332,15 @@ segos-theme list
 segos-theme ubuntu
 ```
 
-![The pixel-art desktop](docs/screenshots/10-desktop.png)
+![The pixel-art desktop with segterm](docs/screenshots/12-terminal.png)
+
+The other looks: [Ubuntu](docs/screenshots/20-theme-ubuntu.png),
+[Fedora](docs/screenshots/20-theme-fedora.png),
+[Mint](docs/screenshots/20-theme-mint.png),
+[Arch](docs/screenshots/20-theme-arch.png),
+[Debian](docs/screenshots/20-theme-debian.png),
+[SegOS](docs/screenshots/20-theme-segos.png). The installer, page by
+page, and Firefox on the desktop are in [docs/screenshots](docs/screenshots).
 
 Set `OVMF=/path/to/OVMF.fd` if your distribution keeps it elsewhere than
 `/usr/share/ovmf/OVMF.fd`, and `MUSL_GCC` if musl's compiler has another
