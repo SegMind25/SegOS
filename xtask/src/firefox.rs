@@ -153,6 +153,12 @@ pub fn add(tree: &Path) -> Result<Vec<String>, String> {
     let _ = std::fs::remove_file(&link);
     std::os::unix::fs::symlink("/opt/firefox/firefox", &link)
         .map_err(|e| format!("{}: {e}", link.display()))?;
+    // SegOS's defaults: no first-run, terms or data-policy screens over
+    // the first page (they would also cover the test page).
+    let prefs = tree.join("opt/firefox/defaults/pref/segos.js");
+    std::fs::write(&prefs, PREFS).map_err(|e| format!("{}: {e}", prefs.display()))?;
+    let policies = tree.join("opt/firefox/distribution/policies.json");
+    std::fs::write(&policies, POLICIES).map_err(|e| format!("{}: {e}", policies.display()))?;
     // The shell session's test page and the checker of its screenshot.
     let test = tree.join(TEST_DIR.trim_start_matches('/'));
     std::fs::create_dir_all(&test).map_err(|e| format!("{}: {e}", test.display()))?;
@@ -174,3 +180,25 @@ const PAGE: &str = "<!DOCTYPE html>\n<html><head><title>SegOS</title></head>\n\
 <body style=\"margin:0; background:#ff0000\">\n\
 <div style=\"position:fixed; left:0; right:0; top:60%; bottom:0; background:#0000ff\"></div>\n\
 </body></html>\n";
+
+/// Default preferences (`defaults/pref/segos.js`).
+const PREFS: &str = "// SegOS: start on the page asked for, without onboarding screens.
+pref(\"browser.aboutwelcome.enabled\", false);
+pref(\"browser.preonboarding.enabled\", false);
+pref(\"browser.startup.homepage_override.mstone\", \"ignore\");
+pref(\"datareporting.policy.dataSubmissionPolicyBypassNotification\", true);
+pref(\"termsofuse.bypassNotification\", true);
+pref(\"trailhead.firstrun.didSeeAboutWelcome\", true);
+";
+
+/// Enterprise policies (`distribution/policies.json`), for what the
+/// preferences above do not cover in every version.
+const POLICIES: &str = r#"{
+  "policies": {
+    "OverrideFirstRunPage": "",
+    "OverridePostUpdatePage": "",
+    "SkipTermsOfUse": true,
+    "UserMessaging": { "SkipOnboarding": true, "FirefoxLabs": false }
+  }
+}
+"#;
