@@ -110,6 +110,8 @@ pub fn common_option(level: u32, name: u32, kind: (u16, u32)) -> KResult<Vec<u8>
         (SOL_SOCKET, SO_RCVBUF) => Ok(int(tcp::RCVBUF as u32)),
         (SOL_SOCKET, SO_LINGER) => Ok(vec![0; 8]),
         (SOL_SOCKET, SO_RCVTIMEO | SO_SNDTIMEO) => Ok(vec![0; 16]),
+        (SOL_SOCKET, SO_PASSSEC | SO_PASSCRED) => Ok(int(0)),
+        (SOL_SOCKET, SO_PEERGROUPS) => Ok(Vec::new()),
         (IPPROTO_IP, 1) => Ok(int(0)),     // IP_TOS
         (IPPROTO_IP, 2) => Ok(int(64)),    // IP_TTL
         (IPPROTO_IP, 10) => Ok(int(0)),    // IP_MTU_DISCOVER

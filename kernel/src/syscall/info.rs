@@ -384,7 +384,10 @@ pub fn getres_ids(ctx: &Ctx, a: [u64; 6], which: crate::proc::ns::Ids) -> KResul
 }
 
 /// The CPUs a thread may run on: all of them.
-pub fn sched_getaffinity(ctx: &Ctx, len: u64, mask: u64) -> KResult<u64> {
+pub fn sched_getaffinity(ctx: &Ctx, tid: u32, len: u64, mask: u64) -> KResult<u64> {
+    if tid != 0 && crate::proc::find_thread_in(ctx.process(), tid).is_none() {
+        return Err(Errno::ESRCH);
+    }
     let cpus = crate::hal::percpu::count();
     let bytes = cpus.div_ceil(64) * 8;
     if (len as usize) < bytes || !len.is_multiple_of(8) {
@@ -432,6 +435,7 @@ pub fn prctl(ctx: &Ctx, a: [u64; 6]) -> KResult<u64> {
     const PR_SET_DUMPABLE: u64 = 4;
     const PR_SET_NAME: u64 = 15;
     const PR_GET_NAME: u64 = 16;
+    const PR_SET_VMA: u64 = 0x5356_4d41;
     const PR_SET_CHILD_SUBREAPER: u64 = 36;
     const PR_SET_NO_NEW_PRIVS: u64 = 38;
     const PR_GET_NO_NEW_PRIVS: u64 = 39;
@@ -439,6 +443,7 @@ pub fn prctl(ctx: &Ctx, a: [u64; 6]) -> KResult<u64> {
     const PR_SET_SECCOMP: u64 = 22;
     const PR_SET_PTRACER: u64 = 0x5961_6d61;
     match a[0] {
+        PR_SET_VMA => Ok(0),
         PR_SET_NAME => {
             let mut raw = [0u8; 16];
             // The name may end anywhere in the 16 bytes; read what is there.

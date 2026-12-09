@@ -49,6 +49,11 @@ pub const IPPROTO_IP: u32 = 0;
 pub const IPPROTO_TCP: u32 = 6;
 pub const IPPROTO_UDP: u32 = 17;
 
+/// SOL_SOCKET option names (subset).
+pub const SO_PASSCRED: u32 = 16;
+pub const SO_PASSSEC: u32 = 31;
+pub const SO_PEERGROUPS: u32 = 59;
+
 /// What one `recv` delivered.
 #[derive(Default)]
 pub struct Received {
