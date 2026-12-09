@@ -1606,6 +1606,9 @@ fn shell_session(img: &Path) -> Result<(), String> {
     loop {
         if let Some(s) = child.try_wait().map_err(|e| e.to_string())? {
             if s.success() {
+                // The whole serial output, kept on success too (the gap
+                // sweep's report is in it).
+                let _ = std::fs::write(root().join("target/serial.log"), text());
                 println!("xtask: shell session: `poweroff -f` turned the machine off");
                 if played_tone {
                     return check_tone();
