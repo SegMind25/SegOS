@@ -188,4 +188,3 @@ pref(\"datareporting.policy.dataSubmissionPolicyBypassNotification\", true);
 pref(\"termsofuse.bypassNotification\", true);
 pref(\"trailhead.firstrun.didSeeAboutWelcome\", true);
 ";
-

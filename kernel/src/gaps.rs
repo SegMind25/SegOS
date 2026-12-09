@@ -85,7 +85,10 @@ pub fn check(nr: u64, a: [u64; 6], r: &Result<u64, Errno>, program: impl FnOnce(
         (72, Errno::EINVAL) => Some((Kind::Fcntl, a[1] as u32 as u64)),
         (157, Errno::EINVAL) => Some((Kind::Prctl, a[0] as u32 as u64)),
         // setsockopt / getsockopt: level and option together.
-        (54 | 55, Errno::ENOPROTOOPT) => Some((Kind::Sockopt, (a[1] as u32 as u64) << 32 | a[2] as u32 as u64)),
+        (54 | 55, Errno::ENOPROTOOPT) => Some((
+            Kind::Sockopt,
+            (a[1] as u32 as u64) << 32 | a[2] as u32 as u64,
+        )),
         _ => None,
     };
     if let Some((kind, key)) = gap {
