@@ -282,6 +282,11 @@ fn root_disk(u: &userland::Userland) -> Result<PathBuf, String> {
     userland::tree(u, &tree)?;
     desktop::add(&tree)?;
     let firefox_libs = firefox::add(&tree)?;
+    // The gap sweep (a shell session step): many programs, then the
+    // kernel's list of what they asked for and did not get.
+    let sweep = tree.join("usr/share/segos-test/gapsweep.sh");
+    std::fs::create_dir_all(sweep.parent().unwrap()).map_err(|e| format!("{}: {e}", sweep.display()))?;
+    std::fs::write(&sweep, include_str!("gapsweep.sh")).map_err(|e| format!("{}: {e}", sweep.display()))?;
     let copied = glibc::add(&tree, &firefox_libs)?;
     // Arch Linux's disk needs the test server (its mirror and AUR).
     let _ = std::fs::remove_file(target.join("arch.img"));
@@ -1092,6 +1097,8 @@ fn shell_session(img: &Path) -> Result<(), String> {
             "LO-PDF-",
         ));
     }
+    // The gap sweep: reports, does not judge (see gapsweep.sh).
+    slow.push(("sh /usr/share/segos-test/gapsweep.sh 2>&1", "GAPSWEEP-END"));
     let mut slow: Vec<(&str, &str, u64)> = slow.into_iter().map(|(c, w)| (c, w, 900)).collect();
     // Phase 8: Arch Linux in a chroot: pacman's keyring, a full upgrade
     // and base-devel from the build machine's mirror, then makepkg and
