@@ -1358,7 +1358,24 @@ fn shell_session(img: &Path) -> Result<(), String> {
             // target/ff-<seconds>.ppm.
             let debug = std::env::var_os("XTASK_DEBUG_FF").is_some();
             let mut last_dump = start;
+            // Firefox draws into a desynchronized subsurface; weston only
+            // lists a subsurface's first buffer when it next repaints the
+            // output, which the parent's commits normally cause. When
+            // Firefox's toplevel finishes painting before the subsurface's
+            // first frame (a matter of timing), nothing repaints, the
+            // subsurface gets no frame callbacks and Firefox stops (it then
+            // believes it is occluded). A pointer motion schedules a repaint,
+            // as a person moving the mouse would: every 10 s, a small one.
+            let mut last_nudge = start;
+            let mut nudge = 4;
             loop {
+                if last_nudge.elapsed() > Duration::from_secs(10) {
+                    last_nudge = std::time::Instant::now();
+                    nudge = -nudge;
+                    let _ = qmp(&format!(
+                        "{{\"execute\":\"input-send-event\",\"arguments\":{{\"events\":[{{\"type\":\"rel\",\"data\":{{\"axis\":\"x\",\"value\":{nudge}}}}}]}}}}"
+                    ));
+                }
                 if debug && last_dump.elapsed() > Duration::from_secs(120) {
                     last_dump = std::time::Instant::now();
                     let _ = std::fs::copy(
