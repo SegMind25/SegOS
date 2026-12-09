@@ -1,0 +1,16 @@
+# futex_waitv
+ok   waitv(w, 2, 0, NULL) == -1 && errno == EAGAIN
+ok   waitv(w, 2, 0, &t) == -1 && errno == ETIMEDOUT
+ok   waitv(w, 0, 0, NULL) == -1 && errno == EINVAL
+ok   waitv(w, 2, 1, NULL) == -1 && errno == EINVAL
+ok   waitv(w, 129, 0, NULL) == -1 && errno == EINVAL
+ok   waitv(w, 2, 0, NULL) == -1 && errno == EINVAL
+ok   pthread_create(&th, NULL, waiter, NULL) == 0
+ok   n == 1
+ok   woken_index == 1
+# scheduling classes
+ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0
+ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0
+ok   sched_get_priority_max(SCHED_FIFO) == 99
+ok   sched_get_priority_min(SCHED_RR) == 1
+PASSED

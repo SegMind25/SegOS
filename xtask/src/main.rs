@@ -918,7 +918,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ("echo SEGOS-$((6 * 7))-OK", "SEGOS-42-OK"),
         (
             "ls /tests | grep expected | wc -l | sed 's/^/COUNT=/'",
-            "COUNT=17",
+            "COUNT=18",
         ),
         ("hello | tr a-z A-Z", "HELLO, WORLD!"),
         ("cat /proc/self/comm | tr a-z A-Z", "CAT"),
@@ -1015,6 +1015,13 @@ fn shell_session(img: &Path) -> Result<(), String> {
     // Phase 9: cgroup v2 at /sys/fs/cgroup: cgroups, moving processes,
     // the pids controller's limit, a cgroup namespace (see cgtest.c).
     steps.push(("cgtest | grep -v '^ok'", "CGTEST-PASSED"));
+    // Gaming mode: the 1000 Hz timer on and off again (see gaming.rs).
+    if root().join("target/rootfs/usr/bin/segos-gamemode").exists() {
+        steps.push((
+            "segos-gamemode on && sed 's/^/GAMING=/' /proc/sys/kernel/segos_gaming; segos-gamemode off; segos-gamemode",
+            "GAMING=1",
+        ));
+    }
     // USB mass storage behind a USB hub: read the stick, write a sector
     // and read it back.
     steps.push((

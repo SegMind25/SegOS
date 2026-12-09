@@ -274,6 +274,45 @@ stick):
 sudo dd if=target/segos.img of=/dev/sdX bs=4M conv=fsync
 ```
 
+### The install disc
+
+```bash
+cargo xtask iso          # target/segos.iso: the live and install disc
+```
+
+`target/segos.iso` boots on a UEFI PC (or in QEMU) from a CD/DVD drive,
+or from a USB stick it was written to with `dd`: one file is both an ISO
+9660 disc with an El Torito EFI boot entry and a GPT disk. It starts the
+SegOS desktop with **Install SegOS**, an installer laid out like other
+systems' (welcome, the disk, your name and the computer's, gaming mode, a
+summary, a progress bar, restart). It writes a new GPT on the chosen disk,
+copies the disc's EFI system partition and root file system onto it and
+sets the new system up; the installed SegOS starts its desktop at boot.
+
+![The live disc's installer](docs/screenshots/01-welcome.png)
+
+To try it in QEMU with an empty 8 GB disk to install on:
+
+```bash
+truncate -s 8G disk.img
+```
+
+```bash
+qemu-system-x86_64 -M q35 -m 3G -smp 4 -bios /usr/share/ovmf/OVMF.fd -cdrom target/segos.iso -drive file=disk.img,format=raw,if=none,id=d -device ide-hd,drive=d -device qemu-xhci -device usb-kbd -device usb-mouse
+```
+
+### Gaming mode
+
+`segos-gamemode on` (or the installer's switch, for every start-up)
+turns on SegOS's low-latency profile: the timer runs at 1000 Hz instead of
+100 Hz, so sleeps, timers and frame pacing wake within a millisecond.
+Always on: real-time threads (`SCHED_FIFO`, `SCHED_RR`, which games' audio
+and render threads ask for) run before all others, with Linux's 5% reserve
+for the rest, `SCHED_IDLE` work only runs when nothing else would, and
+`futex_waitv`, which Wine and Proton's fsync use to wait on many Windows
+objects at once, is there. `segos-gamemode run GAME` turns it on for one
+program.
+
 Set `OVMF=/path/to/OVMF.fd` if your distribution keeps it elsewhere than
 `/usr/share/ovmf/OVMF.fd`, and `MUSL_GCC` if musl's compiler has another
 name.

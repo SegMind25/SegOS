@@ -986,9 +986,10 @@ impl Desk {
         } else if (code == key::LEFTMETA || code == key::RIGHTMETA)
             && !self.keys_down.iter().any(|&k| k != code as u32)
         {
-            // The logo key alone opens the launcher.
+            // The logo key alone opens the launcher, its first entry
+            // chosen for Enter.
             self.menu_open = !self.menu_open;
-            self.menu = None;
+            self.menu = Some(0);
             self.dirty = true;
         }
         if down {

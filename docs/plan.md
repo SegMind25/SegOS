@@ -672,5 +672,43 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    controller is enforced (`pids.max`, `pids.events`); memory and cpu
    files take their values but limit nothing yet. `cgtest` checks this
    as root.
-3. **Not yet**: Wine/Proton, Steam, and drivers for real AMD and Intel
+3. **What games ask of the kernel** (`proc/futex.rs`, `task/sched.rs`,
+   `gaming.rs`, done): `futex_waitv` (Proton's fsync); scheduling
+   classes that the scheduler honours: SCHED_FIFO/SCHED_RR threads run
+   first, the highest priority first, with at most 19 real-time picks in
+   a row while others wait (Linux's 95%), SCHED_IDLE threads only when
+   nothing else is ready; gaming mode (`/proc/sys/kernel/segos_gaming`,
+   `segos-gamemode`) switches every CPU's timer between 100 and 1000 Hz
+   at run time. `userland/tests/gaming.c` checks futex_waitv and the
+   classes against Linux.
+4. **Not yet**: Wine/Proton, Steam, and drivers for real AMD and Intel
    GPUs.
+
+## 16. Phase 10, as begun
+
+1. **The install disc** (`xtask/src/iso.rs`, done): `cargo xtask iso`
+   writes `target/segos.iso`, an ISO 9660 volume with an El Torito boot
+   catalog (platform EFI, no emulation) pointing at the EFI system
+   partition's FAT image, and in its system area a protective MBR and
+   GPT whose partitions are that image and the live root (ext4), so the
+   one file boots as a CD/DVD and as a USB stick. The live root is the
+   root disk's tree with `/etc/segos-live`.
+2. **CD/DVD drives** (`drivers/ahci.rs`, done): ATAPI devices on AHCI
+   ports become read-only `sr0`, `sr1`, … (SCSI READ CAPACITY and READ(10)
+   in PACKET commands, retried through the unit attention after reset),
+   their 2048-byte blocks shown as 512-byte sectors so the disc's GPT
+   reads as on a disk.
+3. **The installer** (`userland/segdesk/src/installer.rs`, done):
+   `seginstall`, a Wayland client in segdesk that /init starts on the
+   live disc. Pages: welcome, disk (from `/proc/partitions`, not the
+   disc), your name and the computer's, gaming mode, summary, progress,
+   finish (restart). The work: a new GPT (EFI system partition and a root
+   partition over the rest of the disk), both of the disc's partitions
+   copied, BLKRRPART, the new root mounted and set up (hostname, hosts, a
+   user with a home, the desktop at start, gaming mode, no installer).
+   `seginstall --auto DISK` does the same without asking. The kernel
+   gained BLKGETSIZE64, BLKSSZGET, BLKRRPART and BLKFLSBUF on block
+   devices, and `/proc/partitions`.
+4. **Not yet**: growing the copied ext4 to fill its partition, passwords
+   for the new user, updates, power management (ACPI S3, cpufreq),
+   Secure Boot.
