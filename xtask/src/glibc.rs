@@ -47,6 +47,8 @@ const PACKAGES: &[&str] = &[
     "libweston-13-0",
     "xkb-data",
     "fonts-dejavu-core",
+    // segterm's font (Ubuntu 24.04 moved it out of -core).
+    "fonts-dejavu-mono",
     "fontconfig-config",
     "ca-certificates",
     "netbase",

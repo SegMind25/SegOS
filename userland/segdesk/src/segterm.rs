@@ -229,8 +229,15 @@ fn spawn(mut cmd: Command) -> io::Result<(File, Child)> {
 }
 
 fn run(args: &[String]) -> io::Result<()> {
-    let font = Font::load(MONO).ok_or(io::Error::other("no monospace font"))?;
-    let bold = Font::load(MONO_BOLD).unwrap_or_else(|| Font::load(MONO).unwrap());
+    // The pixel theme's bitmap font is monospaced too, and always here.
+    let pixel = crate::theme::saved().pixel;
+    let (font, bold) = match Font::load(MONO) {
+        Some(f) if !pixel => {
+            let b = Font::load(MONO_BOLD).unwrap_or_else(|| Font::load(MONO).unwrap());
+            (f, b)
+        }
+        _ => (Font::pixel(false), Font::pixel(true)),
+    };
     let mut font = font;
     let cw = font.glyph('M', PX).advance.round() as i32;
     let ch = (PX as f32 * 1.25).round() as i32;

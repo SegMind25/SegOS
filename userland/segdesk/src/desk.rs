@@ -274,6 +274,11 @@ pub struct Desk {
     pub font: Option<Font>,
     pub bold: Option<Font>,
     pub wallpaper: Vec<u32>,
+    pub theme: &'static crate::theme::Theme,
+    /// When the saved theme was last read, to see it change.
+    pub theme_stamp: Option<std::time::SystemTime>,
+    /// The pointer's image must be set again (the theme changed).
+    pub cursor_changed: bool,
     pub frame: Vec<u32>,
     pub dirty: bool,
     pub start: Instant,
@@ -295,6 +300,7 @@ pub enum Hover {
     Task(usize),
     MenuItem(usize),
     MenuLeave,
+    MenuTheme,
     Close(SKey),
     Maximize(SKey),
     Minimize(SKey),
@@ -303,8 +309,8 @@ pub enum Hover {
 
 impl Desk {
     pub fn new(w: i32, h: i32) -> Desk {
-        let font = Font::load("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf");
-        let bold = Font::load("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf");
+        let theme = crate::theme::saved();
+        let (font, bold) = fonts(theme);
         let mut d = Desk {
             w,
             h,
@@ -325,7 +331,10 @@ impl Desk {
             apps: crate::apps::load(),
             font,
             bold,
-            wallpaper: crate::shell::wallpaper(w, h),
+            wallpaper: crate::theme::wallpaper(theme, w, h),
+            theme,
+            theme_stamp: crate::theme::stamp(),
+            cursor_changed: false,
             frame: vec![0; (w * h) as usize],
             dirty: true,
             start: Instant::now(),
@@ -342,6 +351,27 @@ impl Desk {
             .ok()
             .map(|fd| (fd, KEYMAP.len() as u32));
         d
+    }
+
+    /// Switches to theme `t`: fonts, wallpaper and pointer.
+    pub fn set_theme(&mut self, t: &'static crate::theme::Theme) {
+        if t.id == self.theme.id {
+            return;
+        }
+        self.theme = t;
+        (self.font, self.bold) = fonts(t);
+        self.wallpaper = crate::theme::wallpaper(t, self.w, self.h);
+        self.cursor_changed = true;
+        self.dirty = true;
+    }
+
+    /// Takes up a theme saved by `segos-theme` since the last look.
+    pub fn check_theme(&mut self) {
+        let stamp = crate::theme::stamp();
+        if stamp != self.theme_stamp {
+            self.theme_stamp = stamp;
+            self.set_theme(crate::theme::saved());
+        }
     }
 
     pub fn now_ms(&self) -> u32 {
@@ -451,3 +481,14 @@ const KEYMAP: &str = "xkb_keymap {
     xkb_symbols { include \"pc+us+inet(evdev)\" };
     xkb_geometry { include \"pc(pc105)\" };
 };\0";
+
+/// The shell's regular and bold fonts for theme `t`.
+fn fonts(t: &crate::theme::Theme) -> (Option<Font>, Option<Font>) {
+    if t.pixel {
+        return (Some(Font::pixel(false)), Some(Font::pixel(true)));
+    }
+    (
+        Font::load("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
+        Font::load("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
+    )
+}

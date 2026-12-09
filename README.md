@@ -284,12 +284,12 @@ cargo xtask iso          # target/segos.iso: the live and install disc
 or from a USB stick it was written to with `dd`: one file is both an ISO
 9660 disc with an El Torito EFI boot entry and a GPT disk. It starts the
 SegOS desktop with **Install SegOS**, an installer laid out like other
-systems' (welcome, the disk, your name and the computer's, gaming mode, a
-summary, a progress bar, restart). It writes a new GPT on the chosen disk,
+systems' (welcome, the disk, your name and the computer's, gaming mode,
+the desktop's look, a summary, a progress bar, restart). It writes a new GPT on the chosen disk,
 copies the disc's EFI system partition and root file system onto it and
 sets the new system up; the installed SegOS starts its desktop at boot.
 
-![The live disc's installer](docs/screenshots/01-welcome.png)
+![The live disc's installer](docs/screenshots/01-installer-welcome.png)
 
 To try it in QEMU with an empty 8 GB disk to install on:
 
@@ -312,6 +312,27 @@ for the rest, `SCHED_IDLE` work only runs when nothing else would, and
 `futex_waitv`, which Wine and Proton's fsync use to wait on many Windows
 objects at once, is there. `segos-gamemode run GAME` turns it on for one
 program.
+
+### Themes
+
+The desktop's default look is **pixel art**: a 16-colour palette, a
+sunset over a lake drawn in big pixels, bevelled windows with hard
+shadows, and SegOS's own 8x16 bitmap font. Six other themes take their
+colours from Linux desktops people know: SegOS's own smooth look, and
+looks after Ubuntu, Fedora, Linux Mint, Arch and Debian. Change it with
+the launcher's **Theme** button (each click moves to the next), on the
+installer's Appearance page, or from a terminal; the desktop redraws at
+once.
+
+```bash
+segos-theme list
+```
+
+```bash
+segos-theme ubuntu
+```
+
+![The pixel-art desktop](docs/screenshots/10-desktop.png)
 
 Set `OVMF=/path/to/OVMF.fd` if your distribution keeps it elsewhere than
 `/usr/share/ovmf/OVMF.fd`, and `MUSL_GCC` if musl's compiler has another

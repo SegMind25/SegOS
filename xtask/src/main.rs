@@ -1458,7 +1458,9 @@ fn shell_session(img: &Path) -> Result<(), String> {
         let start = std::time::Instant::now();
         loop {
             match screen_colours() {
-                Ok((w, h, distinct, top)) if distinct >= 200 && top < 0.6 => {
+                // The pixel theme keeps to a 16-colour palette (plus
+                // shades); the console has fewer than 16.
+                Ok((w, h, distinct, top)) if distinct >= 24 && top < 0.6 => {
                     println!(
                         "xtask: shell session: segdesk: the {w}x{h} screen shows the desktop ({distinct} colours)"
                     );

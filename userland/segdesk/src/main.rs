@@ -7,6 +7,7 @@
 //!     segterm [-e COMMAND...]   (or segdesk --term: the terminal)
 //!     seginstall [--list | --auto DISK [NAME]]   (the installer)
 //!     segos-gamemode on | off | status | run COMMAND...
+//!     segos-theme [list | next | NAME]   (pixel, segos, ubuntu, ...)
 
 mod apps;
 mod desk;
@@ -16,12 +17,16 @@ mod gamemode;
 mod gfx;
 mod input;
 mod installer;
+mod look;
+#[path = "../../../kernel/src/font.rs"]
+mod pixfont;
 mod png;
 mod proto;
 mod segterm;
 mod shell;
 mod sys;
 mod term;
+mod theme;
 mod wire;
 
 use desk::{Client, Desk};
@@ -46,6 +51,10 @@ fn main() {
         gamemode::main(&args);
         return;
     }
+    if name == "segos-theme" {
+        theme::main(&args);
+        return;
+    }
     if name == "segterm" || args.get(1).is_some_and(|a| a == "--term") {
         segterm::main(&args);
         return;
@@ -57,7 +66,12 @@ fn main() {
             .and_then(|s| s.split_once('x'))
             .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
             .unwrap_or((1280, 800));
-        snapshot(&out, w, h, args.iter().any(|a| a == "--menu"));
+        let theme = args
+            .iter()
+            .position(|a| a == "--theme")
+            .and_then(|i| args.get(i + 1))
+            .and_then(|n| theme::by_id(n));
+        snapshot(&out, w, h, args.iter().any(|a| a == "--menu"), theme);
         return;
     }
     if let Err(e) = run(&args) {
@@ -67,8 +81,12 @@ fn main() {
 }
 
 /// Draws the desktop with the menu open or not, to a PNG.
-fn snapshot(out: &str, w: i32, h: i32, menu: bool) {
+fn snapshot(out: &str, w: i32, h: i32, menu: bool, theme: Option<&'static theme::Theme>) {
     let mut d = Desk::new(w, h);
+    if let Some(t) = theme {
+        d.set_theme(t);
+    }
+    d.menu = menu.then_some(0);
     d.menu_open = menu;
     d.compose();
     std::fs::write(out, png::encode(w as u32, h as u32, &d.frame)).expect("write");
@@ -95,7 +113,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
     d.socket = socket.clone();
     d.runtime_dir = runtime.clone();
     d.log = args.iter().any(|a| a == "--log");
-    let _ = screen.set_cursor(&shell::cursor_image());
+    let _ = screen.set_cursor(&shell::cursor_image(d.theme.pixel));
     screen.move_cursor(d.px as i32, d.py as i32);
     for (i, a) in args.iter().enumerate() {
         if a == "--run"
@@ -117,6 +135,11 @@ fn run(args: &[String]) -> std::io::Result<()> {
         if minute != last_minute {
             last_minute = minute;
             d.dirty = true;
+        }
+        d.check_theme();
+        if d.cursor_changed {
+            d.cursor_changed = false;
+            let _ = screen.set_cursor(&shell::cursor_image(d.theme.pixel));
         }
         let since = last_frame.elapsed();
         if d.dirty && since >= FRAME {

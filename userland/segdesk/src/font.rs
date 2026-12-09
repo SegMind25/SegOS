@@ -15,6 +15,9 @@ pub struct Font {
     hmetrics: u16,
     cmap: Cmap,
     cache: HashMap<(char, u16), Glyph>,
+    /// A pixel font (SegOS's 8x16 bitmap glyphs, scaled by whole
+    /// pixels) in place of the outlines; `Some(true)` is its bold.
+    pixel: Option<bool>,
 }
 
 enum Cmap {
@@ -97,7 +100,77 @@ impl Font {
             cmap: cmap?,
             data,
             cache: HashMap::new(),
+            pixel: None,
         })
+    }
+
+    /// The pixel-art font: SegOS's 8x16 console glyphs, grown by whole
+    /// pixels so they stay crisp; `bold` doubles each stroke.
+    pub fn pixel(bold: bool) -> Font {
+        Font {
+            data: Vec::new(),
+            units: 1.0,
+            loca_long: false,
+            glyphs: 0,
+            loca: 0,
+            glyf: 0,
+            hmtx: 0,
+            hmetrics: 0,
+            cmap: Cmap::Format4(0),
+            cache: HashMap::new(),
+            pixel: Some(bold),
+        }
+    }
+
+    /// How many screen pixels a font pixel covers at size `px`.
+    pub fn pixel_scale(px: u16) -> usize {
+        (px as usize + 6) / 14
+    }
+
+    fn pixel_glyph(c: char, px: u16, bold: bool) -> Glyph {
+        let s = Font::pixel_scale(px).max(1);
+        // Punctuation the 8x16 font lacks, as its nearest ASCII; an
+        // ellipsis is drawn as three dots.
+        let c = match c {
+            '\u{2010}'..='\u{2015}' | '\u{2212}' => '-',
+            '\u{2018}' | '\u{2019}' => '\'',
+            '\u{201c}' | '\u{201d}' => '"',
+            '\u{00b7}' | '\u{2022}' => '.',
+            '\u{00a0}' => ' ',
+            c => c,
+        };
+        let mut dots = [0u8; crate::pixfont::HEIGHT];
+        dots[12] = 0b1010_1000;
+        let rows = if c == '\u{2026}' {
+            &dots
+        } else {
+            crate::pixfont::glyph(c)
+        };
+        let (cw, ch) = (crate::pixfont::WIDTH, crate::pixfont::HEIGHT);
+        let w = (cw + bold as usize) * s;
+        let h = ch * s;
+        let mut alpha = vec![0u8; w * h];
+        for (ry, bits) in rows.iter().enumerate() {
+            let b = *bits as u16;
+            let bits = (if bold { b | b >> 1 } else { b }) << 1;
+            for rx in 0..cw + bold as usize {
+                if bits >> (8 - rx) & 1 == 0 {
+                    continue;
+                }
+                for y in ry * s..(ry + 1) * s {
+                    alpha[y * w + rx * s..y * w + (rx + 1) * s].fill(255);
+                }
+            }
+        }
+        Glyph {
+            w,
+            h,
+            left: 0,
+            // Row 12 sits on the baseline.
+            top: 13 * s as i32,
+            advance: (cw * s) as f32,
+            alpha,
+        }
     }
 
     fn glyph_index(&self, c: char) -> u16 {
@@ -286,6 +359,11 @@ impl Font {
     pub fn glyph(&mut self, c: char, px: u16) -> Glyph {
         if let Some(g) = self.cache.get(&(c, px)) {
             return g.clone();
+        }
+        if let Some(bold) = self.pixel {
+            let g = Font::pixel_glyph(c, px, bold);
+            self.cache.insert((c, px), g.clone());
+            return g;
         }
         let gi = self.glyph_index(c);
         let s = px as f32 / self.units;

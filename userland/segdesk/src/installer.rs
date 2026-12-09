@@ -26,6 +26,9 @@ use std::os::fd::AsRawFd;
 use std::sync::{Arc, Mutex};
 
 const W: i32 = 880;
+/// A theme's picture on the Appearance page.
+const PREVIEW_W: i32 = 124;
+const PREVIEW_H: i32 = 78;
 const H: i32 = 580;
 const SIDE: i32 = 240;
 const ACCENT: u32 = 0x3daee9;
@@ -37,15 +40,22 @@ const DANGER: u32 = 0xda4453;
 const SANS: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 const SANS_BOLD: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
 
-const STEPS: [&str; 7] = [
+const STEPS: [&str; 8] = [
     "Welcome",
     "Disk",
     "Your computer",
     "Gaming",
+    "Appearance",
     "Summary",
     "Installing",
     "Finished",
 ];
+
+/// Pages after the choices.
+const LOOK: usize = 4;
+const SUMMARY: usize = 5;
+const INSTALLING: usize = 6;
+const FINISHED: usize = 7;
 
 unsafe extern "C" {
     fn mount(
@@ -251,6 +261,8 @@ pub struct Choices {
     pub user: String,
     pub hostname: String,
     pub gaming: bool,
+    /// The desktop theme's id.
+    pub theme: &'static str,
 }
 
 #[derive(Default)]
@@ -463,6 +475,8 @@ fn configure(t: &str, ch: &Choices) -> io::Result<()> {
     } else {
         let _ = std::fs::remove_file(format!("{etc}/segos-gaming"));
     }
+    std::fs::create_dir_all(format!("{etc}/segdesk"))?;
+    std::fs::write(format!("{etc}/segdesk/theme"), format!("{}\n", ch.theme))?;
     let apps = format!("{etc}/segdesk/apps");
     if let Ok(list) = std::fs::read_to_string(&apps) {
         let kept: String = list
@@ -503,6 +517,7 @@ enum Hit {
     Disk(usize),
     Field(usize),
     Toggle,
+    Theme(usize),
 }
 
 struct App {
@@ -527,6 +542,10 @@ struct App {
     field: usize,
     user_edited: bool,
     gaming: bool,
+    /// The desktop's look, an index into the themes.
+    theme: usize,
+    /// Small pictures of each theme's wallpaper.
+    previews: Vec<Vec<u32>>,
     progress: Shared,
 }
 
@@ -551,6 +570,7 @@ pub fn main(args: &[String]) {
             user: "user".into(),
             hostname: args.get(i + 2).cloned().unwrap_or("segos-pc".into()),
             gaming: true,
+            theme: crate::theme::THEMES[0].id,
         };
         let p = Shared::default();
         match install(&ch, &p) {
@@ -591,6 +611,11 @@ fn run() -> io::Result<()> {
         field: 0,
         user_edited: false,
         gaming: true,
+        theme: 0,
+        previews: crate::theme::THEMES
+            .iter()
+            .map(|t| crate::theme::wallpaper(t, PREVIEW_W, PREVIEW_H))
+            .collect(),
         progress: Shared::default(),
     };
     app.start()?;
@@ -698,7 +723,7 @@ impl App {
             self.dirty = true;
         } else if obj == ids.toplevel && op == 1 {
             // Close: not while the disk is being written.
-            if self.page != 5 {
+            if self.page != INSTALLING {
                 self.done = true;
             }
         } else if obj == ids.seat && op == 0 {
@@ -766,6 +791,7 @@ impl App {
             Hit::Disk(i) => self.disk = i,
             Hit::Field(i) => self.field = i,
             Hit::Toggle => self.gaming = !self.gaming,
+            Hit::Theme(i) => self.theme = i,
         }
         self.dirty = true;
     }
@@ -774,13 +800,13 @@ impl App {
         match self.page {
             1 => !self.disks.is_empty(),
             2 => !self.fields[1].is_empty() && !self.fields[2].is_empty(),
-            5 => false,
+            INSTALLING => false,
             _ => true,
         }
     }
 
     fn back(&mut self) {
-        if (1..5).contains(&self.page) {
+        if (1..INSTALLING).contains(&self.page) {
             self.page -= 1;
         }
     }
@@ -790,8 +816,8 @@ impl App {
             return;
         }
         match self.page {
-            4 => self.begin(),
-            6 => unsafe {
+            SUMMARY => self.begin(),
+            FINISHED => unsafe {
                 sync();
                 reboot(0x0123_4567);
             },
@@ -800,13 +826,14 @@ impl App {
     }
 
     fn begin(&mut self) {
-        self.page = 5;
+        self.page = INSTALLING;
         let ch = Choices {
             disk: self.disks[self.disk].clone(),
             full_name: self.fields[0].clone(),
             user: self.fields[2].clone(),
             hostname: self.fields[1].clone(),
             gaming: self.gaming,
+            theme: crate::theme::THEMES[self.theme].id,
         };
         let p = self.progress.clone();
         std::thread::spawn(move || {
@@ -825,6 +852,8 @@ impl App {
         const SPACE: u32 = 57;
         const UP: u32 = 103;
         const DOWN: u32 = 108;
+        const LEFT: u32 = 105;
+        const RIGHT: u32 = 106;
         self.dirty = true;
         match key {
             ENTER => return self.next(),
@@ -873,6 +902,14 @@ impl App {
                 }
             },
             3 if key == SPACE => self.gaming = !self.gaming,
+            LOOK => {
+                let n = crate::theme::THEMES.len();
+                match key {
+                    UP | LEFT => self.theme = (self.theme + n - 1) % n,
+                    DOWN | RIGHT | TAB => self.theme = (self.theme + 1) % n,
+                    _ => {}
+                }
+            }
             _ => {}
         }
     }
@@ -895,8 +932,8 @@ impl App {
         let mut shown = (0.0f32, String::new(), false, false);
         while !self.done {
             self.wl.flush(&[])?;
-            self.wait(if self.page == 5 { 200 } else { -1 })?;
-            if self.page == 5 {
+            self.wait(if self.page == INSTALLING { 200 } else { -1 })?;
+            if self.page == INSTALLING {
                 let p = self.progress.lock().unwrap();
                 let now = (p.fraction, p.step.clone(), p.done, p.error.is_some());
                 if now != shown {
@@ -905,7 +942,7 @@ impl App {
                 }
                 if p.done {
                     drop(p);
-                    self.page = 6;
+                    self.page = FINISHED;
                 }
             }
             if self.dirty && self.configured && !self.busy && self.ids.frame == 0 {
@@ -1101,14 +1138,15 @@ impl App {
             1 => self.disk_page(c, x, width),
             2 => self.account(c, x, width),
             3 => self.gaming_page(c, x, width),
-            4 => self.summary(c, x, width),
-            5 => self.installing(c, x, width),
+            LOOK => self.look_page(c, x, width),
+            SUMMARY => self.summary(c, x, width),
+            INSTALLING => self.installing(c, x, width),
             _ => self.finished(c, x, width),
         }
 
         // Back and Next.
         let by = H - 62;
-        if (1..5).contains(&self.page) {
+        if (1..INSTALLING).contains(&self.page) {
             self.button(
                 c,
                 Rect::new(W - 300, by, 120, 38),
@@ -1119,10 +1157,10 @@ impl App {
             );
         }
         let label = match self.page {
-            4 => "Install now",
-            5 => "Installing…",
-            6 if self.progress.lock().unwrap().error.is_some() => "Restart",
-            6 => "Restart now",
+            SUMMARY => "Install now",
+            INSTALLING => "Installing…",
+            FINISHED if self.progress.lock().unwrap().error.is_some() => "Restart",
+            FINISHED => "Restart now",
             _ => "Next",
         };
         let enabled = self.can_go_on();
@@ -1375,6 +1413,78 @@ impl App {
         );
     }
 
+    fn look_page(&mut self, c: &mut Canvas, x: i32, width: i32) {
+        self.title(
+            c,
+            x,
+            "Appearance",
+            "Pick a look for the desktop. You can change it any time.",
+        );
+        // Theme cards: four to a row, a picture of the wallpaper with the
+        // theme's panel and accent below it.
+        let cols = 4;
+        let gap = (width - cols * PREVIEW_W) / (cols - 1);
+        for (i, t) in crate::theme::THEMES.iter().enumerate() {
+            let (col, row) = (i as i32 % cols, i as i32 / cols);
+            let card = Rect::new(
+                x + col * (PREVIEW_W + gap),
+                152 + row * (PREVIEW_H + 44),
+                PREVIEW_W,
+                PREVIEW_H,
+            );
+            let sel = i == self.theme;
+            if sel {
+                c.round_rect(card.grow(4), 6, ACCENT | 0xff00_0000);
+            } else {
+                c.fill(card.grow(1), 0xc8ccd2 | 0xff00_0000);
+            }
+            c.blit(
+                &self.previews[i],
+                PREVIEW_W,
+                PREVIEW_H,
+                PREVIEW_W,
+                card.x,
+                card.y,
+                true,
+            );
+            // A small panel and a window, in the theme's colours.
+            let bar = Rect::new(card.x, card.y + card.h - 10, card.w, 10);
+            c.fill(bar, t.panel | 0xff00_0000);
+            c.fill(
+                Rect::new(bar.x + 3, bar.y + 2, 6, 6),
+                t.accent | 0xff00_0000,
+            );
+            let win = Rect::new(card.x + 24, card.y + 12, 76, 44);
+            c.fill(Rect::new(win.x + 3, win.y + 3, win.w, win.h), 0x5a00_0000);
+            c.fill(win, t.content | 0xff00_0000);
+            c.fill(Rect::new(win.x, win.y, win.w, 10), t.title.0 | 0xff00_0000);
+            c.fill(
+                Rect::new(win.x + win.w - 8, win.y + 3, 4, 4),
+                t.close | 0xff00_0000,
+            );
+            let label = if t.pixel { "Pixel art" } else { t.name };
+            self.t(
+                c,
+                sel,
+                13,
+                card.x,
+                card.y + card.h + 20,
+                label,
+                if sel { INK } else { MUTED },
+            );
+            self.hits.push((card.grow(4), Hit::Theme(i)));
+        }
+        self.t(
+            c,
+            false,
+            12,
+            x,
+            H - 82,
+            "Arrow keys or a click choose; segos-theme NAME changes it later.",
+            MUTED,
+        );
+    }
+
     fn summary(&mut self, c: &mut Canvas, x: i32, width: i32) {
         self.title(
             c,
@@ -1403,6 +1513,7 @@ impl App {
                 "Gaming mode",
                 if self.gaming { "on at start-up" } else { "off" }.into(),
             ),
+            ("Appearance", crate::theme::THEMES[self.theme].name.into()),
         ];
         for (k, v) in rows {
             self.t(c, false, 14, x, y, k, MUTED);

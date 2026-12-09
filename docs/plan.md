@@ -701,7 +701,8 @@ The demo: Firefox and Chromium run on the Wayland desktop.
 3. **The installer** (`userland/segdesk/src/installer.rs`, done):
    `seginstall`, a Wayland client in segdesk that /init starts on the
    live disc. Pages: welcome, disk (from `/proc/partitions`, not the
-   disc), your name and the computer's, gaming mode, summary, progress,
+   disc), your name and the computer's, gaming mode, appearance (the
+   desktop theme), summary, progress,
    finish (restart). The work: a new GPT (EFI system partition and a root
    partition over the rest of the disk), both of the disc's partitions
    copied, BLKRRPART, the new root mounted and set up (hostname, hosts, a
@@ -709,6 +710,16 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    `seginstall --auto DISK` does the same without asking. The kernel
    gained BLKGETSIZE64, BLKSSZGET, BLKRRPART and BLKFLSBUF on block
    devices, and `/proc/partitions`.
-4. **Not yet**: growing the copied ext4 to fill its partition, passwords
+4. **Desktop themes** (`userland/segdesk/src/theme.rs`, `look.rs`, done):
+   segdesk draws in the theme kept in `/etc/segdesk/theme` and redraws
+   when it changes (`segos-theme NAME`, the launcher's Theme button, the
+   installer's Appearance page). The default, Pixel, is pixel art: the
+   Sweetie 16 palette, a procedurally drawn sunset scene at a quarter of
+   the screen's resolution scaled up by whole pixels with ordered
+   dithering, bevelled frames, hard shadows, a pixel pointer, and the
+   kernel console's 8x16 font (shared with `kernel/src/font.rs`). The
+   others (SegOS, Ubuntu, Fedora, Mint, Arch, Debian) are smooth, in those
+   desktops' colours. segterm uses the pixel font in the pixel theme.
+5. **Not yet**: growing the copied ext4 to fill its partition, passwords
    for the new user, updates, power management (ACPI S3, cpufreq),
    Secure Boot.

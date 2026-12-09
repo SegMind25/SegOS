@@ -35,10 +35,12 @@ impl Rect {
 pub const fn rgb(c: u32) -> u32 {
     0xff00_0000 | c
 }
-pub fn rgba(c: u32, alpha: u8) -> u32 {
+pub const fn rgba(c: u32, alpha: u8) -> u32 {
     let a = alpha as u32;
-    let ch = |s: u32| ((c >> s & 0xff) * a / 255) << s;
-    a << 24 | ch(16) | ch(8) | ch(0)
+    let r = (c >> 16 & 0xff) * a / 255;
+    let g = (c >> 8 & 0xff) * a / 255;
+    let b = (c & 0xff) * a / 255;
+    a << 24 | r << 16 | g << 8 | b
 }
 
 /// `src` over `dst`, both premultiplied.
