@@ -157,8 +157,6 @@ pub fn add(tree: &Path) -> Result<Vec<String>, String> {
     // the first page (they would also cover the test page).
     let prefs = tree.join("opt/firefox/defaults/pref/segos.js");
     std::fs::write(&prefs, PREFS).map_err(|e| format!("{}: {e}", prefs.display()))?;
-    let policies = tree.join("opt/firefox/distribution/policies.json");
-    std::fs::write(&policies, POLICIES).map_err(|e| format!("{}: {e}", policies.display()))?;
     // The shell session's test page and the checker of its screenshot.
     let test = tree.join(TEST_DIR.trim_start_matches('/'));
     std::fs::create_dir_all(&test).map_err(|e| format!("{}: {e}", test.display()))?;
@@ -191,14 +189,3 @@ pref(\"termsofuse.bypassNotification\", true);
 pref(\"trailhead.firstrun.didSeeAboutWelcome\", true);
 ";
 
-/// Enterprise policies (`distribution/policies.json`), for what the
-/// preferences above do not cover in every version.
-const POLICIES: &str = r#"{
-  "policies": {
-    "OverrideFirstRunPage": "",
-    "OverridePostUpdatePage": "",
-    "SkipTermsOfUse": true,
-    "UserMessaging": { "SkipOnboarding": true, "FirefoxLabs": false }
-  }
-}
-"#;
