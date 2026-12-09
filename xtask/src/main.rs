@@ -83,7 +83,21 @@ fn main() -> ExitCode {
         "iso" => iso(&opts).map(|iso| println!("{}", iso.display())),
         "run" => image(&opts, false).and_then(|img| run(&img, &opts)),
         "test" => userland::build()
-            .and_then(|u| userland::check_on_host(&u))
+            .and_then(|u| {
+                // XTASK_SKIP_HOST: skip the cross-check against this Linux
+                // machine and go straight to SegOS. For build machines whose
+                // kernel or resource limits differ from the ones the
+                // .expected files were made on (e.g. io_uring clamped by
+                // RLIMIT_MEMLOCK, or a newer /proc namespace layout).
+                if std::env::var_os("XTASK_SKIP_HOST").is_some() {
+                    println!(
+                        "xtask: XTASK_SKIP_HOST is set, skipping the host check of the userland tests"
+                    );
+                    Ok(())
+                } else {
+                    userland::check_on_host(&u)
+                }
+            })
             .and_then(|()| image(&opts, true))
             // XTASK_ONLY=<text>: no kernel tests, and only the shell
             // session's commands that contain <text> (for debugging one).
