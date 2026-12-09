@@ -400,7 +400,7 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
             a[3],
             a[4] as u32,
         ),
-        204 => info::sched_getaffinity(ctx, a[1], a[2]),
+        204 => info::sched_getaffinity(ctx, a[0] as u32, a[1], a[2]),
         203 => info::sched_setaffinity(ctx, a[0] as u32, a[1], a[2]),
         142 => info::sched_setparam(ctx, a[0] as u32, a[1]),
         143 => info::sched_getparam(ctx, a[0] as u32, a[1]),
@@ -432,6 +432,7 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         266 => fs::symlinkat(ctx, a[0], a[1] as i32, a[2]),
         267 => fs::readlinkat(ctx, fd, a[1], a[2], a[3]),
         268 => fs::fchmodat(ctx, fd, a[1], a[2] as u32),
+        452 => fs::fchmodat2(ctx, fd, a[1], a[2] as u32, a[3] as u32),
         269 => fs::faccessat(ctx, fd, a[1], a[2] as u32, 0),
         439 => fs::faccessat(ctx, fd, a[1], a[2] as u32, a[3] as u32),
         436 => fs::close_range(ctx, a[0] as u32, a[1] as u32, a[2] as u32),
@@ -482,12 +483,14 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         300 => event::fanotify_init(ctx, a[0] as u32, a[1] as u32),
         301 => event::fanotify_mark(ctx, fd, a[1] as u32, a[2], a[3] as i32, a[4]),
         309 => info::getcpu(ctx, a[0], a[1]),
+        310 => Err(Errno::ENOSYS), // process_vm_readv: not implemented
         292 => fs::dup3(ctx, fd, a[1] as i32, a[2] as u32, false),
         293 => fs::pipe2(ctx, a[0], a[1] as u32),
         302 => info::prlimit64(ctx, a[0] as u32, a[1] as u32, a[2], a[3]),
         316 => fs::renameat(ctx, fd, a[1], a[2] as i32, a[3], a[4] as u32),
         318 => info::getrandom(ctx, a[0], a[1]),
         319 => fs::memfd_create(ctx, a[0], a[1] as u32),
+        434 => Err(Errno::ENOSYS), // pidfd_open: not implemented
         // rseq, clone3, membarrier: the C libraries probe these and fall
         // back without them; no log line.
         334 | 435 | 324 => Err(Errno::ENOSYS),

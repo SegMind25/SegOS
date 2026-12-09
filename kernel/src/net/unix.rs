@@ -631,7 +631,8 @@ impl Socket for UnixSocket {
 
     fn set_option(&self, level: u32, name: u32, value: &[u8]) -> KResult<()> {
         const SO_PASSCRED: u32 = 16;
-        if level == SOL_SOCKET && name == SO_PASSCRED {
+        const SO_PASSSEC: u32 = 31;
+        if level == SOL_SOCKET && (name == SO_PASSCRED || name == SO_PASSSEC) {
             self.passcred.store(int_opt(value)? != 0, Ordering::Relaxed);
         }
         Ok(()) // buffer sizes, timeouts: accepted
@@ -655,6 +656,7 @@ impl Socket for UnixSocket {
             SO_ERROR => int(0),
             SO_SNDBUF | SO_RCVBUF => int(CAPACITY as u32),
             SO_PASSCRED => int(self.passcred.load(Ordering::Relaxed) as u32),
+            SO_PASSSEC => int(self.passcred.load(Ordering::Relaxed) as u32),
             SO_ACCEPTCONN => int(matches!(&*self.state.lock(), State::Listening { .. }) as u32),
             SO_DOMAIN => int(AF_UNIX as u32),
             SO_PEERCRED => {
@@ -663,6 +665,12 @@ impl Socket for UnixSocket {
                     .iter()
                     .flat_map(|v| v.to_le_bytes())
                     .collect()
+            }
+            SO_PEERGROUPS => {
+                // No supplementary groups tracked; return empty (length 0) in the buffer
+                // but the kernel setsockopt/getsockopt copies what we return. Here we
+                // return the raw bytes; the syscall layer will copy to user space.
+                Vec::new()
             }
             _ => return Err(Errno::ENOPROTOOPT),
         })

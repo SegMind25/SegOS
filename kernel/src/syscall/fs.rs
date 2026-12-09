@@ -1070,8 +1070,16 @@ pub fn chown(ctx: &Ctx, nr: u64, a: [u64; 6]) -> KResult<u64> {
 }
 
 pub fn fchmodat(ctx: &Ctx, dirfd: i32, path: u64, mode: u32) -> KResult<u64> {
+    fchmodat2(ctx, dirfd, path, mode, 0)
+}
+
+pub fn fchmodat2(ctx: &Ctx, dirfd: i32, path: u64, mode: u32, flags: u32) -> KResult<u64> {
+    const AT_SYMLINK_NOFOLLOW: u32 = 0x100;
+    if flags & !AT_SYMLINK_NOFOLLOW != 0 {
+        return Err(Errno::EINVAL);
+    }
     let path = path_arg(ctx, path)?;
-    let inode = resolve(ctx, dirfd, &path, true)?;
+    let inode = resolve(ctx, dirfd, &path, flags & AT_SYMLINK_NOFOLLOW == 0)?;
     inode.set_perm(perm::chmod_bits(&*inode, mode & 0o7777)?)?;
     notify_path(ctx, dirfd, &path, &inode, IN_ATTRIB);
     Ok(0)
