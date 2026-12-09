@@ -49,6 +49,10 @@ environment:
             busybox-static, downloaded with apt-get into target/busybox)
   SEGOS_REUSE_ROOTFS  keep target/rootfs.img from the last build (kernel work)
   SEGOS_NO_FIREFOX    leave Firefox off the root disk
+  XTASK_SKIP_HOST     skip `test`'s cross-check on this Linux machine
+  XTASK_SKIP_GPU      skip `test`'s virtio-gpu session (QEMU without it)
+  XTASK_ONLY          skip `test`'s kernel tests and run only the shell
+                      session's commands containing this text
 
 The image is a GPT disk with one FAT32 EFI system partition holding
 segboot, the kernel and the initramfs (userland/ built with musl); write it
@@ -106,7 +110,16 @@ fn main() -> ExitCode {
                 None => test(&img),
             })
             .and_then(|()| image(&opts, false))
-            .and_then(|img| gpu_session(&img).map(|()| img))
+            // XTASK_SKIP_GPU: skip the virtio-gpu check when the host's
+            // QEMU has no virtio-gpu device (some builds leave it out).
+            .and_then(|img| {
+                if std::env::var_os("XTASK_SKIP_GPU").is_some() {
+                    println!("xtask: XTASK_SKIP_GPU is set, skipping the virtio-gpu session");
+                    Ok(img)
+                } else {
+                    gpu_session(&img).map(|()| img)
+                }
+            })
             .and_then(|img| shell_session(&img)),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");

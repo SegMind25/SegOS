@@ -585,9 +585,12 @@ pub fn ioctl(ctx: &Ctx, fd: i32, req: u32, arg: u64) -> KResult<u64> {
             return Err(Errno::ENOTTY);
         };
         let flags = arg as u32;
-        let peer = m.peer(flags)?;
+        // O_CLOEXEC is a descriptor flag: the file keeps the access mode
+        // and status flags, and the descriptor remembers whether to close.
+        let status = flags & !O_CLOEXEC;
+        let peer = m.peer()?;
         let mut files = ctx.process().files.lock();
-        let new = files.alloc(0, File::new(peer, flags), flags & O_CLOEXEC != 0)?;
+        let new = files.alloc(0, File::new(peer, status), flags & O_CLOEXEC != 0)?;
         return Ok(new as u64);
     }
     match req {

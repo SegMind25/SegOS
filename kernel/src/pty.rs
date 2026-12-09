@@ -72,14 +72,14 @@ pub struct Master {
 
 impl Master {
     /// The open file `TIOCGPTPEER` gives: the slave end of this pair.
-    /// `flags` are the ioctl's argument (open flags), as on Linux; the
-    /// slave lock still refuses it until `unlockpt`.
-    pub fn peer(&self, flags: u32) -> KResult<Arc<dyn Inode>> {
+    /// Unlike opening `/dev/pts/N` by name, it never makes the terminal
+    /// the caller's controlling terminal (Linux's TIOCGPTPEER behaves the
+    /// same); the slave lock still refuses it until `unlockpt`.
+    pub fn peer(&self) -> KResult<Arc<dyn Inode>> {
         let p = state(&self.tty);
         if p.locked.load(Ordering::Acquire) || !p.master_open.load(Ordering::Acquire) {
             return Err(Errno::EIO);
         }
-        self.tty.opened(flags);
         Ok(slave(&self.tty, self.slave_ino))
     }
 }
