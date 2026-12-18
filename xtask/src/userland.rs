@@ -7,8 +7,10 @@
 //! - `userland/drm/drmtest.c`: a KMS and evdev check, `/usr/bin/drmtest`
 //!   (`cargo xtask test` runs it and checks the screen).
 //! - `userland/tests/`: conformance tests. `NAME.c` programs (built with
-//!   musl-gcc) and `NAME.sh` scripts (run by BusyBox's sh), each with a
-//!   `NAME.expected` file holding exactly what it prints on Linux.
+//!   musl-gcc), `NAME.rs` programs (built with rustc, for the same
+//!   statically linked Linux binary) and `NAME.sh` scripts (run by
+//!   BusyBox's sh), each with a `NAME.expected` file holding exactly
+//!   what it prints on Linux.
 
 use crate::cpio;
 use std::path::{Path, PathBuf};
@@ -57,6 +59,38 @@ fn compile(c: &Path, out: &Path) -> Result<(), String> {
              Fedora), or set MUSL_GCC"
         )),
         Err(e) => Err(format!("cannot run {cc}: {e}")),
+    }
+}
+
+/// Builds one Rust test with rustc, statically linked against musl: an
+/// ordinary Linux binary, as a Linux user's `rustc` would build it.
+fn compile_rust(rs: &Path, out: &Path) -> Result<(), String> {
+    let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    let mut cmd = Command::new(&rustc);
+    cmd.args([
+        "--edition",
+        "2024",
+        "--target",
+        "x86_64-unknown-linux-musl",
+        "-C",
+        "opt-level=2",
+        "-C",
+        "panic=abort",
+        "-D",
+        "warnings",
+        "-o",
+    ])
+    .arg(out)
+    .arg(rs);
+    match cmd.status() {
+        Ok(s) if s.success() => Ok(()),
+        Ok(s) => Err(format!("{rustc} failed on {}: {s}", rs.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Err(format!(
+            "`{rustc}` not found. The Rust tests are built for Linux with \
+             rustc: install Rust with rustup, which reads rust-toolchain.toml \
+             (or set RUSTC)"
+        )),
+        Err(e) => Err(format!("cannot run {rustc}: {e}")),
     }
 }
 
@@ -171,7 +205,7 @@ fn applets(busybox: &Path) -> Vec<String> {
     }
 }
 
-/// Builds the C programs and collects the tests and BusyBox.
+/// Builds the C and Rust programs and collects the tests and BusyBox.
 pub fn build() -> Result<Userland, String> {
     let src = root().join("userland");
     let out = root().join("target/userland");
@@ -222,7 +256,10 @@ pub fn build() -> Result<Userland, String> {
         .map_err(|e| format!("cannot read {}: {e}", tests.display()))?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "c" || x == "sh"))
+        .filter(|p| {
+            p.extension()
+                .is_some_and(|x| x == "c" || x == "rs" || x == "sh")
+        })
         .collect();
     names.sort();
     for t in names {
@@ -236,7 +273,11 @@ pub fn build() -> Result<Userland, String> {
             t.clone()
         } else {
             let bin = out.join(format!("tests-{name}"));
-            compile(&t, &bin)?;
+            if t.extension().is_some_and(|x| x == "rs") {
+                compile_rust(&t, &bin)?;
+            } else {
+                compile(&t, &bin)?;
+            }
             bin
         };
         programs.push(Program {
@@ -380,7 +421,7 @@ fn contents(u: &Userland) -> Result<(Vec<cpio::Entry>, Vec<String>), String> {
 /// behaviour, not what SegOS happens to do. Scripts run with the same
 /// BusyBox SegOS gets, its applets first on PATH.
 pub fn check_on_host(u: &Userland) -> Result<(), String> {
-    if !(cfg!(target_os = "linux") && cfg!(target_arch = "x86_64")) {
+    if !(cfg!(target_os = "linux") && cfg!(target_arch) == "x86_64") {
         println!("xtask: not on x86-64 Linux, skipping the host run of the userland tests");
         return Ok(());
     }
