@@ -128,6 +128,21 @@ fn busybox() -> Result<PathBuf, String> {
     if bin.exists() {
         return Ok(bin);
     }
+    // Artix and Arch ship a statically linked busybox in the `busybox`
+    // package; use it instead of requiring apt-get.
+    let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>());
+    let installed = path.into_iter().flatten().find_map(|d| {
+        let p = d.join("busybox");
+        let bytes = read(&p).ok()?;
+        is_static_elf(&bytes).then_some(p)
+    });
+    if let Some(src) = installed {
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+        std::fs::copy(&src, &bin).map_err(|e| format!("cannot copy {}: {e}", src.display()))?;
+        println!("xtask: using static busybox {}", src.display());
+        return Ok(bin);
+    }
     let dl = dir.join("download");
     let _ = std::fs::remove_dir_all(&dl);
     std::fs::create_dir_all(&dl).map_err(|e| format!("cannot create {}: {e}", dl.display()))?;
@@ -135,7 +150,8 @@ fn busybox() -> Result<PathBuf, String> {
     let fail = |what: &str| {
         format!(
             "cannot get BusyBox ({what}). On Debian or Ubuntu, apt-get must \
-             work; elsewhere set BUSYBOX to a statically linked x86-64 busybox"
+             work; on Artix or Arch install the static `busybox` package, or \
+             set BUSYBOX to a statically linked x86-64 busybox"
         )
     };
     let ok = Command::new("apt-get")

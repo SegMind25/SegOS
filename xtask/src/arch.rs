@@ -274,7 +274,10 @@ fn extract(tarball: &Path, tree: &Path) -> Result<(), String> {
     }
     std::fs::create_dir_all(tree).map_err(|e| e.to_string())?;
     run(Command::new("tar")
-        .args(["--zstd", "-xpf"])
+        // The bootstrap has read-only directories (cadir is dr-xr-xr-x)
+        // whose files come after them: restore the modes when extraction
+        // ends, as a non-root user cannot write into them earlier.
+        .args(["--delay-directory-restore", "--zstd", "-xpf"])
         .arg(tarball)
         .arg("-C")
         .arg(tree)
