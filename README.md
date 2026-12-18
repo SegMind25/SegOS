@@ -249,14 +249,15 @@ sudo apt install qemu-system-x86 ovmf musl-tools git
 On Artix/Arch:
 
 ```bash
-sudo pacman -S qemu-system-x86 edk2-ovmf musl e2fsprogs busybox git curl tar zstd
+sudo pacman -S rustup qemu-system-x86 edk2-ovmf musl e2fsprogs openssh python openssl git curl tar zstd
 export OVMF=/usr/share/edk2/x64/OVMF.fd
 ```
 
 The first image build also fetches Ubuntu's `busybox-static` package with
-`apt-get download` (no root needed) into `target/busybox`. On Artix/Arch it
-uses the static `busybox` package instead. Elsewhere, set `BUSYBOX` to any
-statically linked x86-64 busybox.
+`apt-get download` (no root needed) into `target/busybox`. On Artix/Arch,
+where apt-get is not available, it downloads Arch Linux's static `busybox`
+package instead. Elsewhere, set `BUSYBOX` to any statically linked x86-64
+busybox.
 
 ```bash
 cargo xtask run          # build the disk image and boot it in QEMU: a shell

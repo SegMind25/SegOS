@@ -110,8 +110,58 @@ fn is_static_elf(bytes: &[u8]) -> bool {
     })
 }
 
-/// A statically linked BusyBox: `$BUSYBOX`, or Ubuntu's `busybox-static`
-/// package, downloaded once with apt into target/busybox.
+/// Arch Linux's statically linked `busybox` package, downloaded once into
+/// target/busybox (for Artix and Arch, where apt-get is not available).
+fn arch_busybox(dir: &Path, bin: &Path) -> Result<PathBuf, String> {
+    let dl = dir.join("download");
+    let _ = std::fs::remove_dir_all(&dl);
+    std::fs::create_dir_all(&dl).map_err(|e| format!("cannot create {}: {e}", dl.display()))?;
+    let pkg = dl.join("busybox.pkg.tar.zst");
+    let url = "https://archlinux.org/packages/extra/x86_64/busybox/download/";
+    println!("xtask: downloading Arch Linux's static busybox package");
+    let fail = |what: &str| {
+        format!(
+            "cannot get BusyBox ({what}). Set BUSYBOX to a statically linked \
+             x86-64 busybox, or make sure curl and tar are installed"
+        )
+    };
+    let ok = Command::new("curl")
+        .args(["-fsSL", "--retry", "3", "-L", "-o"])
+        .arg(&pkg)
+        .arg(url)
+        .status()
+        .map_err(|_| fail("curl not found"))?
+        .success();
+    if !ok {
+        return Err(fail("cannot download Arch Linux's busybox package"));
+    }
+    let unpacked = dl.join("unpacked");
+    std::fs::create_dir_all(&unpacked)
+        .map_err(|e| format!("cannot create {}: {e}", unpacked.display()))?;
+    let ok = Command::new("tar")
+        .args(["--zstd", "-xf"])
+        .arg(&pkg)
+        .arg("-C")
+        .arg(&unpacked)
+        .status()
+        .map_err(|_| fail("tar not found"))?
+        .success();
+    let src = unpacked.join("usr/bin/busybox");
+    if !ok || !src.exists() {
+        return Err(fail("the package has no usr/bin/busybox"));
+    }
+    if !is_static_elf(&read(&src)?) {
+        return Err(fail("the package's busybox is not statically linked"));
+    }
+    std::fs::copy(&src, bin).map_err(|e| format!("cannot copy busybox: {e}"))?;
+    std::fs::write(dir.join("SOURCE"), "busybox (Arch extra)\n").map_err(|e| e.to_string())?;
+    let _ = std::fs::remove_dir_all(&dl);
+    Ok(bin.to_path_buf())
+}
+
+/// A statically linked BusyBox: `$BUSYBOX`, a static busybox on `PATH`,
+/// Ubuntu's `busybox-static` package through apt-get, or Arch's `busybox`
+/// package, cached in target/busybox.
 fn busybox() -> Result<PathBuf, String> {
     if let Ok(p) = std::env::var("BUSYBOX") {
         let p = PathBuf::from(p);
@@ -128,8 +178,8 @@ fn busybox() -> Result<PathBuf, String> {
     if bin.exists() {
         return Ok(bin);
     }
-    // Artix and Arch ship a statically linked busybox in the `busybox`
-    // package; use it instead of requiring apt-get.
+    // A statically linked busybox already on PATH (for example Arch's
+    // `busybox` package when installed) needs no download.
     let path = std::env::var_os("PATH").map(|p| std::env::split_paths(&p).collect::<Vec<_>>());
     let installed = path.into_iter().flatten().find_map(|d| {
         let p = d.join("busybox");
@@ -150,18 +200,24 @@ fn busybox() -> Result<PathBuf, String> {
     let fail = |what: &str| {
         format!(
             "cannot get BusyBox ({what}). On Debian or Ubuntu, apt-get must \
-             work; on Artix or Arch install the static `busybox` package, or \
-             set BUSYBOX to a statically linked x86-64 busybox"
+             work; elsewhere set BUSYBOX to a statically linked x86-64 \
+             busybox, or make sure curl and tar are installed"
         )
     };
-    let ok = Command::new("apt-get")
+    let apt = Command::new("apt-get")
         .args(["download", "busybox-static"])
         .current_dir(&dl)
-        .status()
-        .map_err(|_| fail("apt-get not found"))?
-        .success();
-    if !ok {
-        return Err(fail("apt-get download busybox-static failed"));
+        .status();
+    match &apt {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            println!("xtask: no apt-get: trying Arch Linux's static busybox package");
+            return arch_busybox(&dir, &bin);
+        }
+        Err(e) => return Err(fail(&format!("cannot run apt-get: {e}"))),
+        Ok(s) if !s.success() => {
+            return Err(fail("apt-get download busybox-static failed"));
+        }
+        Ok(_) => {}
     }
     let deb = std::fs::read_dir(&dl)
         .map_err(|e| e.to_string())?

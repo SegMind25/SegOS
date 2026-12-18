@@ -62,3 +62,34 @@ jobs:
         with:
           name: segos-img
           path: target/segos.img
+
+  artix:
+    name: Artix Linux
+    runs-on: ubuntu-24.04
+    container:
+      image: artixlinux/artixlinux:base-devel
+      options: --device /dev/kvm
+    env:
+      OVMF: /usr/share/edk2/x64/OVMF.fd
+      # The glibc layer and its Firefox demo are Ubuntu packages.
+      SEGOS_NO_GLIBC: "1"
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install packages with pacman
+        run: |
+          pacman -Syu --noconfirm --needed \
+            base-devel git rustup musl e2fsprogs curl tar zstd \
+            qemu-system-x86 edk2-ovmf openssh python openssl
+      # Arch Linux's bootstrap and mirror, the same as the Ubuntu job.
+      - name: Cache the Arch Linux downloads
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/cache/arch/*.tar.zst
+            target/cache/arch/repo
+            target/cache/arch/yay-*
+          key: arch-${{ hashFiles('xtask/src/arch.rs') }}
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show
+      - name: Kernel tests in QEMU
+        run: cargo xtask test
