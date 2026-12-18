@@ -1,0 +1,128 @@
+ok   catch(SIGUSR1) == 0
+ok   catch(SIGUSR2) == 0
+ok   catch(SIGALRM) == 0
+# timer_create: no sigevent means SIGALRM
+ok   tcreate(CLOCK_MONOTONIC, null(), &mut t) == 0
+ok   tgettime(t, &mut cur) == 0
+ok   cur.value_s == 0
+ok   cur.value_ns == 0
+ok   cur.interval_ns == 0
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGALRM
+ok   got_code() == -2
+ok   got_sival() == 0
+ok   tgettime(t, &mut cur) == 0
+ok   cur.value_ns == 0
+ok   tdelete(t) == 0
+# timer_create: SIGEV_SIGNAL
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut t) == 0
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1 && got_val() == 42 && got_code() == -2
+# overruns while the signal is blocked
+ok   set_mask(SIG_BLOCK, &set, &mut oldset) == 0
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   toverrun(t) == 0
+ok   tgettime(t, &mut cur) == 0
+ok   cur.value_s > 0 || cur.value_ns > 0
+ok   cur.interval_ns == 10 * 1_000_000
+ok   sigsuspend(&0) == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1
+ok   got_overrun() >= 1
+ok   toverrun(t) == got_overrun()
+ok   set_mask(SIG_BLOCK, &set, null_mut()) == 0
+ok   sigsuspend(&0) == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1 && got_overrun() >= 1
+ok   toverrun(t) == got_overrun()
+ok   set_mask(SIG_SETMASK, &oldset, null_mut()) == 0
+# timer_settime: disarming
+ok   tsettime(t, 0, &it, &mut old) == 0
+ok   old.value_s > 0 || old.value_ns > 0
+ok   old.interval_ns == 10 * 1_000_000
+ok   tgettime(t, &mut cur) == 0
+ok   cur.value_s == 0
+ok   cur.value_ns == 0
+ok   got_sig() == 0
+# timer_delete
+ok   tdelete(t) == 0
+ok   tdelete(t) == -1 && errno() == EINVAL
+# SIGEV_NONE: expiry without a signal
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut t) == 0
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   got_sig() == 0
+ok   tgettime(t, &mut cur) == 0
+ok   cur.value_ns == 0
+ok   tdelete(t) == 0
+# TIMER_ABSTIME
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut t) == 0
+ok   tsettime(t, 1, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR2 && got_val() == 7 && got_code() == -2
+ok   tdelete(t) == 0
+# SIGEV_THREAD_ID
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut t) == 0
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1 && got_val() == 5 && got_code() == -2
+ok   tdelete(t) == 0
+# bad arguments
+ok   tcreate(99, null(), &mut t2) == -1 && errno() == EINVAL
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut t2) == 0
+ok   tdelete(t2) == 0
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut t2) == -1 && errno() == EINVAL
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut t2) == -1 && errno() == EINVAL
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut t2) == -1 && errno() == EINVAL
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut t2) == -1 && errno() == EINVAL
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut t2) == 0
+ok   tsettime(t2, 0, &it, null_mut()) == 0
+ok   tsettime(t2, 0, &it, null_mut()) == -1 && errno() == EINVAL
+ok   tsettime(t2, 0, &it, null_mut()) == -1 && errno() == EINVAL
+ok   tsettime(0x1234, 0, &it, null_mut()) == -1 && errno() == EINVAL
+ok   tgettime(0x1234, &mut cur) == -1 && errno() == EINVAL
+ok   toverrun(0x1234) == -1 && errno() == EINVAL
+ok   tdelete(0x1234) == -1 && errno() == EINVAL
+ok   tdelete(t2) == 0
+ok   tgettime(t2, &mut cur) == -1 && errno() == EINVAL
+# many timers
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut ids[i as usize]) == 0
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut ids[i as usize]) == 0
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut ids[i as usize]) == 0
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut ids[i as usize]) == 0
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut ids[i as usize]) == 0
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut ids[i as usize]) == 0
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut ids[i as usize]) == 0
+ok   tcreate(CLOCK_MONOTONIC, &ev, &mut ids[i as usize]) == 0
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1 && got_val() == i
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1 && got_val() == i
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1 && got_val() == i
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1 && got_val() == i
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1 && got_val() == i
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1 && got_val() == i
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1 && got_val() == i
+ok   tsettime(t, 0, &it, null_mut()) == 0
+ok   pause() == -1 && errno() == EINTR
+ok   got_sig() == SIGUSR1 && got_val() == i
+ok   tdelete(ids[i as usize]) == 0
+ok   tdelete(ids[i as usize]) == 0
+ok   tdelete(ids[i as usize]) == 0
+ok   tdelete(ids[i as usize]) == 0
+ok   tdelete(ids[i as usize]) == 0
+ok   tdelete(ids[i as usize]) == 0
+ok   tdelete(ids[i as usize]) == 0
+ok   tdelete(ids[i as usize]) == 0
+PASSED
