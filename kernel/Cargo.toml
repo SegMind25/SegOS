@@ -18,3 +18,8 @@ ktest = []
 # No third-party crates: everything the kernel runs is in this repository.
 [dependencies]
 bootinfo = { path = "../bootinfo" }
+
+[lints.clippy]
+# Linux system calls take as many arguments as the interface says
+# (process_vm, clone, ...); an attribute on each would be noise.
+too_many_arguments = "allow"

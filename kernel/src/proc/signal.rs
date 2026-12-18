@@ -137,6 +137,8 @@ impl SigInfo {
     const SI_USER: i32 = 0;
     const SI_KERNEL: i32 = 0x80;
     const SI_TKILL: i32 = -6;
+    /// A POSIX timer (si_timerid and si_overrun in the first union).
+    const SI_TIMER: i32 = -2;
     const CLD_EXITED: i32 = 1;
     const CLD_KILLED: i32 = 2;
     const CLD_STOPPED: i32 = 5;
@@ -165,6 +167,20 @@ impl SigInfo {
             code: Self::SI_KERNEL,
             a: 0,
             b: 0,
+        }
+    }
+
+    /// A POSIX timer's signal: `si_timerid` is the timer, `si_value` its
+    /// `sigev_value`, and the number of expirations the signal swallowed
+    /// while it was pending in `si_overrun` (`si_timerid` and
+    /// `si_overrun` share the first eight bytes of the union, as Linux
+    /// lays them out).
+    pub fn timer(id: u32, sival: u64) -> Self {
+        Self {
+            errno: 0,
+            code: Self::SI_TIMER,
+            a: id as u64,
+            b: sival,
         }
     }
 
@@ -259,6 +275,23 @@ impl SigQueue {
         })
     }
 
+    /// A POSIX timer expired again while its signal is still pending
+    /// here: the signal is not queued a second time, it counts one more
+    /// overrun. Returns whether it was pending.
+    pub fn bump_overrun(&self, sig: i32) -> bool {
+        if self.pending.load(Ordering::Acquire) & bit(sig) == 0 {
+            return false;
+        }
+        let mut v = self.info.lock();
+        match v.iter_mut().find(|(s, _)| *s == sig) {
+            Some((_, info)) if info.code == SigInfo::SI_TIMER => {
+                info.a += 1 << 32;
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// Forgets the signals in `set`.
     pub fn discard(&self, set: u64) {
         self.pending.fetch_and(!set, Ordering::AcqRel);
@@ -330,9 +363,11 @@ impl UserThread {
                 ready.trailing_zeros() as i32 + 1
             };
             if let Some(i) = self.sig.q.take(sig) {
+                super::itimer::posix_delivered(&self.process, sig, &i);
                 return Some((sig, i));
             }
             if let Some(i) = self.process.shared_sig.take(sig) {
+                super::itimer::posix_delivered(&self.process, sig, &i);
                 return Some((sig, i));
             }
             // Another thread took a shared signal meanwhile: look again.

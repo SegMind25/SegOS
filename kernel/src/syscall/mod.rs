@@ -12,6 +12,7 @@ mod ipc;
 mod mem;
 mod net;
 mod process;
+mod timer;
 pub(crate) mod uring;
 
 use crate::abi::{AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_NOFOLLOW, Errno, KResult};
@@ -422,6 +423,12 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         228 => info::clock_gettime(ctx, a[0] as u32, a[1]),
         229 => info::clock_getres(ctx, a[0] as u32, a[1]),
         230 => info::clock_nanosleep(ctx, a[0] as u32, a[1] as u32, a[2], a[3]),
+        // POSIX timers.
+        222 => timer::create(ctx, a[0] as u32, a[1], a[2]),
+        223 => timer::settime(ctx, a[0], a[1] as u32, a[2], a[3]),
+        224 => timer::gettime(ctx, a[0], a[1]),
+        225 => timer::getoverrun(ctx, a[0]),
+        226 => timer::delete(ctx, a[0]),
         247 => process::waitid(ctx, a[0] as u32, a[1] as u32, a[2], a[3] as u32),
         257 => fs::openat(ctx, fd, a[1], a[2] as u32, a[3] as u32),
         258 => fs::mkdirat(ctx, fd, a[1], a[2] as u32),
