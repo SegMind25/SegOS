@@ -233,6 +233,17 @@ pub fn schedule() {
     let cur = slot.as_ref().expect("scheduler not running on this CPU");
     let idle = cpu.idle.get().unwrap();
     let cur_is_idle = Arc::ptr_eq(cur, idle);
+    // The slice the running user thread just finished belongs to it and
+    // to its process.
+    let now = crate::time::monotonic_ns();
+    if let Some(u) = cur.user() {
+        let start = u.run_start_ns.swap(0, Ordering::Relaxed);
+        if start != 0 {
+            let used = now.saturating_sub(start);
+            u.cpu_ns.fetch_add(used, Ordering::Relaxed);
+            u.process.cpu_ns.fetch_add(used, Ordering::Relaxed);
+        }
+    }
 
     let next = {
         let mut q = RUN_QUEUE.lock();
@@ -252,6 +263,9 @@ pub fn schedule() {
         if !cur_is_idle {
             cur.set_state(State::Running);
         }
+        if let Some(u) = cur.user() {
+            u.run_start_ns.store(now, Ordering::Relaxed);
+        }
         drop(next);
         if irq {
             x86::enable_interrupts();
@@ -266,6 +280,9 @@ pub fn schedule() {
     next.on_cpu.store(true, Ordering::Relaxed);
     if !Arc::ptr_eq(&next, idle) {
         next.set_state(State::Running);
+    }
+    if let Some(u) = next.user() {
+        u.run_start_ns.store(now, Ordering::Relaxed);
     }
     next.last_cpu.store(cpu.index, Ordering::Relaxed);
     let next_rsp = unsafe { *next.rsp.get() };

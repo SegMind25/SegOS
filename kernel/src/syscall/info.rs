@@ -75,15 +75,14 @@ const CLOCK_REALTIME_COARSE: u32 = 5;
 const CLOCK_MONOTONIC_COARSE: u32 = 6;
 const CLOCK_BOOTTIME: u32 = 7;
 
-fn now(clock: u32) -> KResult<u64> {
+fn now(ctx: &Ctx, clock: u32) -> KResult<u64> {
     match clock {
         CLOCK_REALTIME | CLOCK_REALTIME_COARSE => Ok(time::realtime_ns()),
         CLOCK_MONOTONIC | CLOCK_MONOTONIC_RAW | CLOCK_MONOTONIC_COARSE | CLOCK_BOOTTIME => {
             Ok(time::monotonic_ns())
         }
-        // No per-thread CPU accounting yet: wall time since boot is an
-        // upper bound.
-        CLOCK_PROCESS_CPUTIME_ID | CLOCK_THREAD_CPUTIME_ID => Ok(time::monotonic_ns()),
+        CLOCK_PROCESS_CPUTIME_ID => Ok(ctx.process().cpu_time_ns()),
+        CLOCK_THREAD_CPUTIME_ID => Ok(ctx.thread().cpu_time_ns()),
         _ => Err(Errno::EINVAL),
     }
 }
@@ -106,13 +105,13 @@ fn read_timespec(ctx: &Ctx, addr: u64) -> KResult<u64> {
 }
 
 pub fn clock_gettime(ctx: &Ctx, clock: u32, ts: u64) -> KResult<u64> {
-    let ns = now(clock)?;
+    let ns = now(ctx, clock)?;
     ctx.mm().write(ts, &timespec(ns))?;
     Ok(0)
 }
 
 pub fn clock_getres(ctx: &Ctx, clock: u32, ts: u64) -> KResult<u64> {
-    now(clock)?;
+    now(ctx, clock)?;
     if ts != 0 {
         ctx.mm().write(ts, &timespec(1))?;
     }
@@ -156,11 +155,11 @@ pub fn nanosleep(ctx: &Ctx, req: u64, rem: u64) -> KResult<u64> {
 
 pub fn clock_nanosleep(ctx: &Ctx, clock: u32, flags: u32, req: u64, rem: u64) -> KResult<u64> {
     const TIMER_ABSTIME: u32 = 1;
-    if matches!(clock, CLOCK_THREAD_CPUTIME_ID) {
+    if matches!(clock, CLOCK_PROCESS_CPUTIME_ID | CLOCK_THREAD_CPUTIME_ID) {
         return Err(Errno::EINVAL);
     }
     let ns = read_timespec(ctx, req)?;
-    let current = now(clock)?;
+    let current = now(ctx, clock)?;
     let wait = if flags & TIMER_ABSTIME != 0 {
         ns.saturating_sub(current)
     } else {
@@ -225,9 +224,24 @@ pub fn prlimit64(ctx: &Ctx, pid: u32, resource: u32, _new: u64, old: u64) -> KRe
     Ok(0)
 }
 
-pub fn getrusage(ctx: &Ctx, out: u64) -> KResult<u64> {
-    // struct rusage: 2 timevals and 14 longs, all zero for now.
-    ctx.mm().copy_to(out, &[0u8; 144])?;
+pub fn getrusage(ctx: &Ctx, who: i32, out: u64) -> KResult<u64> {
+    const RUSAGE_CHILDREN: i32 = -1;
+    const RUSAGE_SELF: i32 = 0;
+    const RUSAGE_THREAD: i32 = 1;
+    let ns = match who {
+        RUSAGE_SELF => ctx.process().cpu_time_ns(),
+        RUSAGE_THREAD => ctx.thread().cpu_time_ns(),
+        // Wait4 does not report a reaped child's CPU time yet.
+        RUSAGE_CHILDREN => 0,
+        _ => return Err(Errno::EINVAL),
+    };
+    // struct rusage: ru_utime, ru_stime (two timevals), then 14 longs.
+    // All CPU time is counted as user time; the kernel has no separate
+    // system-time counter.
+    let mut ru = [0i64; 18];
+    ru[0] = (ns / NS_PER_SEC) as i64;
+    ru[1] = ((ns % NS_PER_SEC) / 1000) as i64;
+    ctx.mm().write(out, &ru)?;
     Ok(0)
 }
 

@@ -1,0 +1,27 @@
+# clock_gettime: CPU clocks start at zero
+ok   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut thread0) == 0
+ok   clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &mut proc0) == 0
+ok   thread0[0] == 0
+ok   proc0[0] == 0
+# CPU time grows while the program runs
+ok   clock_gettime(CLOCK_THREAD_CPUTIME_ID, &mut thread1) == 0
+ok   clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &mut proc1) == 0
+ok   ns(&thread1) > ns(&thread0)
+ok   ns(&proc1) > ns(&proc0)
+ok   ns(&proc1) >= ns(&thread1)
+ok   ns(&thread1) >= 10_000_000
+# clock_getres
+ok   clock_getres(CLOCK_THREAD_CPUTIME_ID, &mut res) == 0
+ok   ns(&res) > 0
+# getrusage
+ok   getrusage(RUSAGE_THREAD, &mut thread_ru) == 0
+ok   ru_ns(&thread_ru) > 0
+ok   getrusage(RUSAGE_SELF, &mut self_ru) == 0
+ok   ru_ns(&self_ru) >= ru_ns(&thread_ru)
+ok   getrusage(RUSAGE_CHILDREN, &mut child_ru) == 0
+ok   ru_ns(&child_ru) == 0
+# bad arguments
+ok   clock_gettime(99, &mut res) == -1 && errno() == EINVAL
+ok   clock_getres(99, &mut res) == -1 && errno() == EINVAL
+ok   getrusage(99, &mut res_placeholder()) == -1 && errno() == EINVAL
+PASSED

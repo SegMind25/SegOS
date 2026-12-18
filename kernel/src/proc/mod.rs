@@ -116,6 +116,8 @@ pub struct Process {
     pub(crate) shared_sig: signal::SigQueue,
     /// Monotonic ns at creation (for /proc).
     pub start_ns: u64,
+    /// CPU time (ns) of every thread so far, added as each one runs.
+    pub cpu_ns: AtomicU64,
     /// A debugging aid: log this process's failing system calls (1) or
     /// all of them (2). Set by `SEGOS_STRACE=1` or `=2` in the
     /// environment of `execve`; children inherit it.
@@ -242,6 +244,10 @@ pub struct UserThread {
     /// as `sched_setscheduler` set them. (The scheduler treats every
     /// thread alike; programs read back what they set.)
     pub sched: AtomicU64,
+    /// CPU time (ns) this thread has used (finished slices).
+    pub cpu_ns: AtomicU64,
+    /// Monotonic ns when this thread last went on a CPU; 0 while off it.
+    pub(crate) run_start_ns: AtomicU64,
     /// A thread's own name (`PR_SET_NAME` in a thread other than the
     /// main one); None: the process's.
     pub comm: SpinLock<Option<String>>,
@@ -277,6 +283,18 @@ impl UserThread {
     /// The address space, unless the thread has exited and let it go.
     pub fn try_mm(&self) -> Option<Arc<AddressSpace>> {
         self.mm.lock().clone()
+    }
+
+    /// CPU time (ns) this thread has used, including the current slice
+    /// if it is running.
+    pub fn cpu_time_ns(&self) -> u64 {
+        let base = self.cpu_ns.load(Ordering::Relaxed);
+        let start = self.run_start_ns.load(Ordering::Relaxed);
+        if start != 0 {
+            base.saturating_add(crate::time::monotonic_ns().saturating_sub(start))
+        } else {
+            base
+        }
     }
 
     /// Makes the thread exit with wait status `status` when the current
@@ -422,6 +440,22 @@ impl Process {
     pub fn root(&self) -> Option<Arc<dyn Inode>> {
         self.fs().root.lock().clone()
     }
+
+    /// CPU time (ns) of the process: every thread, including the slices
+    /// the running threads are using right now.
+    pub fn cpu_time_ns(&self) -> u64 {
+        let now = crate::time::monotonic_ns();
+        let mut total = self.cpu_ns.load(Ordering::Relaxed);
+        for t in self.threads() {
+            if let Some(u) = t.user() {
+                let start = u.run_start_ns.load(Ordering::Relaxed);
+                if start != 0 {
+                    total = total.saturating_add(now.saturating_sub(start));
+                }
+            }
+        }
+        total
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -471,6 +505,7 @@ fn new_process(
         group_exit: AtomicI32::new(NO_EXIT),
         shared_sig: signal::SigQueue::default(),
         start_ns: crate::time::monotonic_ns(),
+        cpu_ns: AtomicU64::new(0),
         trace: AtomicU32::new(0),
         tracees: SpinLock::new(Vec::new()),
         cgroup: SpinLock::new(crate::fs::cgroup::root()),
@@ -494,6 +529,8 @@ fn new_thread(process: Arc<Process>, mm: Arc<AddressSpace>) -> UserThread {
         vfork_done: SpinLock::new(None),
         thread_only: AtomicBool::new(false),
         sched: AtomicU64::new(0),
+        cpu_ns: AtomicU64::new(0),
+        run_start_ns: AtomicU64::new(0),
         comm: SpinLock::new(None),
         seccomp_mode: AtomicU32::new(seccomp::MODE_DISABLED),
         seccomp: SpinLock::new(None),

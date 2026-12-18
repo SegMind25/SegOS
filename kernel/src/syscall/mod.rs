@@ -317,7 +317,7 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         161 => fs::chroot(ctx, a[0]),
         96 => info::gettimeofday(ctx, a[0]),
         97 => info::getrlimit(ctx, a[0] as u32, a[1]),
-        98 => info::getrusage(ctx, a[1]),
+        98 => info::getrusage(ctx, a[0] as i32, a[1]),
         99 => info::sysinfo(ctx, a[0]),
         // ioprio_set(which, who, ioprio): accepted (one disk queue, no
         // priorities); ioprio_get: what Linux reports for a task that set

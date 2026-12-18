@@ -810,13 +810,14 @@ fn state_char(p: &Process) -> char {
 
 fn pid_stat(p: &Process, ns: &PidNs) -> String {
     let start = p.start_ns / 10_000_000;
+    let utime = p.cpu_time_ns() / 10_000_000;
     let tty = p.ctty.lock().as_ref().map_or(0, |t| t.rdev());
     let vsize: u64 = p
         .thread()
         .and_then(|t| t.user().map(|u| u.mm()))
         .map_or(0, |mm| mm.regions().iter().map(|v| v.end - v.start).sum());
     format!(
-        "{} ({}) {} {} {} {} {tty} -1 4194304 0 0 0 0 0 0 0 0 20 0 {threads} 0 {start} {vsize} 0 \
+        "{} ({}) {} {} {} {} {tty} -1 4194304 0 0 0 0 {utime} 0 0 0 20 0 {threads} 0 {start} {vsize} 0 \
          18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
         ns.nr(p.pid),
         p.name.lock().as_str(),
