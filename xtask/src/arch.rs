@@ -28,6 +28,7 @@
 
 use crate::root;
 use std::collections::{BTreeMap, BTreeSet};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
@@ -289,9 +290,48 @@ fn extract(tarball: &Path, tree: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// The owners the tarball gives its files (`path` -> uid, gid), for a
-/// build that could not give them (not running as root).
-fn owners(tarball: &Path) -> Result<Vec<(String, u32, u32)>, String> {
+/// An entry's owner and permission bits, from the tarball's listing.
+struct Owner {
+    path: String,
+    uid: u32,
+    gid: u32,
+    mode: u32,
+}
+
+/// The permission bits of a tar listing mode string (`drwxr-xr-x`).
+fn parse_mode(text: &str) -> u32 {
+    let b = text.as_bytes();
+    let kind = match b.first() {
+        Some(b'-') => 0o100000,
+        Some(b'd') => 0o040000,
+        Some(b'l') => 0o120000,
+        Some(b'c') => 0o020000,
+        Some(b'b') => 0o060000,
+        Some(b'p') => 0o010000,
+        Some(b's') => 0o140000,
+        _ => 0,
+    };
+    let mut mode = kind;
+    for i in 1..=9 {
+        if b.get(i).is_some_and(|&c| c != b'-') {
+            mode |= 1 << (9 - i);
+        }
+    }
+    if matches!(b.get(3), Some(b's' | b'S')) {
+        mode |= 0o4000;
+    }
+    if matches!(b.get(6), Some(b's' | b'S')) {
+        mode |= 0o2000;
+    }
+    if matches!(b.get(9), Some(b't' | b'T')) {
+        mode |= 0o1000;
+    }
+    mode
+}
+
+/// The owners and modes the tarball gives its files, for a build that
+/// could not give them (not running as root).
+fn owners(tarball: &Path) -> Result<Vec<Owner>, String> {
     let list = run(Command::new("tar")
         .args(["--zstd", "-tvf"])
         .arg(tarball)
@@ -299,7 +339,7 @@ fn owners(tarball: &Path) -> Result<Vec<(String, u32, u32)>, String> {
     let mut out = Vec::new();
     for line in list.lines() {
         let mut f = line.split_whitespace();
-        let (Some(_mode), Some(ids), Some(_size), Some(_date), Some(_time)) =
+        let (Some(mode), Some(ids), Some(_size), Some(_date), Some(_time)) =
             (f.next(), f.next(), f.next(), f.next(), f.next())
         else {
             continue;
@@ -321,15 +361,16 @@ fn owners(tarball: &Path) -> Result<Vec<(String, u32, u32)>, String> {
         let (Ok(u), Ok(g)) = (u.parse(), g.parse()) else {
             continue;
         };
-        out.push((
-            if rel.is_empty() {
+        out.push(Owner {
+            path: if rel.is_empty() {
                 "/".into()
             } else {
                 rel.into()
             },
-            u,
-            g,
-        ));
+            uid: u,
+            gid: g,
+            mode: parse_mode(mode),
+        });
     }
     Ok(out)
 }
@@ -623,6 +664,32 @@ pub fn prepare(www: &Path, ca: &[u8]) -> Result<Option<Arch>, String> {
         Some(bin) => aur(www, bin)?,
         None => eprintln!("xtask: no Go to build yay with: the yay steps are skipped"),
     }
+    // Unprivileged, an unreadable file (for example dbus-daemon-launch-helper
+    // is ---s--x---) cannot be copied by mke2fs. Make it readable for the
+    // copy, then restore the mode and owner in the image (debugfs edits the
+    // image's inodes).
+    let uid = run(Command::new("id").arg("-u"))?;
+    let unprivileged = uid.trim() != "0";
+    let entries = if unprivileged {
+        Some(owners(&tarball)?)
+    } else {
+        None
+    };
+    if let Some(entries) = &entries {
+        for e in entries {
+            if e.mode & 0o170000 == 0o100000 && e.mode & 0o400 == 0 && e.path != "/" {
+                let p = tree.join(e.path.trim_start_matches('/'));
+                let meta = std::fs::symlink_metadata(&p)
+                    .map_err(|err| format!("{}: {err}", p.display()))?;
+                if meta.file_type().is_file() {
+                    let mut perm = meta.permissions();
+                    perm.set_mode(perm.mode() | 0o400);
+                    std::fs::set_permissions(&p, perm)
+                        .map_err(|err| format!("{}: {err}", p.display()))?;
+                }
+            }
+        }
+    }
     // Room for base-devel and git, and the builds.
     let image = root().join("target/arch.img");
     let _ = std::fs::remove_file(&image);
@@ -631,13 +698,17 @@ pub fn prepare(www: &Path, ca: &[u8]) -> Result<Option<Arch>, String> {
         .arg(&tree)
         .arg(&image)
         .arg("3G"))?;
-    // Unprivileged, the files are the builder's: give them the tarball's
-    // owners (debugfs edits the image's inodes).
-    let uid = run(Command::new("id").arg("-u"))?;
-    if uid.trim() != "0" {
+    if let Some(entries) = &entries {
         let mut script = String::new();
-        for (path, u, g) in owners(&tarball)? {
-            script.push_str(&format!("sif \"{path}\" uid {u}\nsif \"{path}\" gid {g}\n"));
+        for e in entries {
+            let path = &e.path;
+            script.push_str(&format!(
+                "sif \"{path}\" uid {}\nsif \"{path}\" gid {}\n",
+                e.uid, e.gid
+            ));
+            if e.mode & 0o170000 == 0o100000 && e.mode & 0o400 == 0 && path != "/" {
+                script.push_str(&format!("sif \"{path}\" mode 0{:o}\n", e.mode));
+            }
         }
         let file = cache().join("owners.debugfs");
         std::fs::write(&file, script).map_err(|e| e.to_string())?;
