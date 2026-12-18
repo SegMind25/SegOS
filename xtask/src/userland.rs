@@ -181,7 +181,7 @@ fn busybox() -> Result<PathBuf, String> {
 /// Where BusyBox installs each applet ("bin/ls", "usr/bin/wc", ...), as
 /// `busybox --list-full` says; run on this machine when it can be.
 fn applets(busybox: &Path) -> Vec<String> {
-    let out = if cfg!(target_os = "linux") && cfg!(target_arch = "x86_64") {
+    let out = if cfg!(target_os = "linux") && cfg!(target_arch == "x86_64") {
         Command::new(busybox).arg("--list-full").output().ok()
     } else {
         None
@@ -421,7 +421,7 @@ fn contents(u: &Userland) -> Result<(Vec<cpio::Entry>, Vec<String>), String> {
 /// behaviour, not what SegOS happens to do. Scripts run with the same
 /// BusyBox SegOS gets, its applets first on PATH.
 pub fn check_on_host(u: &Userland) -> Result<(), String> {
-    if !(cfg!(target_os = "linux") && cfg!(target_arch) == "x86_64") {
+    if !(cfg!(target_os = "linux") && cfg!(target_arch == "x86_64")) {
         println!("xtask: not on x86-64 Linux, skipping the host run of the userland tests");
         return Ok(());
     }
