@@ -40,7 +40,7 @@ commands:
 options:
   --release        optimised build
   --headless       no QEMU window (run)
-  --kernel <ELF>   put this kernel in the image instead of building segkernel
+  --kernel <ELF>   put this in the image instead of building segkernel
 
 environment:
   OVMF      path to OVMF.fd (default /usr/share/ovmf/OVMF.fd)
@@ -952,7 +952,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ("echo SEGOS-$((6 * 7))-OK", "SEGOS-42-OK"),
         (
             "ls /tests | grep expected | wc -l | sed 's/^/COUNT=/'",
-            "COUNT=18",
+            "COUNT=19",
         ),
         ("hello | tr a-z A-Z", "HELLO, WORLD!"),
         ("cat /proc/self/comm | tr a-z A-Z", "CAT"),
