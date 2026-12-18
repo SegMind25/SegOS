@@ -116,21 +116,23 @@ pub fn init_bsp() {
         per_10ms as u64 * 16 * 100 / 1_000_000,
         HZ
     );
-    start_timer();
+    start_timer(0);
 }
 
 /// Application processors: the mapping already exists.
 pub fn init_ap() {
     enable_this_cpu();
-    start_timer();
+    start_timer(super::percpu::this_cpu().index as usize);
 }
 
-fn start_timer() {
+/// Programs this CPU's timer. `cpu` is passed in: the bootstrap CPU calls
+/// this before its per-CPU data is set up.
+fn start_timer(cpu: usize) {
     write(REG_TIMER_DIVIDE, DIVIDE_BY_16);
     write(REG_LVT_TIMER, TIMER_VECTOR as u32 | TIMER_PERIODIC);
     let count = COUNTS_PER_TICK.load(Ordering::Relaxed);
     write(REG_TIMER_INIT, count);
-    if let Some(p) = PROGRAMMED.get(super::percpu::this_cpu().index as usize) {
+    if let Some(p) = PROGRAMMED.get(cpu) {
         p.store(count, Ordering::Relaxed);
     }
 }

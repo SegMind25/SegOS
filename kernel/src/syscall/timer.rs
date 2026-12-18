@@ -37,14 +37,16 @@ fn write_itimerspec(ctx: &Ctx, at: u64, (interval, value): (u64, u64)) -> KResul
 
 pub fn settime(ctx: &Ctx, timerid: u64, flags: u32, new: u64, old: u64) -> KResult<u64> {
     let (interval, value) = read_itimerspec(ctx, new)?;
-    let previous = itimer::posix_set(ctx.process(), timerid, flags, value, interval)?;
-    write_itimerspec(ctx, old, previous)?;
+    // `posix_set` returns (time left, interval); the struct is the other way.
+    let (left, interval) = itimer::posix_set(ctx.process(), timerid, flags, value, interval)?;
+    write_itimerspec(ctx, old, (interval, left))?;
     Ok(0)
 }
 
 pub fn gettime(ctx: &Ctx, timerid: u64, cur: u64) -> KResult<u64> {
-    let v = itimer::posix_get(ctx.process(), timerid)?;
-    write_itimerspec(ctx, cur, v)?;
+    // `posix_get` returns (time left, interval); the struct is the other way.
+    let (left, interval) = itimer::posix_get(ctx.process(), timerid)?;
+    write_itimerspec(ctx, cur, (interval, left))?;
     Ok(0)
 }
 
