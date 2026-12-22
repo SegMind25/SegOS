@@ -548,10 +548,12 @@ pub fn kick(u: &UserThread) {
 /// For `wait4` in tracer `me`: a stop or exit of a tracee matching
 /// `matches` (by tid and process, None once its task is gone) not yet
 /// reported. Returns (tid in the
-/// caller's namespace, wait status), or whether any tracee matched.
+/// caller's namespace, wait status), or whether any tracee matched. With
+/// `peek` it can be waited for again.
 pub fn wait_tracees(
     me: &Process,
     matches: &dyn Fn(u32, Option<&Process>) -> bool,
+    peek: bool,
 ) -> Result<(u32, i32), bool> {
     let mut found = false;
     let mut list = me.tracees.lock();
@@ -570,14 +572,14 @@ pub fn wait_tracees(
         found = true;
         let mut st = l.st.lock();
         if let Some(status) = st.exited {
-            gone = Some(i);
+            gone = (!peek).then_some(i);
             out = Some((me.pid_ns.nr(l.tid), status));
             break;
         }
         if let Some(s) = st.stop.as_mut()
             && !s.reported
         {
-            s.reported = true;
+            s.reported = !peek;
             out = Some((me.pid_ns.nr(l.tid), s.status));
             break;
         }
@@ -591,7 +593,7 @@ pub fn wait_tracees(
             let st = l.st.lock();
             if let Some(status) = st.exited {
                 found = true;
-                gone = Some(i);
+                gone = (!peek).then_some(i);
                 out = Some((me.pid_ns.nr(l.tid), status));
                 break;
             }

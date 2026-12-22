@@ -15,9 +15,11 @@
 #include <string.h>
 #include <sys/epoll.h>
 #include <sys/mman.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 extern char **environ;
@@ -63,6 +65,58 @@ static void fork_wait(void)
 	}
 	CHECK(waitpid(p, &st, WNOHANG) == 0);
 	CHECK(waitpid(p, &st, 0) == p && WIFEXITED(st));
+}
+
+/* waitid: what it reports, and WNOWAIT, which only looks (Go's way to
+ * wait for a child: look first, then reap). */
+static void wait_id(void)
+{
+	siginfo_t si;
+	int st;
+	struct rusage ru;
+
+	printf("# waitid\n");
+	fflush(stdout);
+	pid_t p = fork();
+	if (p == 0)
+		_exit(7);
+	for (int i = 0; i < 2; i++) {
+		memset(&si, 0, sizeof si);
+		CHECK(waitid(P_PID, p, &si, WEXITED | WNOWAIT) == 0 && si.si_pid == p);
+		CHECK(si.si_signo == SIGCHLD && si.si_code == CLD_EXITED && si.si_status == 7);
+	}
+	CHECK(waitid(P_PID, p, &si, WSTOPPED | WNOHANG) == -1 && errno == ECHILD);
+	CHECK(waitpid(p, &st, 0) == p && WEXITSTATUS(st) == 7);
+	CHECK(waitid(P_PID, p, &si, WEXITED | WNOWAIT) == -1 && errno == ECHILD);
+
+	p = fork();
+	if (p == 0)
+		for (;;)
+			pause();
+	CHECK(waitid(P_PID, p, &si, WEXITED | WNOHANG) == 0 && si.si_pid == 0);
+	kill(p, SIGSTOP);
+	CHECK(waitid(P_PID, p, &si, WSTOPPED | WNOWAIT) == 0 && si.si_code == CLD_STOPPED);
+	CHECK(waitid(P_PID, p, &si, WSTOPPED) == 0 && si.si_status == SIGSTOP);
+	CHECK(waitid(P_PID, p, &si, WSTOPPED | WNOHANG) == 0 && si.si_pid == 0);
+	kill(p, SIGCONT);
+	CHECK(waitid(P_PID, p, &si, WCONTINUED | WNOWAIT) == 0 && si.si_code == CLD_CONTINUED);
+	CHECK(waitid(P_ALL, 0, &si, WCONTINUED) == 0 && si.si_status == SIGCONT);
+	kill(p, SIGKILL);
+	CHECK(waitid(P_PGID, 0, &si, WEXITED) == 0 && si.si_code == CLD_KILLED && si.si_status == SIGKILL);
+	CHECK(waitid(P_PID, 0, &si, WEXITED) == -1 && errno == EINVAL);
+	CHECK(waitid(P_ALL, 0, &si, WNOHANG) == -1 && errno == EINVAL);
+
+	/* A child's CPU time, and the sum over those reaped. */
+	p = fork();
+	if (p == 0) {
+		while (clock() < CLOCKS_PER_SEC / 20)
+			;
+		_exit(0);
+	}
+	CHECK(wait4(p, &st, 0, &ru) == p);
+	CHECK(ru.ru_utime.tv_sec * 1000000 + ru.ru_utime.tv_usec +
+	      ru.ru_stime.tv_sec * 1000000 + ru.ru_stime.tv_usec >= 40000);
+	CHECK(getrusage(RUSAGE_CHILDREN, &ru) == 0 && ru.ru_utime.tv_usec + ru.ru_stime.tv_usec > 0);
 }
 
 static int global = 1;
@@ -490,6 +544,7 @@ int main(int argc, char **argv)
 	if (argc > 2 && strcmp(argv[1], "closed") == 0)
 		return fcntl(atoi(argv[2]), F_GETFD) == -1 && errno == EBADF ? 43 : 1;
 	fork_wait();
+	wait_id();
 	cow();
 	pipes();
 	signals();

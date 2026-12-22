@@ -72,6 +72,19 @@ ok   pthread_mutex_unlock(&robust) == 0
 ok   pthread_mutex_lock(&robust) == 0
 ok   pthread_mutex_unlock(&robust) == 0
 ok   syscall(SYS_get_robust_list, 0, &head, &len) == 0 && len == 3 * sizeof(long)
+# alternate signal stack
+ok   stack_flags() == SS_DISABLE
+ok   sigaltstack(&st, NULL) == 0 && stack_flags() == 0
+ok   pthread_join(t, &flags) == 0 && flags == (void *)SS_DISABLE
+ok   status_of(p) == 0
+ok   handler_on && in_handler.ss_flags == SS_ONSTACK && in_frame.ss_sp == alt[0]
+ok   sigaltstack(&st, NULL) == 0 && stack_flags() == (int)SS_AUTODISARM
+ok   handler_on && in_handler.ss_flags == SS_DISABLE
+ok   stack_flags() == (int)SS_AUTODISARM
+ok   sigaltstack(NULL, &got) == 0 && got.ss_sp == alt[0]
+ok   sigaltstack(&st, NULL) == -1 && errno == EINVAL
+ok   sigaltstack(&st, NULL) == -1 && errno == ENOMEM
+ok   sigaltstack(&st, &got) == 0 && got.ss_flags == 0 && stack_flags() == SS_DISABLE
 # proc and exec
 ok   threads_in_status() == 4
 ok   task_entries() == 4

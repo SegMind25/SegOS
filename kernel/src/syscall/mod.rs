@@ -432,7 +432,7 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         224 => timer::gettime(ctx, a[0], a[1]),
         225 => timer::getoverrun(ctx, a[0]),
         226 => timer::delete(ctx, a[0]),
-        247 => process::waitid(ctx, a[0] as u32, a[1] as u32, a[2], a[3] as u32),
+        247 => process::waitid(ctx, a[0] as u32, a[1] as u32, a[2], a[3] as u32, a[4]),
         257 => fs::openat(ctx, fd, a[1], a[2] as u32, a[3] as u32),
         258 => fs::mkdirat(ctx, fd, a[1], a[2] as u32),
         262 => fs::stat_path(ctx, fd, a[1], a[2], a[3] as u32),

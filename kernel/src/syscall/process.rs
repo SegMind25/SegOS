@@ -172,15 +172,15 @@ pub fn wait4(ctx: &Ctx, pid: i32, status: u64, options: u32, rusage: u64) -> KRe
     if options & !(WNOHANG | WUNTRACED | WCONTINUED | 0xe000_0000) != 0 {
         return Err(Errno::EINVAL);
     }
-    match proc::wait(ctx.process(), pid, options)? {
-        Some((pid, st)) => {
+    match proc::wait(ctx.process(), pid, options | WEXITED)? {
+        Some(w) => {
             if status != 0 {
-                ctx.mm().write(status, &st)?;
+                ctx.mm().write(status, &w.status)?;
             }
             if rusage != 0 {
-                ctx.mm().copy_to(rusage, &[0u8; 144])?;
+                ctx.mm().write(rusage, &super::info::rusage(w.cpu_ns))?;
             }
-            Ok(pid as u64)
+            Ok(w.pid as u64)
         }
         None => Ok(0),
     }
@@ -227,16 +227,29 @@ pub fn pidfd_send_signal(ctx: &Ctx, pidfd: i32, sig: i32, _info: u64, flags: u32
 }
 
 /// `waitid(idtype, id, infop, options)`.
-pub fn waitid(ctx: &Ctx, idtype: u32, id: u32, infop: u64, options: u32) -> KResult<u64> {
+pub fn waitid(
+    ctx: &Ctx,
+    idtype: u32,
+    id: u32,
+    infop: u64,
+    options: u32,
+    rusage: u64,
+) -> KResult<u64> {
+    use wait_flags::*;
     const P_ALL: u32 = 0;
     const P_PID: u32 = 1;
     const P_PGID: u32 = 2;
     const P_PIDFD: u32 = 3;
-    const WSTOPPED: u32 = 2;
-    const WEXITED: u32 = 4;
+    // (WSTOPPED is WUNTRACED.)
+    let events = WEXITED | WUNTRACED | WCONTINUED;
+    if options & !(events | WNOHANG | WNOWAIT | 0xe000_0000) != 0 || options & events == 0 {
+        return Err(Errno::EINVAL);
+    }
     let pid = match idtype {
         P_ALL => -1,
+        P_PID if id as i32 <= 0 => return Err(Errno::EINVAL),
         P_PID => id as i32,
+        P_PGID if (id as i32) < 0 => return Err(Errno::EINVAL),
         P_PGID => -(id as i32),
         P_PIDFD => {
             let f = ctx.process().files.lock().get(id as i32)?;
@@ -245,16 +258,9 @@ pub fn waitid(ctx: &Ctx, idtype: u32, id: u32, infop: u64, options: u32) -> KRes
         }
         _ => return Err(Errno::EINVAL),
     };
-    if options & (WEXITED | WSTOPPED | wait_flags::WCONTINUED) == 0 {
-        return Err(Errno::EINVAL);
-    }
-    let mut opts = options & (wait_flags::WNOHANG | wait_flags::WCONTINUED);
-    if options & WSTOPPED != 0 {
-        opts |= wait_flags::WUNTRACED;
-    }
     let mut info = [0u8; 128];
-    if let Some((cpid, st)) = proc::wait(ctx.process(), pid, opts)? {
-        let (code, value): (i32, i32) = match st {
+    if let Some(w) = proc::wait(ctx.process(), pid, options)? {
+        let (code, value): (i32, i32) = match w.status {
             0xffff => (6, signo::SIGCONT),                 // CLD_CONTINUED
             s if s & 0xff == 0x7f => (5, (s >> 8) & 0xff), // CLD_STOPPED
             s if s & 0x7f == 0 => (1, (s >> 8) & 0xff),    // CLD_EXITED
@@ -262,8 +268,11 @@ pub fn waitid(ctx: &Ctx, idtype: u32, id: u32, infop: u64, options: u32) -> KRes
         };
         info[0..4].copy_from_slice(&signo::SIGCHLD.to_le_bytes());
         info[8..12].copy_from_slice(&code.to_le_bytes());
-        info[16..20].copy_from_slice(&cpid.to_le_bytes());
+        info[16..20].copy_from_slice(&w.pid.to_le_bytes());
         info[24..28].copy_from_slice(&value.to_le_bytes());
+        if rusage != 0 {
+            ctx.mm().write(rusage, &super::info::rusage(w.cpu_ns))?;
+        }
     }
     if infop != 0 {
         ctx.mm().copy_to(infop, &info)?;

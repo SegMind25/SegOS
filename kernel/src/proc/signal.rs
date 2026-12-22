@@ -17,6 +17,7 @@ use super::{Process, UserThread, continue_process, stop_self};
 use crate::abi::{Errno, KResult};
 use crate::hal::idt::TrapFrame;
 use crate::hal::x86::{self, FxArea};
+use crate::mm::vm::AddressSpace;
 use crate::sync::SpinLock;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
@@ -308,17 +309,76 @@ pub struct ThreadSignals {
     /// The mask to restore after `sigsuspend`, if one is in progress.
     saved_mask: AtomicU64,
     has_saved: AtomicBool,
-    /// sigaltstack: (sp, size, flags).
-    pub altstack: SpinLock<(u64, u64, u32)>,
+    pub altstack: SpinLock<AltStack>,
+}
+
+/// `sigaltstack`: where handlers with SA_ONSTACK run.
+#[derive(Clone, Copy)]
+pub struct AltStack {
+    sp: u64,
+    size: u64,
+    /// SS_DISABLE, SS_AUTODISARM or neither.
+    flags: u32,
+}
+
+impl core::default::Default for AltStack {
+    fn default() -> Self {
+        Self::NONE
+    }
+}
+
+impl AltStack {
+    pub const NONE: Self = Self {
+        sp: 0,
+        size: 0,
+        flags: SS_DISABLE,
+    };
+
+    /// Whether `rsp` is on it. (One that disarms itself is not in use
+    /// while a handler runs.)
+    fn holds(&self, rsp: u64) -> bool {
+        self.flags == 0 && rsp > self.sp && rsp - self.sp <= self.size
+    }
+
+    /// As `stack_t`, with the flags a program running at `rsp` sees.
+    fn to_words(self, rsp: u64) -> [u64; 3] {
+        let on = if self.holds(rsp) { SS_ONSTACK } else { 0 };
+        [self.sp, (self.flags | on) as u64, self.size]
+    }
+
+    /// Sets it from a `stack_t`, as `sigaltstack` at `rsp`.
+    fn set(&mut self, [sp, flags, size]: [u64; 3], rsp: u64) -> KResult<()> {
+        if self.holds(rsp) {
+            return Err(Errno::EPERM);
+        }
+        let flags = flags as u32;
+        *self = match flags & !SS_AUTODISARM {
+            SS_DISABLE => Self {
+                flags,
+                ..Self::NONE
+            },
+            0 | SS_ONSTACK if size < 2048 => return Err(Errno::ENOMEM),
+            0 | SS_ONSTACK => Self {
+                sp,
+                size,
+                flags: flags & SS_AUTODISARM,
+            },
+            _ => return Err(Errno::EINVAL),
+        };
+        Ok(())
+    }
 }
 
 impl ThreadSignals {
-    /// What a `fork` child starts with: the mask and alternate stack, no
+    /// What a new process's thread starts with: the mask and (unless it
+    /// shares memory with a running parent) the alternate stack, no
     /// pending signals.
-    pub fn inherit(&self, from: &ThreadSignals) {
+    pub fn inherit(&self, from: &ThreadSignals, stack: bool) {
         self.mask
             .store(from.mask.load(Ordering::Relaxed), Ordering::Relaxed);
-        *self.altstack.lock() = *from.altstack.lock();
+        if stack {
+            *self.altstack.lock() = *from.altstack.lock();
+        }
     }
 
     pub fn set_mask(&self, mask: u64) {
@@ -518,6 +578,7 @@ const EFLAGS_TF: u64 = 1 << 8;
 const FIX_EFLAGS: u64 = 0x50dd5;
 const SS_ONSTACK: u32 = 1;
 const SS_DISABLE: u32 = 2;
+const SS_AUTODISARM: u32 = 1 << 31;
 
 /// Layout of the frame (struct rt_sigframe): the return address (the
 /// handler's `ret` goes to `sa_restorer`), `struct ucontext`, `siginfo`.
@@ -561,14 +622,10 @@ fn setup_frame(
         return Err(Errno::EFAULT);
     }
     let mm = u.mm();
-    let (ss_sp, ss_size, ss_flags) = *u.sig.altstack.lock();
-    let on_alt = ss_flags & SS_DISABLE == 0
-        && ss_size != 0
-        && frame.rsp > ss_sp
-        && frame.rsp <= ss_sp + ss_size;
+    let alt = *u.sig.altstack.lock();
     let mut sp =
-        if act.flags & SA_ONSTACK != 0 && ss_flags & SS_DISABLE == 0 && ss_size != 0 && !on_alt {
-            ss_sp + ss_size
+        if act.flags & SA_ONSTACK != 0 && alt.flags & SS_DISABLE == 0 && !alt.holds(frame.rsp) {
+            alt.sp + alt.size
         } else {
             frame.rsp - 128 // the red zone below rsp belongs to the interrupted code
         };
@@ -590,15 +647,17 @@ fn setup_frame(
     bytes.extend_from_slice(&act.restorer.to_le_bytes());
     bytes.extend_from_slice(&0u64.to_le_bytes()); // uc_flags
     bytes.extend_from_slice(&0u64.to_le_bytes()); // uc_link
-    bytes.extend_from_slice(&ss_sp.to_le_bytes()); // uc_stack
-    let cur_flags = if on_alt { SS_ONSTACK } else { ss_flags };
-    bytes.extend_from_slice(&(cur_flags as u64).to_le_bytes());
-    bytes.extend_from_slice(&ss_size.to_le_bytes());
+    for w in alt.to_words(frame.rsp) {
+        bytes.extend_from_slice(&w.to_le_bytes()); // uc_stack
+    }
     bytes.extend_from_slice(&sigcontext(frame, old_mask, fpstate));
     bytes.extend_from_slice(&old_mask.to_le_bytes()); // uc_sigmask
     bytes.extend_from_slice(&info.to_bytes(sig));
     debug_assert_eq!(bytes.len() as u64, FRAME_SIZE);
     mm.copy_to(sp, &bytes)?;
+    if alt.flags & SS_AUTODISARM != 0 {
+        *u.sig.altstack.lock() = AltStack::NONE;
+    }
 
     frame.rip = act.handler;
     frame.rsp = sp;
@@ -626,6 +685,13 @@ pub fn sigreturn(u: &UserThread, frame: &mut TrapFrame) -> KResult<u64> {
     let mut sc = [0u8; SIGCONTEXT_SIZE as usize];
     mm.copy_from(uc + UC_MCONTEXT, &mut sc)?;
     let mask: u64 = mm.read(uc + UC_SIGMASK)?;
+    // The alternate stack: puts back one that disarmed itself, and (as on
+    // Linux) fails quietly while this frame is on it.
+    let _ = u
+        .sig
+        .altstack
+        .lock()
+        .set(read_stack(&mm, uc + 16)?, frame.rsp);
     let r = |i: usize| u64::from_le_bytes(sc[i * 8..i * 8 + 8].try_into().unwrap());
     frame.r8 = r(0);
     frame.r9 = r(1);
@@ -764,28 +830,23 @@ pub fn on_return_to_user(frame: &mut TrapFrame, syscall: Option<u64>) {
 /// `sigaltstack`.
 pub fn altstack(u: &UserThread, frame: &TrapFrame, new: u64, old: u64) -> KResult<()> {
     let mm = u.mm();
-    let (sp, size, flags) = *u.sig.altstack.lock();
-    let on = flags & SS_DISABLE == 0 && size != 0 && frame.rsp > sp && frame.rsp <= sp + size;
+    let mut alt = *u.sig.altstack.lock();
     if old != 0 {
-        let cur = if on { SS_ONSTACK } else { flags & SS_DISABLE };
-        let words: [u64; 3] = [sp, cur as u64, size];
-        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        let bytes: Vec<u8> = alt
+            .to_words(frame.rsp)
+            .iter()
+            .flat_map(|w| w.to_le_bytes())
+            .collect();
         mm.copy_to(old, &bytes)?;
     }
     if new != 0 {
-        if on {
-            return Err(Errno::EPERM);
-        }
-        let nsp: u64 = mm.read(new)?;
-        let nflags: u32 = mm.read(new + 8)?;
-        let nsize: u64 = mm.read(new + 16)?;
-        if nflags & !(SS_DISABLE | 0x8000_0000) != 0 {
-            return Err(Errno::EINVAL);
-        }
-        if nflags & SS_DISABLE == 0 && nsize < 2048 {
-            return Err(Errno::ENOMEM);
-        }
-        *u.sig.altstack.lock() = (nsp, nsize, nflags & SS_DISABLE);
+        alt.set(read_stack(&mm, new)?, frame.rsp)?;
+        *u.sig.altstack.lock() = alt;
     }
     Ok(())
+}
+
+/// A `stack_t` in user memory.
+fn read_stack(mm: &AddressSpace, at: u64) -> KResult<[u64; 3]> {
+    Ok([mm.read(at)?, mm.read(at + 8)?, mm.read(at + 16)?])
 }

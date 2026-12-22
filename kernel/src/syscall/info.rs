@@ -231,18 +231,25 @@ pub fn getrusage(ctx: &Ctx, who: i32, out: u64) -> KResult<u64> {
     let ns = match who {
         RUSAGE_SELF => ctx.process().cpu_time_ns(),
         RUSAGE_THREAD => ctx.thread().cpu_time_ns(),
-        // Wait4 does not report a reaped child's CPU time yet.
-        RUSAGE_CHILDREN => 0,
+        RUSAGE_CHILDREN => ctx
+            .process()
+            .children_cpu_ns
+            .load(core::sync::atomic::Ordering::Relaxed),
         _ => return Err(Errno::EINVAL),
     };
+    ctx.mm().write(out, &rusage(ns))?;
+    Ok(0)
+}
+
+/// `struct rusage` for `ns` of CPU time.
+pub fn rusage(ns: u64) -> [i64; 18] {
     // struct rusage: ru_utime, ru_stime (two timevals), then 14 longs.
     // All CPU time is counted as user time; the kernel has no separate
     // system-time counter.
     let mut ru = [0i64; 18];
     ru[0] = (ns / NS_PER_SEC) as i64;
     ru[1] = ((ns % NS_PER_SEC) / 1000) as i64;
-    ctx.mm().write(out, &ru)?;
-    Ok(0)
+    ru
 }
 
 /// getuid, geteuid, getgid, getegid: the thread's ids as its user

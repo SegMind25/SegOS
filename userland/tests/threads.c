@@ -21,6 +21,7 @@
 #include <sys/wait.h>
 #include <dirent.h>
 #include <time.h>
+#include <ucontext.h>
 #include <unistd.h>
 
 /* <linux/futex.h> is not part of musl's headers. */
@@ -731,6 +732,87 @@ static int threads_in_state(char state)
 	return n;
 }
 
+/* --- the alternate signal stack ------------------------------------- */
+
+#ifndef SS_AUTODISARM
+#define SS_AUTODISARM (1U << 31)
+#endif
+static char alt[2][16384];
+static stack_t in_handler, in_frame;
+static int handler_on;
+
+static void on_alt(int s, siginfo_t *si, void *uc)
+{
+	char here;
+	(void)s;
+	(void)si;
+	handler_on = &here >= alt[0] && &here < alt[0] + sizeof alt[0];
+	sigaltstack(NULL, &in_handler);
+	in_frame = ((ucontext_t *)uc)->uc_stack;
+}
+
+static void on_alt_switch(int s, siginfo_t *si, void *uc)
+{
+	(void)s;
+	(void)si;
+	((ucontext_t *)uc)->uc_stack.ss_sp = alt[1];
+}
+
+static int stack_flags(void)
+{
+	stack_t st;
+	return sigaltstack(NULL, &st) ? -1 : (int)st.ss_flags;
+}
+
+static void *thread_stack_flags(void *arg)
+{
+	(void)arg;
+	return (void *)(long)stack_flags();
+}
+
+static void alt_stack(void)
+{
+	stack_t st = { .ss_sp = alt[0], .ss_size = sizeof alt[0] }, got;
+	struct sigaction sa = { .sa_sigaction = on_alt, .sa_flags = SA_SIGINFO | SA_ONSTACK };
+	void *flags;
+	pthread_t t;
+
+	section("alternate signal stack");
+	CHECK(stack_flags() == SS_DISABLE);
+	CHECK(sigaltstack(&st, NULL) == 0 && stack_flags() == 0);
+	/* A thread starts without one; a child of fork keeps its parent's. */
+	pthread_create(&t, NULL, thread_stack_flags, NULL);
+	CHECK(pthread_join(t, &flags) == 0 && flags == (void *)SS_DISABLE);
+	pid_t p = fork();
+	if (p == 0)
+		_exit(stack_flags());
+	CHECK(status_of(p) == 0);
+	sigaction(SIGUSR1, &sa, NULL);
+	raise(SIGUSR1);
+	CHECK(handler_on && in_handler.ss_flags == SS_ONSTACK && in_frame.ss_sp == alt[0]);
+	/* Disarmed while the handler runs, armed again after it. */
+	st.ss_flags = (int)SS_AUTODISARM;
+	CHECK(sigaltstack(&st, NULL) == 0 && stack_flags() == (int)SS_AUTODISARM);
+	raise(SIGUSR1);
+	CHECK(handler_on && in_handler.ss_flags == SS_DISABLE);
+	CHECK(stack_flags() == (int)SS_AUTODISARM);
+	/* Returning restores the frame's stack, but not over one in use. */
+	st.ss_flags = 0;
+	sigaltstack(&st, NULL);
+	sa.sa_sigaction = on_alt_switch;
+	sigaction(SIGUSR1, &sa, NULL);
+	raise(SIGUSR1);
+	CHECK(sigaltstack(NULL, &got) == 0 && got.ss_sp == alt[0]);
+	st.ss_flags = 99;
+	CHECK(sigaltstack(&st, NULL) == -1 && errno == EINVAL);
+	st.ss_flags = 0;
+	st.ss_size = 1000;
+	CHECK(sigaltstack(&st, NULL) == -1 && errno == ENOMEM);
+	st.ss_flags = SS_DISABLE;
+	CHECK(sigaltstack(&st, &got) == 0 && got.ss_flags == 0 && stack_flags() == SS_DISABLE);
+	signal(SIGUSR1, SIG_DFL);
+}
+
 static void proc_and_exec(void)
 {
 	section("proc and exec");
@@ -905,6 +987,7 @@ int main(int argc, char **argv)
 	signals();
 	exits();
 	robust_mutex();
+	alt_stack();
 	proc_and_exec();
 	scheduling();
 	shared_memory_map();

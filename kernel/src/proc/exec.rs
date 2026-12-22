@@ -249,7 +249,7 @@ pub fn execve(
             }
         }
     }
-    *t.sig.altstack.lock() = (0, 0, 2);
+    *t.sig.altstack.lock() = super::signal::AltStack::NONE;
     t.fs_base.store(0, Ordering::Relaxed);
     t.gs_base.store(0, Ordering::Relaxed);
     t.clear_child_tid.store(0, Ordering::Relaxed);

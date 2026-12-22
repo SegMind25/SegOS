@@ -119,6 +119,8 @@ pub struct Process {
     pub start_ns: u64,
     /// CPU time (ns) of every thread so far, added as each one runs.
     pub cpu_ns: AtomicU64,
+    /// CPU time (ns) of the children waited for, and of theirs.
+    pub children_cpu_ns: AtomicU64,
     /// A debugging aid: log this process's failing system calls (1) or
     /// all of them (2). Set by `SEGOS_STRACE=1` or `=2` in the
     /// environment of `execve`; children inherit it.
@@ -507,6 +509,7 @@ fn new_process(
         shared_sig: signal::SigQueue::default(),
         start_ns: crate::time::monotonic_ns(),
         cpu_ns: AtomicU64::new(0),
+        children_cpu_ns: AtomicU64::new(0),
         trace: AtomicU32::new(0),
         tracees: SpinLock::new(Vec::new()),
         cgroup: SpinLock::new(crate::fs::cgroup::root()),
@@ -814,7 +817,8 @@ pub fn clone(
     thread
         .gs_base
         .store(t.gs_base.load(Ordering::Relaxed), Ordering::Relaxed);
-    thread.sig.inherit(&t.sig);
+    let own_stack = flags & (CLONE_VM | CLONE_VFORK) != CLONE_VM;
+    thread.sig.inherit(&t.sig, own_stack);
     inherit_restrictions(&thread, t);
     if flags & CLONE_NEWUSER != 0 {
         // Every capability in the new user namespace.
@@ -1154,16 +1158,28 @@ fn forget(p: &Process) {
     p.pid_ns.detach(p.pid);
 }
 
-/// `wait4` options.
+/// `wait4` and `waitid` options.
 pub mod wait_flags {
     pub const WNOHANG: u32 = 1;
     pub const WUNTRACED: u32 = 2;
+    pub const WEXITED: u32 = 4;
     pub const WCONTINUED: u32 = 8;
+    /// Leaves the child as it was, to be waited for again.
+    pub const WNOWAIT: u32 = 0x0100_0000;
 }
 
-/// What `wait4` found: (pid, wait status). Both pids are numbers in the
-/// caller's PID namespace.
-pub fn wait(me: &Arc<Process>, pid: i32, options: u32) -> KResult<Option<(u32, i32)>> {
+/// What a wait found.
+pub struct Waited {
+    /// Its number in the caller's PID namespace.
+    pub pid: u32,
+    pub status: i32,
+    /// The CPU time it used, with its own reaped children's.
+    pub cpu_ns: u64,
+}
+
+/// `wait4`, for the events in `options` (WEXITED, WUNTRACED, WCONTINUED).
+/// `pid` is a number in the caller's PID namespace.
+pub fn wait(me: &Arc<Process>, pid: i32, options: u32) -> KResult<Option<Waited>> {
     use wait_flags::*;
     let target = match pid {
         -1 | 0 => 0,
@@ -1175,6 +1191,14 @@ pub fn wait(me: &Arc<Process>, pid: i32, options: u32) -> KResult<Option<(u32, i
         p if p > 0 => c.pid == target,
         _ => c.pgid() == target,
     };
+    let peek = options & WNOWAIT != 0;
+    let waited = |c: &Process, status| {
+        Some(Waited {
+            pid: me.pid_ns.nr(c.pid),
+            status,
+            cpu_ns: c.cpu_time_ns() + c.children_cpu_ns.load(Ordering::Relaxed),
+        })
+    };
     loop {
         let seen = me.child_events.load(Ordering::Acquire);
         let mut found = false;
@@ -1185,11 +1209,15 @@ pub fn wait(me: &Arc<Process>, pid: i32, options: u32) -> KResult<Option<(u32, i
                 if !matches(c) {
                     continue;
                 }
-                found = true;
                 let mut st = c.state.lock();
+                // One that ended has nothing but its end to report.
+                found |= options & WEXITED != 0 || !matches!(*st, RunState::Zombie(_));
                 match *st {
-                    RunState::Zombie(status) => {
-                        reap = Some((i, me.pid_ns.nr(c.pid), status));
+                    RunState::Zombie(status) if options & WEXITED != 0 => {
+                        if peek {
+                            return Ok(waited(c, status));
+                        }
+                        reap = Some((i, status));
                         break;
                     }
                     RunState::Stopped { sig, reported }
@@ -1197,24 +1225,27 @@ pub fn wait(me: &Arc<Process>, pid: i32, options: u32) -> KResult<Option<(u32, i
                     {
                         *st = RunState::Stopped {
                             sig,
-                            reported: true,
+                            reported: !peek,
                         };
-                        return Ok(Some((me.pid_ns.nr(c.pid), (sig << 8) | 0x7f)));
+                        return Ok(waited(c, (sig << 8) | 0x7f));
                     }
                     RunState::Running
                         if options & WCONTINUED != 0
-                            && c.continued.swap(false, Ordering::Relaxed) =>
+                            && c.continued.fetch_and(peek, Ordering::Relaxed) =>
                     {
-                        return Ok(Some((me.pid_ns.nr(c.pid), 0xffff)));
+                        return Ok(waited(c, 0xffff));
                     }
                     _ => {}
                 }
             }
-            if let Some((i, pid, status)) = reap {
+            if let Some((i, status)) = reap {
                 let c = children.remove(i);
                 drop(children);
+                let w = waited(&c, status);
+                me.children_cpu_ns
+                    .fetch_add(w.as_ref().unwrap().cpu_ns, Ordering::Relaxed);
                 forget(&c);
-                return Ok(Some((pid, status)));
+                return Ok(w);
             }
         }
         // Tracees report their stops and exits whatever WUNTRACED says.
@@ -1224,8 +1255,14 @@ pub fn wait(me: &Arc<Process>, pid: i32, options: u32) -> KResult<Option<(u32, i
             p if p > 0 => tid == target,
             _ => q.is_some_and(|q| q.pgid() == target),
         };
-        match ptrace::wait_tracees(me, &traced) {
-            Ok(r) => return Ok(Some(r)),
+        match ptrace::wait_tracees(me, &traced, peek) {
+            Ok((pid, status)) => {
+                return Ok(Some(Waited {
+                    pid,
+                    status,
+                    cpu_ns: 0,
+                }));
+            }
             Err(any) => found |= any,
         }
         if !found {
