@@ -1,15 +1,14 @@
 # SegOS: a from-scratch operating system in Rust (plan)
 
-Status: **Phase 5 done**. SegOS boots on UEFI with its own bootloader,
-segboot, finds its disks (virtio, NVMe, SATA; interrupt-driven), mounts a
-read-write ext4 root from disk, and runs **unmodified, dynamically linked
-Linux programs**: Ubuntu's bash, GNU coreutils, Python 3.13 (threads
-included) and gcc, which compiles a C program on SegOS that then runs.
-Threads, futexes, epoll, eventfd, timerfd and signalfd are in. Ten
-conformance tests print byte for byte what they print on Linux; 26 kernel
-tests pass in QEMU on 4 CPUs (debug and release); CI types commands into
-the shell, bash, python3 and gcc over the serial port. No third-party
-crates. Next: Phase 8, desktop applications.
+Status: **Phases 0 to 7 done; Phases 8, 9 and 10 begun** (sections 14 to
+16 say what works and what does not yet). SegOS boots on UEFI with its own
+bootloader, segboot, mounts a read-write ext4 root from disk, and runs
+**unmodified, dynamically linked Linux programs**: Ubuntu's bash, Python,
+gcc, curl, ssh, weston, Firefox and LibreOffice, and Arch Linux's pacman in
+a chroot. It has its own desktop and an install disc. Twenty conformance
+tests print byte for byte what they print on Linux; 45 kernel tests pass
+in QEMU on 4 CPUs (debug and release); CI types commands into the shell
+over the serial port and installs from the disc. No third-party crates.
 
 ## 1. The goal, stated precisely
 
@@ -710,9 +709,12 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    desktop theme), summary, progress,
    finish (restart). The work: a new GPT (EFI system partition and a root
    partition over the rest of the disk), both of the disc's partitions
-   copied, BLKRRPART, the new root mounted and set up (hostname, hosts, a
+   copied, BLKRRPART, the ext4 grown to fill its partition (e2fsprogs'
+   resize2fs), the new root mounted and set up (hostname, hosts, a
    user with a home, the desktop at start, gaming mode, no installer).
-   `seginstall --auto DISK` does the same without asking. The kernel
+   `seginstall --auto DISK` does the same without asking, and `cargo xtask
+   test-install` runs that from the disc in QEMU, has Linux's e2fsck check
+   the result and boots it. The kernel
    gained BLKGETSIZE64, BLKSSZGET, BLKRRPART and BLKFLSBUF on block
    devices, and `/proc/partitions`.
 4. **Desktop themes** (`userland/segdesk/src/theme.rs`, `look.rs`, done):
@@ -725,6 +727,6 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    kernel console's 8x16 font (shared with `kernel/src/font.rs`). The
    others (SegOS, Ubuntu, Fedora, Mint, Arch, Debian) are smooth, in those
    desktops' colours. segterm uses the pixel font in the pixel theme.
-5. **Not yet**: growing the copied ext4 to fill its partition, passwords
-   for the new user, updates, power management (ACPI S3, cpufreq),
+5. **Not yet**: a login and passwords (the console and the desktop run as
+   root), updates, power management (ACPI S3, cpufreq),
    Secure Boot.

@@ -7,9 +7,9 @@
 //!
 //! The work (`install`): a new GPT on the chosen disk with an EFI system
 //! partition and a root partition; the live disc's two partitions copied
-//! into them (the same FAT and ext4 images the disc boots from); then the
-//! new root is mounted and set up (computer name, user, desktop at start,
-//! gaming mode, no installer).
+//! into them (the same FAT and ext4 images the disc boots from), the ext4
+//! grown to fill its partition; then the new root is mounted and set up
+//! (computer name, user, desktop at start, gaming mode, no installer).
 //!
 //!     seginstall                     the installer, in the desktop
 //!     seginstall --list              the disks it would offer
@@ -385,12 +385,12 @@ pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
     sys::ioctl_int(dst.as_raw_fd(), BLKRRPART, 0)?;
     drop(dst);
 
-    report(p, 0.94, "Setting up the new system");
     let part = if ch.disk.name.ends_with(|c: char| c.is_ascii_digit()) {
         format!("{path}p2")
     } else {
         format!("{path}2")
     };
+    grow(&part, p)?;
     let target = "/tmp/seginstall-target";
     std::fs::create_dir_all(target)?;
     let r = unsafe {
@@ -417,6 +417,28 @@ pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
     configured?;
     report(p, 1.0, "SegOS is installed");
     p.lock().unwrap().done = true;
+    Ok(())
+}
+
+/// Grows the copied root file system (the size of the disc's) to fill its
+/// partition, with e2fsprogs' resize2fs, before it is first mounted. A
+/// disc without that program installs a system of the disc's size.
+fn grow(part: &str, p: &Shared) -> io::Result<()> {
+    const RESIZE2FS: &str = "/usr/sbin/resize2fs";
+    if std::path::Path::new(RESIZE2FS).exists() {
+        report(p, 0.94, "Using the whole disk");
+        // -f: the copy is fresh, no e2fsck needs to have run on it.
+        let out = std::process::Command::new(RESIZE2FS)
+            .args(["-f", part])
+            .output()?;
+        if !out.status.success() {
+            return Err(io::Error::other(format!(
+                "resize2fs {part}: {}",
+                String::from_utf8_lossy(&out.stderr).trim()
+            )));
+        }
+    }
+    report(p, 0.97, "Setting up the new system");
     Ok(())
 }
 

@@ -97,6 +97,8 @@ const PACKAGES: &[&str] = &[
     "libnss3",
     // Phase 9: a debugging tool on ptrace.
     "strace",
+    // Phase 10: resize2fs, for the installer.
+    "e2fsprogs",
 ];
 
 /// Files no package lists (generated at install time) but programs need.
@@ -339,6 +341,20 @@ pub fn add(tree: &Path, extra: &[String]) -> Result<usize, String> {
         let p = tree.join(link);
         if std::fs::symlink_metadata(&p).is_err() {
             symlink(target, &p).map_err(|e| format!("{}: {e}", p.display()))?;
+        }
+    }
+    // /bin and /sbin lead there too; here they hold BusyBox's applets, so
+    // only what BusyBox does not have (`#!/bin/bash`).
+    for dir in ["bin", "sbin"] {
+        let Ok(entries) = std::fs::read_dir(tree.join("usr").join(dir)) else {
+            continue;
+        };
+        for e in entries.flatten() {
+            let p = tree.join(dir).join(e.file_name());
+            if std::fs::symlink_metadata(&p).is_err() {
+                let to = Path::new("../usr").join(dir).join(e.file_name());
+                symlink(to, &p).map_err(|e| format!("{}: {e}", p.display()))?;
+            }
         }
     }
     Ok(files.len())

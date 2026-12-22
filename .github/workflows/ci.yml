@@ -56,6 +56,9 @@ jobs:
       # debug builds hide.
       - name: Kernel tests in QEMU, release build
         run: cargo xtask test --release
+      # The install disc: install on an empty disk, then boot that.
+      - name: Install from the disc in QEMU
+        run: cargo xtask test-install --release
       - name: Bootable disk image
         run: cargo xtask image --release
       - uses: actions/upload-artifact@v5
@@ -83,6 +86,9 @@ jobs:
           pacman -Syu --noconfirm --needed \
             base-devel git rustup musl e2fsprogs curl tar zstd \
             qemu-system-x86 edk2-ovmf openssh python openssl
+      # The runner's kernel is Ubuntu's: see the kernel job.
+      - name: Allow unprivileged user namespaces
+        run: sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       # Arch Linux's bootstrap and mirror, the same as the Ubuntu job.
       - name: Cache the Arch Linux downloads
         uses: actions/cache@v4

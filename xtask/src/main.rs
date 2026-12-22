@@ -13,6 +13,7 @@ mod fat;
 mod firefox;
 mod glibc;
 mod gpt;
+mod install;
 mod iso;
 mod nettest;
 mod userland;
@@ -36,6 +37,8 @@ commands:
   test      check the userland tests on this Linux machine, boot the kernel
             test suite in QEMU, then boot SegOS and type commands into its
             shell over the serial port; fail if anything fails
+  test-install  build the disc, install from it on an empty disk in QEMU,
+            check the result with e2fsck and boot it
 
 options:
   --release        optimised build
@@ -85,6 +88,7 @@ fn main() -> ExitCode {
         "build" => build_all(&opts, false).map(|_| ()),
         "image" => image(&opts, false).map(|img| println!("{}", img.display())),
         "iso" => iso(&opts).map(|iso| println!("{}", iso.display())),
+        "test-install" => iso(&opts).and_then(|iso| install::test(&iso)),
         "run" => image(&opts, false).and_then(|img| run(&img, &opts)),
         "test" => userland::build()
             .and_then(|u| {
@@ -408,7 +412,9 @@ fn iso(opts: &Opts) -> Result<PathBuf, String> {
     Ok(out)
 }
 
-fn qemu(img: &Path) -> Command {
+/// QEMU with the machine every session uses, without disks or devices
+/// but the network card.
+fn qemu_base() -> Command {
     let mut cmd = Command::new("qemu-system-x86_64");
     let ovmf = std::env::var("OVMF").unwrap_or_else(|_| "/usr/share/ovmf/OVMF.fd".into());
     // No PS/2 controller (as on most new PCs): keys and the mouse come
@@ -416,13 +422,18 @@ fn qemu(img: &Path) -> Command {
     cmd.args(["-M", "q35,i8042=off", "-m", "2G", "-smp", "4", "-no-reboot"])
         .args(["-serial", "stdio"])
         .args(["-bios", &ovmf])
-        .arg("-drive")
-        .arg(format!("format=raw,file={}", img.display()))
         // A virtio network card on QEMU's user network (NAT; DHCP; the
         // build machine is 10.0.2.2).
         // No option ROM: the firmware would try to boot from the network.
         .args(["-netdev", "user,id=net0"])
         .args(["-device", "virtio-net-pci,netdev=net0,romfile="]);
+    cmd
+}
+
+fn qemu(img: &Path) -> Command {
+    let mut cmd = qemu_base();
+    cmd.arg("-drive")
+        .arg(format!("format=raw,file={}", img.display()));
     // An HD Audio card whose output QEMU records (the shell session
     // checks what `aplay` played).
     let wav = root().join("target/audio.wav");

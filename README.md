@@ -265,6 +265,7 @@ cargo xtask run          # build the disk image and boot it in QEMU: a shell
 
 ```bash
 cargo xtask test         # userland tests on Linux, kernel tests, a scripted shell session
+cargo xtask test-install # install from the disc on an empty disk in QEMU, check it, boot it
 ```
 
 ```bash
