@@ -78,6 +78,8 @@ pub fn set(p: &Arc<Process>, value: u64, interval: u64) -> (u64, u64) {
 
 fn run() {
     loop {
+        // Before looking: a timer set after that must not be slept through.
+        let seen = CHANGED.load(Ordering::Acquire);
         let now = crate::time::monotonic_ns();
         let mut due = Vec::new();
         let mut next = now + 1_000_000_000;
@@ -98,7 +100,6 @@ fn run() {
         for p in due.into_iter().filter_map(|w| w.upgrade()) {
             super::signal::send(&p, super::signo::SIGALRM, super::signal::SigInfo::kernel());
         }
-        let seen = CHANGED.load(Ordering::Acquire);
         let _timer = crate::time::wake_at(next);
         WAKE.wait_until(|| {
             CHANGED.load(Ordering::Acquire) != seen || crate::time::monotonic_ns() >= next
@@ -352,6 +353,9 @@ struct Due {
 /// counts its expirations and sends what it has to.
 fn posix_run() {
     loop {
+        // Before looking: a program often sets its timer again as soon as
+        // the signal arrives, while the rest of this round still runs.
+        let seen = PCHANGED.load(Ordering::Acquire);
         let mono = time::monotonic_ns();
         let mut due: Vec<Due> = Vec::new();
         let mut next: Option<u64> = None;
@@ -424,7 +428,6 @@ fn posix_run() {
                 }
             }
         }
-        let seen = PCHANGED.load(Ordering::Acquire);
         let _timer = next.map(time::wake_at);
         PWAKE.wait_until(|| {
             PCHANGED.load(Ordering::Acquire) != seen

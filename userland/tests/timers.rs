@@ -151,10 +151,6 @@ fn sigsuspend(set: &u64) -> i64 {
     sys(130, [set as *const u64 as i64, 8, 0, 0, 0, 0])
 }
 
-fn pause() -> i64 {
-    sys(34, [0; 6])
-}
-
 fn gettid() -> i64 {
     sys(186, [0; 6])
 }
@@ -245,12 +241,27 @@ fn section(name: &str) {
 }
 
 /// Arms `t` for `ms`, once.
-fn arm(t: u64, ms: i64) {
-    let it = It {
+/// Once, in `ms`.
+fn after(ms: i64) -> It {
+    It {
         value_ns: ms * 1_000_000,
         ..It::default()
-    };
-    check!(tsettime(t, 0, &it, null_mut()) == 0);
+    }
+}
+
+/// Arms `t` and waits for its signal, which is blocked until the wait: on a
+/// busy machine it could come before a `pause()`, which then never ends.
+fn fire(t: u64, flags: i64, it: &It) {
+    let set = bit(SIGUSR1) | bit(SIGUSR2) | bit(SIGALRM);
+    let mut old = 0u64;
+    check!(set_mask(SIG_BLOCK, &set, &mut old) == 0);
+    check!(tsettime(t, flags, it, null_mut()) == 0);
+    check!(sigsuspend(&0) == -1 && errno() == EINTR);
+    check!(set_mask(SIG_SETMASK, &old, null_mut()) == 0);
+}
+
+fn arm(t: u64, ms: i64) {
+    check!(tsettime(t, 0, &after(ms), null_mut()) == 0);
 }
 
 fn main() {
@@ -272,8 +283,7 @@ fn main() {
     check!(cur.value_s == 0);
     check!(cur.value_ns == 0);
     check!(cur.interval_ns == 0);
-    arm(t, 20);
-    check!(pause() == -1 && errno() == EINTR);
+    fire(t, 0, &after(20));
     check!(got_sig() == SIGALRM);
     check!(got_code() == -2);
     check!(got_sival() == 0);
@@ -289,8 +299,7 @@ fn main() {
         ..Default::default()
     };
     check!(tcreate(CLOCK_MONOTONIC, &ev, &mut t) == 0);
-    arm(t, 20);
-    check!(pause() == -1 && errno() == EINTR);
+    fire(t, 0, &after(20));
     check!(got_sig() == SIGUSR1 && got_val() == 42 && got_code() == -2);
 
     section("overruns while the signal is blocked");
@@ -369,8 +378,7 @@ fn main() {
         value_ns: ts[1],
         ..It::default()
     };
-    check!(tsettime(t, 1, &it, null_mut()) == 0);
-    check!(pause() == -1 && errno() == EINTR);
+    fire(t, 1, &it);
     check!(got_sig() == SIGUSR2 && got_val() == 7 && got_code() == -2);
     check!(tdelete(t) == 0);
 
@@ -383,8 +391,7 @@ fn main() {
         ..Default::default()
     };
     check!(tcreate(CLOCK_MONOTONIC, &ev, &mut t) == 0);
-    arm(t, 20);
-    check!(pause() == -1 && errno() == EINTR);
+    fire(t, 0, &after(20));
     check!(got_sig() == SIGUSR1 && got_val() == 5 && got_code() == -2);
     check!(tdelete(t) == 0);
 
@@ -443,8 +450,7 @@ fn main() {
         check!(tcreate(CLOCK_MONOTONIC, &ev, &mut ids[i as usize]) == 0);
     }
     for i in 0..8 {
-        arm(ids[i as usize], 10);
-        check!(pause() == -1 && errno() == EINTR);
+        fire(ids[i as usize], 0, &after(10));
         check!(got_sig() == SIGUSR1 && got_val() == i);
     }
     for i in 0..8 {
