@@ -230,6 +230,72 @@ static void locks(void)
 	close(d);
 }
 
+/* madvise: what it must do, not only accept. */
+static int all(const char *p, size_t n, char c)
+{
+	while (n--)
+		if (*p++ != c)
+			return 0;
+	return 1;
+}
+
+static void advice(void)
+{
+	size_t pg = 4096;
+	int st;
+
+	printf("# madvise\n");
+	char *p = mmap(NULL, 8 * pg, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	memset(p, 'a', 8 * pg);
+	CHECK(madvise(p + pg, 2 * pg, MADV_DONTNEED) == 0);
+	CHECK(all(p, pg, 'a') && all(p + pg, 2 * pg, 0) && all(p + 3 * pg, 5 * pg, 'a'));
+	/* Its length is rounded up; its address must be a page's. */
+	CHECK(madvise(p + 4 * pg, 1, MADV_DONTNEED) == 0 && all(p + 4 * pg, pg, 0));
+	CHECK(madvise(p + 1, pg, MADV_DONTNEED) == -1 && errno == EINVAL);
+	CHECK(madvise(p, 0, MADV_DONTNEED) == 0 && p[0] == 'a');
+	CHECK(madvise(p, pg, 1000) == -1 && errno == EINVAL);
+	/* Around a hole: done, then ENOMEM. */
+	munmap(p + 6 * pg, pg);
+	CHECK(madvise(p + 5 * pg, 3 * pg, MADV_DONTNEED) == -1 && errno == ENOMEM);
+	CHECK(all(p + 5 * pg, pg, 0) && all(p + 7 * pg, pg, 0));
+	/* Copy-on-write pages: the other process keeps its own. */
+	memset(p, 'b', 2 * pg);
+	pid_t c = fork();
+	if (c == 0)
+		_exit(!(madvise(p, 2 * pg, MADV_DONTNEED) == 0 && all(p, 2 * pg, 0)));
+	CHECK(waitpid(c, &st, 0) == c && st == 0 && all(p, 2 * pg, 'b'));
+	/* What a child gets. */
+	CHECK(madvise(p, pg, MADV_WIPEONFORK) == 0);
+	c = fork();
+	if (c == 0)
+		_exit(!(all(p, pg, 0) && all(p + pg, pg, 'b')));
+	CHECK(waitpid(c, &st, 0) == c && st == 0 && all(p, pg, 'b'));
+	CHECK(madvise(p, pg, MADV_KEEPONFORK) == 0);
+	CHECK(madvise(p + pg, pg, MADV_DONTFORK) == 0);
+	c = fork();
+	if (c == 0)
+		_exit(!(all(p, pg, 'b') && msync(p + pg, pg, MS_ASYNC) == -1 && errno == ENOMEM));
+	CHECK(waitpid(c, &st, 0) == c && st == 0);
+	munmap(p, 8 * pg);
+
+	/* A private file mapping shows the file again; a shared one is the
+	 * file. */
+	int fd = open("segos-advice.tmp", O_CREAT | O_TRUNC | O_RDWR, 0644);
+	CHECK(write(fd, "file", 4) == 4);
+	p = mmap(NULL, pg, PROT_READ | PROT_WRITE, MAP_PRIVATE, fd, 0);
+	memcpy(p, "mine", 4);
+	CHECK(madvise(p, pg, MADV_FREE) == -1 && errno == EINVAL);
+	CHECK(madvise(p, pg, MADV_DONTNEED) == 0 && memcmp(p, "file", 4) == 0);
+	munmap(p, pg);
+	p = mmap(NULL, pg, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+	memcpy(p, "ours", 4);
+	CHECK(madvise(p, pg, MADV_WIPEONFORK) == -1 && errno == EINVAL);
+	CHECK(madvise(p, pg, MADV_DONTNEED) == 0 && memcmp(p, "ours", 4) == 0);
+	munmap(p, pg);
+	close(fd);
+	unlink("segos-advice.tmp");
+}
+
 static void errors(void)
 {
 	printf("# errors\n");
@@ -255,6 +321,7 @@ int main(void)
 	shared_fork();
 	remap();
 	locks();
+	advice();
 	errors();
 	printf("%s\n", failures ? "FAILED" : "PASSED");
 	return failures != 0;

@@ -52,6 +52,29 @@ pub enum Kind {
     Shared,
 }
 
+/// What a `fork` child gets of a region.
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub enum OnFork {
+    #[default]
+    Copy,
+    /// The region, reading as zeros.
+    Wipe,
+    /// Nothing.
+    Skip,
+}
+
+/// What `madvise` can ask.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Advice {
+    Hint,
+    /// Forget the contents: private memory reads as zeros again (or as the
+    /// file it maps).
+    DontNeed,
+    /// The same, for private anonymous memory only.
+    Free,
+    Fork(OnFork),
+}
+
 #[derive(Clone)]
 pub struct Vma {
     pub start: u64,
@@ -63,6 +86,7 @@ pub struct Vma {
     pub file: Option<(Arc<dyn crate::fs::Inode>, u64)>,
     /// The mapped file's path when it was opened (for /proc/<pid>/maps).
     pub path: Option<Arc<str>>,
+    pub on_fork: OnFork,
 }
 
 impl Vma {
@@ -144,6 +168,7 @@ impl Regions {
                 kind,
                 file: None,
                 path: None,
+                on_fork: OnFork::Copy,
             },
         );
     }
@@ -417,6 +442,54 @@ impl AddressSpace {
         Ok(())
     }
 
+    /// `madvise`: does `advice` for the regions in the range, then fails
+    /// with ENOMEM if parts of it are not mapped.
+    pub fn advise(&self, start: u64, len: u64, advice: Advice) -> KResult<()> {
+        if !start.is_multiple_of(PAGE_SIZE) {
+            return Err(Errno::EINVAL);
+        }
+        let end = start
+            .checked_add(len)
+            .filter(|&e| e <= u64::MAX - PAGE_SIZE)
+            .map(page_up)
+            .ok_or(Errno::EINVAL)?;
+        let mut r = self.inner.lock();
+        let mut at = start;
+        let mut hole = false;
+        while at < end {
+            let Some(v) = r.find(at) else {
+                hole = true;
+                match r.vmas.range(at..end).next() {
+                    Some((&s, _)) => at = s,
+                    None => break,
+                }
+                continue;
+            };
+            let upto = v.end.min(end);
+            let private = v.kind != Kind::Shared && v.file.is_none();
+            match advice {
+                Advice::Hint => {}
+                Advice::Free | Advice::Fork(OnFork::Wipe) if !private => {
+                    return Err(Errno::EINVAL);
+                }
+                // (Shared pages stay as they are in the file or the shared
+                // memory; the loader's own regions are its only copy.)
+                Advice::DontNeed | Advice::Free => {
+                    if v.kind != Kind::Shared && v.kind != Kind::Image {
+                        self.unmap_pages(at, upto);
+                    }
+                }
+                Advice::Fork(f) => {
+                    for s in r.isolate(at, upto) {
+                        r.vmas.get_mut(&s).unwrap().on_fork = f;
+                    }
+                }
+            }
+            at = upto;
+        }
+        if hole { Err(Errno::ENOMEM) } else { Ok(()) }
+    }
+
     /// `mprotect`: every page in the range must be in some region.
     pub fn protect(&self, start: u64, len: u64, prot: u32) -> KResult<()> {
         if !start.is_multiple_of(PAGE_SIZE) {
@@ -507,6 +580,7 @@ impl AddressSpace {
                             kind: Kind::Heap,
                             file: None,
                             path: None,
+                            on_fork: OnFork::Copy,
                         },
                     );
                 }
@@ -624,6 +698,15 @@ impl AddressSpace {
         // Our writable pages just became read-only, on every CPU.
         tlb::flush(self.pml4, None);
         result.map_err(|_| Errno::ENOMEM)?;
+        {
+            let mut c = child.inner.lock();
+            for v in r.vmas.values().filter(|v| v.on_fork != OnFork::Copy) {
+                child.unmap_pages(v.start, v.end);
+                if v.on_fork == OnFork::Skip {
+                    c.vmas.remove(&v.start);
+                }
+            }
+        }
         Ok(child)
     }
 

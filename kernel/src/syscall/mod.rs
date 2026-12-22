@@ -242,9 +242,10 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         26 => {
             // msync: write back shared file mappings.
             crate::fs::pagecache::sync_all();
-            Ok(0)
+            // (`mlock` with nothing asked checks the range.)
+            mem::mlock(ctx, a[0], a[1], 0)
         }
-        28 => Ok(0), // madvise: advice may be ignored
+        28 => mem::madvise(ctx, a[0], a[1], a[2] as u32),
         149 | 150 => mem::mlock(ctx, a[0], a[1], 0),
         325 => mem::mlock(ctx, a[0], a[1], a[2]),
         151 => mem::mlockall(a[0]),

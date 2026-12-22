@@ -5,7 +5,7 @@ use crate::abi::mman::*;
 use crate::abi::{Errno, KResult};
 use crate::fs::FileType;
 use crate::mm::PAGE_SIZE;
-use crate::mm::vm::{Kind, MMAP_MIN, USER_END};
+use crate::mm::vm::{Advice, Kind, MMAP_MIN, OnFork, USER_END};
 use alloc::vec::Vec;
 
 const MAP_TYPE: u32 = 0x0f;
@@ -208,6 +208,26 @@ pub fn mlock(ctx: &Ctx, addr: u64, len: u64, flags: u64) -> KResult<u64> {
     if len != 0 && !ctx.mm().covers(addr, len) {
         return Err(Errno::ENOMEM);
     }
+    Ok(0)
+}
+
+/// `madvise`. Advice about speed changes nothing here; what changes the
+/// memory a program sees is done.
+pub fn madvise(ctx: &Ctx, addr: u64, len: u64, advice: u32) -> KResult<u64> {
+    let advice = match advice {
+        4 | 24 => Advice::DontNeed, // MADV_DONTNEED, MADV_DONTNEED_LOCKED
+        8 => Advice::Free,
+        10 => Advice::Fork(OnFork::Skip),      // MADV_DONTFORK
+        18 => Advice::Fork(OnFork::Wipe),      // MADV_WIPEONFORK
+        11 | 19 => Advice::Fork(OnFork::Copy), // MADV_DOFORK, MADV_KEEPONFORK
+        // NORMAL, RANDOM, SEQUENTIAL, WILLNEED, (UN)MERGEABLE, (NO)HUGEPAGE,
+        // DONTDUMP, DODUMP, COLD, PAGEOUT.
+        0..=3 | 12..=17 | 20 | 21 => Advice::Hint,
+        // REMOVE, POPULATE_READ, POPULATE_WRITE, COLLAPSE: as a kernel
+        // without them, so that programs do it another way.
+        _ => return Err(Errno::EINVAL),
+    };
+    ctx.mm().advise(addr, len, advice)?;
     Ok(0)
 }
 

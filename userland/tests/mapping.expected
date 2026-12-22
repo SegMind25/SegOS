@@ -75,6 +75,26 @@ ok   flock(d, LOCK_SH | LOCK_NB) == 0
 ok   flock(d, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK
 ok   flock(b, LOCK_UN) == 0
 ok   flock(d, LOCK_EX | LOCK_NB) == 0
+# madvise
+ok   madvise(p + pg, 2 * pg, MADV_DONTNEED) == 0
+ok   all(p, pg, 'a') && all(p + pg, 2 * pg, 0) && all(p + 3 * pg, 5 * pg, 'a')
+ok   madvise(p + 4 * pg, 1, MADV_DONTNEED) == 0 && all(p + 4 * pg, pg, 0)
+ok   madvise(p + 1, pg, MADV_DONTNEED) == -1 && errno == EINVAL
+ok   madvise(p, 0, MADV_DONTNEED) == 0 && p[0] == 'a'
+ok   madvise(p, pg, 1000) == -1 && errno == EINVAL
+ok   madvise(p + 5 * pg, 3 * pg, MADV_DONTNEED) == -1 && errno == ENOMEM
+ok   all(p + 5 * pg, pg, 0) && all(p + 7 * pg, pg, 0)
+ok   waitpid(c, &st, 0) == c && st == 0 && all(p, 2 * pg, 'b')
+ok   madvise(p, pg, MADV_WIPEONFORK) == 0
+ok   waitpid(c, &st, 0) == c && st == 0 && all(p, pg, 'b')
+ok   madvise(p, pg, MADV_KEEPONFORK) == 0
+ok   madvise(p + pg, pg, MADV_DONTFORK) == 0
+ok   waitpid(c, &st, 0) == c && st == 0
+ok   write(fd, "file", 4) == 4
+ok   madvise(p, pg, MADV_FREE) == -1 && errno == EINVAL
+ok   madvise(p, pg, MADV_DONTNEED) == 0 && memcmp(p, "file", 4) == 0
+ok   madvise(p, pg, MADV_WIPEONFORK) == -1 && errno == EINVAL
+ok   madvise(p, pg, MADV_DONTNEED) == 0 && memcmp(p, "ours", 4) == 0
 # errors
 ok   mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED && errno == EACCES
 ok   p != MAP_FAILED
