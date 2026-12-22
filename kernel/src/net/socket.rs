@@ -17,6 +17,7 @@
 
 use crate::abi::{Errno, KResult};
 use crate::fs::{File, FileType, Inode};
+use crate::sync::SpinLock;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 
@@ -122,6 +123,7 @@ pub trait Socket: Send + Sync {
 pub struct SocketFile {
     pub sock: Arc<dyn Socket>,
     ino: u64,
+    owner: SpinLock<(u32, u32)>,
 }
 
 impl SocketFile {
@@ -129,6 +131,7 @@ impl SocketFile {
         Arc::new(SocketFile {
             sock,
             ino: crate::fs::new_ino(),
+            owner: SpinLock::new(crate::fs::perm::fs_ids()),
         })
     }
 }
@@ -148,6 +151,13 @@ impl Inode for SocketFile {
     }
     fn perm(&self) -> u32 {
         0o777
+    }
+    fn owner(&self) -> (u32, u32) {
+        *self.owner.lock()
+    }
+    fn set_owner(&self, uid: u32, gid: u32) -> KResult<()> {
+        *self.owner.lock() = (uid, gid);
+        Ok(())
     }
     fn dev(&self) -> u64 {
         crate::fs::DEV_SOCKFS

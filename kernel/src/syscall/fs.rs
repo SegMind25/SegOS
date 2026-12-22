@@ -1757,6 +1757,8 @@ pub fn memfd_create(ctx: &Ctx, name: u64, flags: u32) -> KResult<u64> {
     let file_name = alloc::format!("memfd:{name}");
     let inode = dir.create(&file_name, FileType::Regular, 0o777)?;
     dir.remove(&file_name, false)?;
+    let (uid, gid) = perm::fs_ids();
+    inode.set_owner(uid, gid)?;
     let sealing = flags & (MFD_ALLOW_SEALING | MFD_NOEXEC_SEAL) != 0;
     {
         let mut seals = SEALS.lock();

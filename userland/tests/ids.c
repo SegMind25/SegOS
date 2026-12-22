@@ -21,7 +21,9 @@
 #include <string.h>
 #include <sys/auxv.h>
 #include <sys/fsuid.h>
+#include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
 #include <sys/wait.h>
@@ -169,6 +171,45 @@ static void files(void)
 	int status = 0;
 	CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 7);
 	(void)b;
+}
+
+static int mine(int fd)
+{
+	struct stat st;
+	return fstat(fd, &st) == 0 && st.st_uid == me && st.st_gid == my_gid;
+}
+
+static int link_is(const char *p, const char *want)
+{
+	char b[64];
+	ssize_t n = readlink(p, b, sizeof b);
+	return n == (ssize_t)strlen(want) && memcmp(b, want, n) == 0;
+}
+
+/* Opens descriptor `fd` again by its name in /dev/fd, as a shell's
+ * `<(...)` has programs do. */
+static int again(int fd, int flags)
+{
+	snprintf(path, sizeof path, "/dev/fd/%d", fd);
+	return open(path, flags);
+}
+
+static void descriptors(void)
+{
+	int p[2], sv[2], a, m;
+	char b[8];
+	CHECK(link_is("/dev/fd", "/proc/self/fd") && link_is("/dev/stdin", "/proc/self/fd/0"));
+	CHECK(link_is("/dev/stdout", "/proc/self/fd/1") && link_is("/dev/stderr", "/proc/self/fd/2"));
+	CHECK(pipe(p) == 0 && mine(p[0]) && mine(p[1]));
+	CHECK((a = again(p[1], O_WRONLY)) >= 0 && write(a, "pipe", 4) == 4 && close(a) == 0);
+	CHECK((a = again(p[0], O_RDONLY)) >= 0 && read(a, b, 8) == 4 && close(a) == 0);
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && mine(sv[0]));
+	CHECK((m = memfd_create("m", 0)) >= 0 && mine(m) && write(m, "mem", 3) == 3);
+	CHECK((a = again(m, O_RDWR)) >= 0 && read(a, b, 8) == 3 && close(a) == 0);
+	/* A named pipe (make's job server). */
+	CHECK(mkfifo(at("fifo"), 0600) == 0);
+	CHECK((a = open(at("fifo"), O_RDWR)) >= 0 && mine(a) && write(a, "fifo", 4) == 4);
+	CHECK(read(a, b, 8) == 4 && close(a) == 0 && unlink(at("fifo")) == 0);
 }
 
 static void directories(void)
@@ -343,6 +384,8 @@ int main(void)
 	set_ids();
 	printf("# files\n");
 	files();
+	printf("# descriptors\n");
+	descriptors();
 	printf("# directories\n");
 	directories();
 	printf("# signals\n");

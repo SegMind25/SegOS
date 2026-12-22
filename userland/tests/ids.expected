@@ -46,6 +46,18 @@ ok   execv(path, argv) == -1 && errno == EACCES
 ok   access(path, X_OK) == -1 && errno == EACCES
 ok   chmod(path, 0755) == 0 && access(path, X_OK) == 0
 ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 7
+# descriptors
+ok   link_is("/dev/fd", "/proc/self/fd") && link_is("/dev/stdin", "/proc/self/fd/0")
+ok   link_is("/dev/stdout", "/proc/self/fd/1") && link_is("/dev/stderr", "/proc/self/fd/2")
+ok   pipe(p) == 0 && mine(p[0]) && mine(p[1])
+ok   (a = again(p[1], O_WRONLY)) >= 0 && write(a, "pipe", 4) == 4 && close(a) == 0
+ok   (a = again(p[0], O_RDONLY)) >= 0 && read(a, b, 8) == 4 && close(a) == 0
+ok   socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0 && mine(sv[0])
+ok   (m = memfd_create("m", 0)) >= 0 && mine(m) && write(m, "mem", 3) == 3
+ok   (a = again(m, O_RDWR)) >= 0 && read(a, b, 8) == 3 && close(a) == 0
+ok   mkfifo(at("fifo"), 0600) == 0
+ok   (a = open(at("fifo"), O_RDWR)) >= 0 && mine(a) && write(a, "fifo", 4) == 4
+ok   read(a, b, 8) == 4 && close(a) == 0 && unlink(at("fifo")) == 0
 # directories
 ok   mkdir(d, 0700) == 0 && write_file(inner, "in") == 0
 ok   chmod(d, 0600) == 0

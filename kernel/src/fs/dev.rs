@@ -54,6 +54,16 @@ pub fn populate(dir: &Arc<dyn Inode>) {
     }
     // POSIX shared memory (`shm_open`) and browsers' shared buffers.
     let _ = dir.create("shm", FileType::Directory, 0o1777);
+    // The opener's own descriptors: `/dev/stdin`, bash's `<(...)`. (Linux
+    // leaves these links to init; here every init finds them.)
+    for (name, target) in [
+        ("fd", "/proc/self/fd"),
+        ("stdin", "/proc/self/fd/0"),
+        ("stdout", "/proc/self/fd/1"),
+        ("stderr", "/proc/self/fd/2"),
+    ] {
+        let _ = dir.symlink(name, target);
+    }
     let _ = dir.create("pts", FileType::Directory, 0o755);
     if let Ok(input) = dir.create("input", FileType::Directory, 0o755) {
         for (name, node) in crate::input::nodes() {

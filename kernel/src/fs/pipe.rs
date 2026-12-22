@@ -21,6 +21,8 @@ pub const PIPE_BUF: usize = 4096;
 
 pub struct Pipe {
     ino: u64,
+    /// Its creator, who may open it again (`/dev/fd/N`).
+    owner: SpinLock<(u32, u32)>,
     buf: SpinLock<VecDeque<u8>>,
     readers: AtomicUsize,
     writers: AtomicUsize,
@@ -38,6 +40,7 @@ impl Pipe {
     fn new() -> Arc<Self> {
         Arc::new(Self {
             ino: new_ino(),
+            owner: SpinLock::new(super::perm::fs_ids()),
             buf: SpinLock::new(VecDeque::new()),
             readers: AtomicUsize::new(0),
             writers: AtomicUsize::new(0),
@@ -174,6 +177,13 @@ impl Inode for PipeEnd {
     }
     fn perm(&self) -> u32 {
         0o600
+    }
+    fn owner(&self) -> (u32, u32) {
+        *self.pipe.owner.lock()
+    }
+    fn set_owner(&self, uid: u32, gid: u32) -> KResult<()> {
+        *self.pipe.owner.lock() = (uid, gid);
+        Ok(())
     }
     fn seekable(&self) -> bool {
         false
@@ -356,6 +366,13 @@ impl Inode for Fifo {
     }
     fn set_perm(&self, perm: u32) -> KResult<()> {
         self.perm.store(perm & 0o7777, Ordering::Relaxed);
+        Ok(())
+    }
+    fn owner(&self) -> (u32, u32) {
+        *self.pipe.owner.lock()
+    }
+    fn set_owner(&self, uid: u32, gid: u32) -> KResult<()> {
+        *self.pipe.owner.lock() = (uid, gid);
         Ok(())
     }
     fn seekable(&self) -> bool {
