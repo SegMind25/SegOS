@@ -1,5 +1,6 @@
 //! A DHCP client (RFC 2131) for each Ethernet interface, run by the
-//! network thread: discover, request, bound. What the server says (address,
+//! network thread: discover, request, bound, and a new request halfway
+//! through the lease. What the server says (address,
 //! router, DNS servers) configures the interface; `/proc/net/pnp` shows the
 //! DNS servers.
 
@@ -11,8 +12,15 @@ use alloc::vec::Vec;
 #[derive(Clone, Copy, PartialEq)]
 enum Phase {
     Discover,
-    Request { server: u32, offered: u32 },
-    Bound,
+    Request {
+        server: u32,
+        offered: u32,
+    },
+    /// With what to ask for when the lease is to be renewed.
+    Bound {
+        server: u32,
+        offered: u32,
+    },
 }
 
 struct Client {
@@ -54,7 +62,7 @@ fn message(c: &Client) -> Vec<u8> {
             m.extend_from_slice(&[54, 4]);
             m.extend_from_slice(&server.to_be_bytes());
         }
-        Phase::Bound => {}
+        Phase::Bound { .. } => {}
     }
     m.extend_from_slice(&[55, 4, 1, 3, 6, 15]); // mask, router, DNS, domain
     m.extend_from_slice(&[12, 5]);
@@ -67,18 +75,22 @@ fn message(c: &Client) -> Vec<u8> {
 pub fn tick(now: u64) {
     let mut out = Vec::new();
     for c in CLIENTS.lock().iter_mut() {
-        if c.phase == Phase::Bound || now < c.next_send {
+        if now < c.next_send {
             continue;
+        }
+        if let Phase::Bound { server, offered } = c.phase {
+            c.phase = Phase::Request { server, offered };
+            c.tries = 0;
         }
         if c.tries >= 4 {
             c.phase = Phase::Discover;
         }
         c.tries += 1;
         c.next_send = now + (1u64 << c.tries.min(3)) * 1_000_000_000;
-        out.push(message(c));
+        out.push((c.iface.clone(), message(c)));
     }
-    for m in out {
-        let _ = super::udp::send_datagram((0, 68), (u32::MAX, 67), &m);
+    for (f, m) in out {
+        super::udp::send_broadcast(&f, (0, 68), 67, &m);
     }
 }
 
@@ -135,17 +147,26 @@ pub fn input(f: &Arc<Iface>, m: &[u8]) -> bool {
             drop(list);
             tick(crate::time::monotonic_ns());
         }
-        (Phase::Request { .. }, 5) => {
+        (Phase::Request { server, .. }, 5) => {
             let mask = option(opts, 1).and_then(ip4).unwrap_or(0xffff_ff00);
             let prefix = mask.leading_ones() as u8;
             let router = option(opts, 3).and_then(ip4);
             let dns: Vec<u32> = option(opts, 6)
                 .map(|v| v.chunks_exact(4).filter_map(ip4).collect())
                 .unwrap_or_default();
-            *f.addr.lock() = Some((yiaddr, prefix));
+            // Half the lease (a day, if the server does not say).
+            let lease = option(opts, 51).and_then(ip4).unwrap_or(86400).max(60);
+            c.next_send = crate::time::monotonic_ns() + lease as u64 * 500_000_000;
+            let known = f.addr.lock().replace((yiaddr, prefix)) == Some((yiaddr, prefix));
             *f.gateway.lock() = router;
             *f.dns.lock() = dns;
-            c.phase = Phase::Bound;
+            c.phase = Phase::Bound {
+                server,
+                offered: yiaddr,
+            };
+            if known {
+                return true; // renewed
+            }
             crate::info!(
                 "net: {} is {}/{}{} (DHCP)",
                 f.name,

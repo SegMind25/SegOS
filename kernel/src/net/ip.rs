@@ -77,7 +77,19 @@ pub fn output(src: u32, dst: u32, proto: u8, payload: &[u8]) -> KResult<()> {
 const MTU: usize = 1500;
 const MORE_FRAGMENTS: u16 = 0x2000;
 
-fn send_part(src: u32, dst: u32, proto: u8, id: u16, frag: u16, payload: &[u8]) -> KResult<()> {
+/// A packet of its own, for the caller to send.
+pub fn packet(src: u32, dst: u32, proto: u8, payload: &[u8]) -> Vec<u8> {
+    build(
+        src,
+        dst,
+        proto,
+        ID.fetch_add(1, Ordering::Relaxed),
+        0,
+        payload,
+    )
+}
+
+fn build(src: u32, dst: u32, proto: u8, id: u16, frag: u16, payload: &[u8]) -> Vec<u8> {
     let len = 20 + payload.len();
     let mut p = Vec::with_capacity(len);
     p.extend_from_slice(&[0x45, 0]);
@@ -90,6 +102,11 @@ fn send_part(src: u32, dst: u32, proto: u8, id: u16, frag: u16, payload: &[u8]) 
     let c = checksum(&p, 0);
     p[10..12].copy_from_slice(&c.to_be_bytes());
     p.extend_from_slice(payload);
+    p
+}
+
+fn send_part(src: u32, dst: u32, proto: u8, id: u16, frag: u16, payload: &[u8]) -> KResult<()> {
+    let p = build(src, dst, proto, id, frag, payload);
     #[cfg(feature = "ktest")]
     if tests::disturb(dst, &p) {
         return Ok(());

@@ -357,7 +357,7 @@ pub fn send_ip(dst: u32, packet: Vec<u8>) -> KResult<()> {
     Ok(())
 }
 
-/// Sends a raw Ethernet broadcast (DHCP before the interface has an address).
+/// Sends a packet to everyone on `f`'s network, whatever the routes say.
 pub fn send_broadcast(f: &Iface, packet: &[u8]) {
     eth_send(f, BROADCAST_MAC, ETH_IP, packet);
 }

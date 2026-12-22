@@ -82,6 +82,17 @@ impl UdpSocket {
 
 /// Sends one datagram from `src` to `dst`.
 pub fn send_datagram(src: (u32, u16), dst: (u32, u16), data: &[u8]) -> KResult<()> {
+    ip::output(src.0, dst.0, PROTO_UDP, &datagram(src, dst, data))
+}
+
+/// Sends one datagram to everyone on `f`'s network (it may have no address
+/// yet).
+pub fn send_broadcast(f: &Arc<Iface>, src: (u32, u16), port: u16, data: &[u8]) {
+    let d = datagram(src, (u32::MAX, port), data);
+    iface::send_broadcast(f, &ip::packet(src.0, u32::MAX, PROTO_UDP, &d));
+}
+
+fn datagram(src: (u32, u16), dst: (u32, u16), data: &[u8]) -> Vec<u8> {
     let len = 8 + data.len();
     let mut d = Vec::with_capacity(len);
     d.extend_from_slice(&src.1.to_be_bytes());
@@ -94,7 +105,7 @@ pub fn send_datagram(src: (u32, u16), dst: (u32, u16), data: &[u8]) -> KResult<(
         c = 0xffff;
     }
     d[6..8].copy_from_slice(&c.to_be_bytes());
-    ip::output(src.0, dst.0, PROTO_UDP, &d)
+    d
 }
 
 pub fn input(f: &Arc<Iface>, src: u32, dst: u32, body: &[u8]) {
