@@ -2,13 +2,15 @@
 //! (and QEMU's `intel-hda`/`ich9-intel-hda`), with its codecs.
 //!
 //! The controller is reset, its command ring (CORB) and response ring
-//! (RIRB) set up, and every codec's audio function group configured for
-//! playback: widgets powered up, amplifiers unmuted, output pins enabled
-//! (with EAPD), and every output converter (DAC) listening to stream 1.
-//! One output stream plays a cyclic buffer described by a buffer
-//! descriptor list; `sound.rs` puts ALSA's PCM interface on top of it.
-//! The position is read from the stream's LPIB register (no interrupts).
+//! (RIRB) set up, and every codec's audio function group configured:
+//! widgets powered up, amplifiers unmuted, output pins enabled (with
+//! EAPD), every output converter (DAC) listening to stream 1, and one
+//! input converter (ADC) connected to the microphone and sending stream 2.
+//! Two streams, one out and one in, each go round a cyclic buffer of
+//! [`RING`] bytes and interrupt after every [`PERIOD`]; `sound.rs` mixes
+//! what programs play into the one and hands out what the other recorded.
 
+use super::msi::Irq;
 use super::pci::{self, Bar};
 use crate::mm::{PAGE_SIZE, frame, paging, phys_to_virt};
 use crate::sync::SpinLock;
@@ -18,6 +20,7 @@ use core::ptr::{read_volatile, write_volatile};
 const GCAP: u64 = 0x00;
 const GCTL: u64 = 0x08;
 const STATESTS: u64 = 0x0e;
+const INTCTL: u64 = 0x20;
 const CORBLBASE: u64 = 0x40;
 const CORBUBASE: u64 = 0x44;
 const CORBWP: u64 = 0x48;
@@ -34,6 +37,7 @@ const RIRBSIZE: u64 = 0x5e;
 
 // Stream descriptor registers (from the descriptor's base).
 const SD_CTL: u64 = 0x00;
+const SD_STS: u64 = 0x03;
 const SD_LPIB: u64 = 0x04;
 const SD_CBL: u64 = 0x08;
 const SD_LVI: u64 = 0x0c;
@@ -41,12 +45,27 @@ const SD_FMT: u64 = 0x12;
 const SD_BDPL: u64 = 0x18;
 const SD_BDPU: u64 = 0x1c;
 
-/// The stream tag the DACs listen to.
-const STREAM_TAG: u32 = 1;
 /// 48 kHz, 16 bits, 2 channels.
-pub const FORMAT: u16 = 0x0011;
-/// The most buffer descriptors a list may hold.
-pub const MAX_PAGES: usize = 256;
+const FORMAT: u16 = 0x0011;
+/// Bytes in a stream's cyclic buffer, and between its interrupts.
+pub const RING: usize = 64 << 10;
+pub const PERIOD: usize = 1024;
+
+/// The two streams; the converters know them by tag, 1 and 2.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Dir {
+    Out = 0,
+    In = 1,
+}
+
+/// A stream descriptor and its cyclic buffer.
+struct Stream {
+    /// The descriptor's register base, and its bit in INTCTL.
+    sd: u64,
+    bit: u32,
+    bdl: u64,
+    pages: Vec<u64>,
+}
 
 pub struct Hda {
     mmio: u64,
@@ -54,14 +73,12 @@ pub struct Hda {
     rirb: u64,
     corb_wp: u16,
     rirb_rp: u16,
-    /// The output stream descriptor's register base.
-    sd: u64,
-    bdl: u64,
-    /// The pages of the cyclic buffer, and its length in bytes.
-    pages: Vec<u64>,
-    len: usize,
-    /// (codec address, DAC node ids).
-    dacs: Vec<(u32, u32)>,
+    /// Out and In; the latter's descriptor may be missing.
+    streams: [Option<Stream>; 2],
+    dacs: usize,
+    /// The codec whose ADC records, if one does.
+    adc: Option<u32>,
+    pub irq: Option<&'static Irq>,
     pub vendor: u32,
     pub base: u64,
 }
@@ -70,6 +87,11 @@ static HDA: SpinLock<Option<Hda>> = SpinLock::new(None);
 
 pub fn present() -> bool {
     HDA.lock().is_some()
+}
+
+/// Whether there is a microphone or a line input.
+pub fn records() -> bool {
+    HDA.lock().as_ref().is_some_and(|h| h.adc.is_some())
 }
 
 /// Runs `f` on the controller, if there is one.
@@ -138,7 +160,7 @@ impl Hda {
         self.verb(cad, nid, 0xf00 << 8 | p).unwrap_or(0)
     }
 
-    /// Sets up one codec's audio function groups for playback.
+    /// Sets up one codec's audio function groups.
     fn configure_codec(&mut self, cad: u32) {
         if self.vendor == 0 {
             self.vendor = self.param(cad, 0, 0x00);
@@ -165,16 +187,17 @@ impl Hda {
                 // Input amplifiers (mixers): every input unmuted.
                 if caps & 1 << 1 != 0 && ty == 2 {
                     let inputs = self.param(cad, nid, 0x0e) & 0x7f;
+                    let gain = self.param(cad, nid, 0x0d) & 0x7f;
                     for i in 0..inputs.min(16) {
-                        self.verb(cad, nid, 0x3 << 16 | 0x7000 | i << 8);
+                        self.verb(cad, nid, 0x3 << 16 | 0x7000 | i << 8 | gain);
                     }
                 }
                 match ty {
                     0 => {
                         // An output converter: stream 1, channel 0.
-                        self.verb(cad, nid, 0x706 << 8 | STREAM_TAG << 4);
+                        self.verb(cad, nid, 0x706 << 8 | 1 << 4);
                         self.verb(cad, nid, 0x2 << 16 | FORMAT as u32);
-                        self.dacs.push((cad, nid));
+                        self.dacs += 1;
                     }
                     4 => {
                         let pin = self.param(cad, nid, 0x0c);
@@ -190,117 +213,180 @@ impl Hda {
                     _ => {}
                 }
             }
+            for nid in start..start + n {
+                let ty = (self.param(cad, nid, 0x09) >> 20) & 0xf;
+                if ty == 1 && self.adc.is_none() && self.connect_input(cad, nid) {
+                    self.adc = Some(cad);
+                }
+            }
         }
     }
 
-    /// Stops the stream and gives it a cyclic buffer of `len` bytes
-    /// (zeroed); returns false if that is too long.
-    pub fn setup(&mut self, len: usize) -> bool {
-        if len == 0 || len > MAX_PAGES * PAGE_SIZE as usize {
+    /// The nodes a widget takes its input from.
+    fn connections(&mut self, cad: u32, nid: u32) -> Vec<u32> {
+        let n = self.param(cad, nid, 0x0e);
+        let long = n & 0x80 != 0;
+        let (bits, each) = if long { (16, 2) } else { (8, 4) };
+        let mut list: Vec<u32> = Vec::new();
+        for i in 0..n & 0x7f {
+            let word = self.verb(cad, nid, 0xf02 << 8 | (i - i % each));
+            let e = word.unwrap_or(0) >> (i % each * bits) & ((1 << bits) - 1);
+            let top = 1 << (bits - 1);
+            let node = e & (top - 1);
+            match list.last() {
+                // The top bit: everything from the last one to here.
+                Some(&from) if e & top != 0 => list.extend(from + 1..=node),
+                _ => list.push(node),
+            }
+        }
+        list
+    }
+
+    /// The best input pin that `nid` can listen to: how good it is and
+    /// which connection leads there from each node on the way.
+    fn find_input(&mut self, cad: u32, nid: u32, depth: u32) -> Option<(u32, Vec<(u32, u32)>)> {
+        let ty = (self.param(cad, nid, 0x09) >> 20) & 0xf;
+        if ty == 4 {
+            if self.param(cad, nid, 0x0c) & 1 << 5 == 0 {
+                return None; // not an input
+            }
+            let config = self.verb(cad, nid, 0xf1c << 8).unwrap_or(0);
+            let score = match (config >> 30, config >> 20 & 0xf) {
+                (1, _) => return None, // nothing is wired to it
+                (2, 0xa) => 4,         // the built-in microphone
+                (_, 0xa) => 3,         // a microphone's socket
+                (_, 0x8) => 2,         // line in
+                _ => 1,
+            };
+            return Some((score, alloc::vec![(nid, u32::MAX)]));
+        }
+        if depth == 0 {
+            return None;
+        }
+        let mut best: Option<(u32, Vec<(u32, u32)>)> = None;
+        for (i, from) in self.connections(cad, nid).into_iter().enumerate() {
+            if let Some((score, mut way)) = self.find_input(cad, from, depth - 1)
+                && best.as_ref().is_none_or(|b| score > b.0)
+            {
+                way.push((nid, i as u32));
+                best = Some((score, way));
+            }
+        }
+        best
+    }
+
+    /// Lets input converter `adc` record from the best input there is.
+    fn connect_input(&mut self, cad: u32, adc: u32) -> bool {
+        let Some((_, way)) = self.find_input(cad, adc, 4) else {
             return false;
-        }
-        self.stop();
-        let ctl = self.sd + SD_CTL;
-        self.w8(ctl, self.r8(ctl) | 1);
-        let mmio = self.mmio;
-        wait_for(|| unsafe { read_volatile((mmio + ctl) as *const u8) } & 1 != 0);
-        self.w8(ctl, self.r8(ctl) & !1);
-        wait_for(|| unsafe { read_volatile((mmio + ctl) as *const u8) } & 1 == 0);
-        let pages = len.div_ceil(PAGE_SIZE as usize);
-        while self.pages.len() < pages {
-            match frame::alloc_zeroed() {
-                Some(p) => self.pages.push(p),
-                None => return false,
-            }
-        }
-        for &p in &self.pages {
-            unsafe { core::ptr::write_bytes(phys_to_virt(p), 0, PAGE_SIZE as usize) };
-        }
-        let bdl = phys_to_virt(self.bdl) as *mut u32;
-        for i in 0..pages {
-            let chunk = (len - i * PAGE_SIZE as usize).min(PAGE_SIZE as usize);
-            let p = self.pages[i];
-            unsafe {
-                write_volatile(bdl.add(i * 4), p as u32);
-                write_volatile(bdl.add(i * 4 + 1), (p >> 32) as u32);
-                write_volatile(bdl.add(i * 4 + 2), chunk as u32);
-                write_volatile(bdl.add(i * 4 + 3), 0);
-            }
-        }
-        // A list holds at least two entries: split a single page in two.
-        let entries = if pages == 1 {
-            let half = (len / 2) & !3;
-            unsafe {
-                write_volatile(bdl.add(2), half as u32);
-                write_volatile(bdl.add(4), self.pages[0] as u32 + half as u32);
-                write_volatile(bdl.add(5), (self.pages[0] >> 32) as u32);
-                write_volatile(bdl.add(6), (len - half) as u32);
-                write_volatile(bdl.add(7), 0);
-            }
-            2
-        } else {
-            pages
         };
-        self.len = len;
-        self.w32(self.sd + SD_BDPL, self.bdl as u32);
-        self.w32(self.sd + SD_BDPU, (self.bdl >> 32) as u32);
-        self.w32(self.sd + SD_CBL, len as u32);
-        self.w16(self.sd + SD_LVI, (entries - 1) as u16);
-        self.w16(self.sd + SD_FMT, FORMAT);
-        // Stream tag in bits 20..24 of the 24-bit control register.
-        self.w8(ctl + 2, (STREAM_TAG << 4) as u8);
+        for (nid, input) in way {
+            if input == u32::MAX {
+                // The pin: input on, with 80% bias voltage for a microphone.
+                let vref = self.param(cad, nid, 0x0c) >> 8 & 1 << 4 != 0;
+                self.verb(cad, nid, 0x707 << 8 | 0x20 | if vref { 4 } else { 0 });
+                continue;
+            }
+            let caps = self.param(cad, nid, 0x09);
+            if caps >> 20 & 0xf != 2 {
+                self.verb(cad, nid, 0x701 << 8 | input); // a mixer has no choice
+            }
+            if caps & 1 << 1 != 0 {
+                let gain = self.param(cad, nid, 0x0d) & 0x7f;
+                self.verb(cad, nid, 0x3 << 16 | 0x7000 | input << 8 | gain);
+            }
+        }
+        self.verb(cad, adc, 0x706 << 8 | 2 << 4);
+        self.verb(cad, adc, 0x2 << 16 | FORMAT as u32);
         true
     }
 
-    /// Copies `data` into the cyclic buffer at byte `off`.
-    pub fn write(&mut self, mut off: usize, data: &[u8]) {
-        let mut done = 0;
-        while done < data.len() {
-            off %= self.len;
-            let page = off / PAGE_SIZE as usize;
-            let within = off % PAGE_SIZE as usize;
-            let n = (data.len() - done)
-                .min(PAGE_SIZE as usize - within)
-                .min(self.len - off);
-            unsafe {
-                core::ptr::copy_nonoverlapping(
-                    data[done..].as_ptr(),
-                    phys_to_virt(self.pages[page]).add(within),
-                    n,
-                )
-            };
-            done += n;
-            off += n;
+    /// Starts a stream at the beginning of its cyclic buffer (zeroed).
+    pub fn start(&mut self, dir: Dir) {
+        let Some(s) = &self.streams[dir as usize] else {
+            return;
+        };
+        let ctl = s.sd + SD_CTL;
+        self.w8(ctl, 0);
+        // Reset it: a matter of microseconds.
+        for bit in [1, 0] {
+            self.w8(ctl, bit);
+            let give_up = crate::time::monotonic_ns() + 1_000_000;
+            while self.r8(ctl) & 1 != bit && crate::time::monotonic_ns() < give_up {
+                core::hint::spin_loop();
+            }
+        }
+        for &p in &s.pages {
+            unsafe { core::ptr::write_bytes(phys_to_virt(p), 0, PAGE_SIZE as usize) };
+        }
+        self.w32(s.sd + SD_BDPL, s.bdl as u32);
+        self.w32(s.sd + SD_BDPU, (s.bdl >> 32) as u32);
+        self.w32(s.sd + SD_CBL, RING as u32);
+        self.w16(s.sd + SD_LVI, (RING / PERIOD - 1) as u16);
+        self.w16(s.sd + SD_FMT, FORMAT);
+        // The stream's tag is in bits 20..24 of the 24-bit control register.
+        self.w8(ctl + 2, (dir as u8 + 1) << 4);
+        self.w32(INTCTL, self.r32(INTCTL) | 1 << 31 | s.bit);
+        self.w8(ctl, 1 << 1 | 1 << 2); // run, interrupt on completion
+    }
+
+    pub fn stop(&mut self, dir: Dir) {
+        if let Some(s) = &self.streams[dir as usize] {
+            self.w8(s.sd + SD_CTL, 0);
+            self.w8(s.sd + SD_STS, 0x1c);
         }
     }
 
-    /// Zeroes `len` bytes of the cyclic buffer from byte `off`.
-    pub fn silence(&mut self, off: usize, len: usize) {
-        let zeros = [0u8; 512];
-        let mut left = len.min(self.len);
-        let mut at = off;
-        while left > 0 {
-            let n = left.min(zeros.len());
-            self.write(at, &zeros[..n]);
-            at += n;
-            left -= n;
+    /// Acknowledges the streams' interrupts; returns whether there were any.
+    pub fn acknowledge(&mut self) -> bool {
+        let mut any = false;
+        for s in self.streams.iter().flatten() {
+            let sts = self.r8(s.sd + SD_STS) & 0x1c;
+            if sts != 0 {
+                self.w8(s.sd + SD_STS, sts);
+                any = true;
+            }
+        }
+        any
+    }
+
+    /// Where the controller is in a cyclic buffer (bytes).
+    pub fn position(&self, dir: Dir) -> usize {
+        let s = &self.streams[dir as usize];
+        s.as_ref()
+            .map_or(0, |s| self.r32(s.sd + SD_LPIB) as usize % RING)
+    }
+
+    /// The pages of a cyclic buffer.
+    pub fn pages(&self, dir: Dir) -> &[u64] {
+        self.streams[dir as usize]
+            .as_ref()
+            .map_or(&[], |s| &s.pages)
+    }
+}
+
+/// A stream descriptor's buffer and the list that describes it.
+fn new_stream(index: u64) -> Option<Stream> {
+    let s = Stream {
+        sd: 0x80 + index * 0x20,
+        bit: 1 << index,
+        bdl: frame::alloc_zeroed()?,
+        pages: (0..RING / PAGE_SIZE as usize)
+            .map(|_| frame::alloc_zeroed())
+            .collect::<Option<_>>()?,
+    };
+    let bdl = phys_to_virt(s.bdl) as *mut u32;
+    for i in 0..RING / PERIOD {
+        let at = i * PERIOD;
+        let p = s.pages[at / PAGE_SIZE as usize] + (at as u64 % PAGE_SIZE);
+        unsafe {
+            write_volatile(bdl.add(i * 4), p as u32);
+            write_volatile(bdl.add(i * 4 + 1), (p >> 32) as u32);
+            write_volatile(bdl.add(i * 4 + 2), PERIOD as u32);
+            write_volatile(bdl.add(i * 4 + 3), 1); // interrupt when done
         }
     }
-
-    pub fn start(&mut self) {
-        let ctl = self.sd + SD_CTL;
-        self.w8(ctl, self.r8(ctl) | 1 << 1);
-    }
-
-    pub fn stop(&mut self) {
-        let ctl = self.sd + SD_CTL;
-        self.w8(ctl, self.r8(ctl) & !(1 << 1));
-    }
-
-    /// Where the controller is in the cyclic buffer (bytes).
-    pub fn position(&self) -> usize {
-        self.r32(self.sd + SD_LPIB) as usize % self.len.max(1)
-    }
+    Some(s)
 }
 
 fn init_controller(d: &pci::Device) -> Option<Hda> {
@@ -315,11 +401,10 @@ fn init_controller(d: &pci::Device) -> Option<Hda> {
         rirb: frame::alloc_zeroed()?,
         corb_wp: 0,
         rirb_rp: 0,
-        sd: 0,
-        bdl: frame::alloc_zeroed()?,
-        pages: Vec::new(),
-        len: 0,
-        dacs: Vec::new(),
+        streams: [None, None],
+        dacs: 0,
+        adc: None,
+        irq: super::msi::enable_msi(d),
         vendor: 0,
         base: addr,
     };
@@ -338,7 +423,11 @@ fn init_controller(d: &pci::Device) -> Option<Hda> {
     if oss == 0 {
         return None;
     }
-    h.sd = 0x80 + iss * 0x20;
+    // Input descriptors come first, then the output ones.
+    h.streams[Dir::Out as usize] = Some(new_stream(iss)?);
+    if iss > 0 {
+        h.streams[Dir::In as usize] = Some(new_stream(0)?);
+    }
     // CORB and RIRB: 256 entries each.
     h.w8(CORBCTL, 0);
     h.w8(RIRBCTL, 0);
@@ -363,8 +452,11 @@ fn init_controller(d: &pci::Device) -> Option<Hda> {
             h.configure_codec(cad);
         }
     }
-    if h.dacs.is_empty() {
+    if h.dacs == 0 {
         return None;
+    }
+    if h.streams[Dir::In as usize].is_none() {
+        h.adc = None;
     }
     Some(h)
 }
@@ -378,12 +470,17 @@ pub fn init() {
         match init_controller(&d) {
             Some(h) => {
                 crate::info!(
-                    "hda: {:04x}:{:04x} at {:#x}, codec {:08x}, {} DAC(s)",
+                    "hda: {:04x}:{:04x} at {:#x}, codec {:08x}, {} DAC(s), {}",
                     d.vendor,
                     d.device,
                     h.base,
                     h.vendor,
-                    h.dacs.len()
+                    h.dacs,
+                    if h.adc.is_some() {
+                        "records"
+                    } else {
+                        "no input"
+                    }
                 );
                 *HDA.lock() = Some(h);
                 return;

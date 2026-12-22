@@ -478,6 +478,7 @@ pub fn openat(ctx: &Ctx, dirfd: i32, path: u64, flags: u32, mode: u32) -> KResul
         inode.opened(flags)?;
         match inode.open_fifo(flags) {
             Some(end) => {
+                end.opened(flags)?;
                 fs::pipe::rendezvous(&end, flags & O_NONBLOCK != 0)?;
                 end
             }

@@ -480,20 +480,32 @@ fn qemu(img: &Path) -> Command {
     cmd.arg("-drive")
         .arg(format!("format=raw,file={}", img.display()));
     // An HD Audio card whose output QEMU records (the shell session
-    // checks what `aplay` played).
-    let wav = root().join("target/audio.wav");
-    let _ = std::fs::remove_file(&wav);
-    cmd.arg("-audiodev")
-        .arg(format!(
+    // checks what `aplay` played) and whose input is a tone.
+    let _ = std::fs::remove_file(root().join("target/audio.wav"));
+    let audio = match audio_input() {
+        Some(config) => {
+            cmd.env("ALSA_CONFIG_PATH", config);
+            let one = "try-poll=off,frequency=48000,channels=2,format=s16";
+            let side = |dir: &str| {
+                one.split(',')
+                    .fold(format!(",{dir}.dev=segos-{dir}"), |s, o| {
+                        format!("{s},{dir}.{o}")
+                    })
+            };
+            format!("alsa,id=snd0{}{}", side("in"), side("out"))
+        }
+        None => format!(
             "wav,id=snd0,path={},out.frequency=48000,out.channels=2,out.format=s16",
-            wav.display()
-        ))
-        .args([
-            "-device",
-            "ich9-intel-hda",
-            "-device",
-            "hda-output,audiodev=snd0",
-        ]);
+            root().join("target/audio.wav").display()
+        ),
+    };
+    let codec = if audio.starts_with("alsa") {
+        "hda-duplex,audiodev=snd0"
+    } else {
+        "hda-output,audiodev=snd0"
+    };
+    cmd.args(["-audiodev", &audio])
+        .args(["-device", "ich9-intel-hda", "-device", codec]);
     // A USB controller with a keyboard and a mouse (the shell session
     // types on the keyboard through QMP).
     cmd.args(["-device", "qemu-xhci,id=xhci"])
@@ -641,6 +653,53 @@ fn parse_ppm(data: &[u8]) -> Result<(usize, usize, &[u8]), String> {
 /// The shell session played one second of a 440 Hz tone: QEMU's
 /// recording must hold it (about 48000 loud frames whose zero crossings
 /// give 440 Hz).
+/// A configuration for libasound, on which QEMU's sound then runs: its
+/// output goes to `target/audio.wav`, its input is a 1000 Hz tone from
+/// `target/tone.raw`. None where QEMU has no ALSA.
+fn audio_input() -> Option<PathBuf> {
+    static CONFIG: std::sync::OnceLock<Option<PathBuf>> = std::sync::OnceLock::new();
+    CONFIG
+        .get_or_init(|| {
+            let lib = Path::new("/usr/lib/x86_64-linux-gnu");
+            if !lib.join("qemu/audio-alsa.so").exists() || !lib.join("libasound.so.2").exists() {
+                return None;
+            }
+            let target = root().join("target");
+            let mut tone = Vec::new();
+            for i in 0..48000 {
+                let x = (i as f64 * 1000.0 / 48000.0 * std::f64::consts::TAU).sin();
+                let v = ((x * 8000.0) as i16).to_le_bytes();
+                tone.extend_from_slice(&[v[0], v[1], v[0], v[1]]);
+            }
+            std::fs::write(target.join("tone.raw"), tone.repeat(30)).ok()?;
+            let config = target.join("asound.conf");
+            std::fs::write(
+                &config,
+                format!(
+                    "pcm.segos-in {{ type file slave.pcm {{ type null }} file /dev/null infile \"{0}/tone.raw\" format raw }}\n\
+                     pcm.segos-out {{ type file slave.pcm {{ type null }} file \"{0}/audio.wav\" format wav }}\n",
+                    target.display()
+                ),
+            )
+            .ok()?;
+            Some(config)
+        })
+        .clone()
+}
+
+/// How strong frequency `hz` is in `samples` (its amplitude).
+fn amplitude(samples: &[i16], hz: f64) -> f64 {
+    let (mut re, mut im) = (0.0, 0.0);
+    for (i, &x) in samples.iter().enumerate() {
+        let a = i as f64 * hz / 48000.0 * std::f64::consts::TAU;
+        re += x as f64 * a.cos();
+        im += x as f64 * a.sin();
+    }
+    2.0 * f64::hypot(re, im) / samples.len() as f64
+}
+
+/// What the card played: 1 s of 440 Hz, then that together with 660 Hz
+/// from a second program.
 fn check_tone() -> Result<(), String> {
     let data = read(&root().join("target/audio.wav"))?;
     let Some(at) = data.windows(4).position(|w| w == b"data") else {
@@ -650,27 +709,38 @@ fn check_tone() -> Result<(), String> {
         .chunks_exact(4)
         .map(|f| i16::from_le_bytes([f[0], f[1]]))
         .collect();
-    let loud: Vec<usize> = (0..samples.len())
-        .filter(|&i| samples[i].unsigned_abs() > 2000)
-        .collect();
-    let (Some(&first), Some(&last)) = (loud.first(), loud.last()) else {
+    // Sounds, with at least 10 ms of silence between them.
+    let mut sounds: Vec<(usize, usize)> = Vec::new();
+    for (i, _) in samples
+        .iter()
+        .enumerate()
+        .filter(|(_, x)| x.unsigned_abs() > 300)
+    {
+        match sounds.last_mut() {
+            Some((_, end)) if i - *end < 480 => *end = i,
+            _ => sounds.push((i, i)),
+        }
+    }
+    let mut ok = sounds.len() == 2;
+    for (i, &(from, to)) in sounds.iter().enumerate() {
+        let secs = (to - from) as f64 / 48000.0;
+        // (The middle, where both programs play.)
+        let middle = &samples[from + (to - from) / 4..][..((to - from) / 2).min(12000)];
+        let (a, b) = (amplitude(middle, 440.0), amplitude(middle, 660.0));
+        println!("xtask: sound: {secs:.2} s of 440 Hz at {a:.0} and 660 Hz at {b:.0}");
+        ok &= (0.98..=1.4).contains(&secs) && (11000.0..13000.0).contains(&a);
+        ok &= if i == 0 {
+            secs < 1.02 && b < 500.0
+        } else {
+            (11000.0..13000.0).contains(&b)
+        };
+    }
+    if !ok {
         return Err(format!(
-            "audio.wav: {} frames, all silent: the tone did not play",
+            "sound: expected 1 s of 440 Hz, then 440 and 660 Hz together, at 12000 each; \
+             {} sounds in {} frames",
+            sounds.len(),
             samples.len()
-        ));
-    };
-    let tone = &samples[first..=last];
-    let crossings = tone.windows(2).filter(|w| (w[0] < 0) != (w[1] < 0)).count();
-    let secs = tone.len() as f64 / 48000.0;
-    let hz = crossings as f64 / 2.0 / secs;
-    println!(
-        "xtask: sound: QEMU recorded {:.2} s of tone at {hz:.0} Hz ({} frames in all)",
-        secs,
-        samples.len()
-    );
-    if !(0.9..=1.1).contains(&secs) || !(430.0..=450.0).contains(&hz) {
-        return Err(format!(
-            "sound: expected 1 s of 440 Hz, recorded {secs:.2} s at {hz:.0} Hz"
         ));
     }
     Ok(())
@@ -1184,9 +1254,20 @@ fn shell_session(img: &Path) -> Result<(), String> {
     let played_tone = rootfs.join("aplay").exists();
     if played_tone {
         steps.push((
-            "python3 -c \"import wave,struct,math; w=wave.open('/tmp/tone.wav','wb'); w.setnchannels(2); w.setsampwidth(2); w.setframerate(48000); w.writeframes(b''.join(struct.pack('<hh',v,v) for v in (int(12000*math.sin(2*math.pi*440*i/48000)) for i in range(48000)))); w.close()\" && aplay -q -D hw:0,0 /tmp/tone.wav; echo APLAY-$?",
+            "python3 -c \"import wave,struct,math; [(w:=wave.open('/tmp/%d.wav'%hz,'wb'), w.setnchannels(2), w.setsampwidth(2), w.setframerate(48000), w.writeframes(b''.join(struct.pack('<hh',v,v) for v in (int(12000*math.sin(2*math.pi*hz*i/48000)) for i in range(48000)))), w.close()) for hz in (440,660)]\" && aplay -q -D hw:0,0 /tmp/440.wav; echo APLAY-$?",
             "APLAY-0",
         ));
+        // Two programs at once, one through mapped buffers; and volume.
+        steps.push((
+            "sleep 0.2; aplay -q /tmp/440.wav & aplay -q -M /tmp/660.wav; echo MIXED-$?; wait; amixer sset Master 80% | grep -o '80%. .-10.00dB' | head -1; amixer -q sset Master 100%",
+            "MIXED-0",
+        ));
+        if audio_input().is_some() {
+            steps.push((
+                "arecord -q -M -d 1 -f S16_LE -r 48000 -c 2 /tmp/rec.wav; python3 -c \"import wave; w=wave.open('/tmp/rec.wav'); n=w.getnframes(); d=memoryview(w.readframes(n)).cast('h')[::2]; print('REC', n, round(sum((a<0)!=(b<0) for a,b in zip(d,d[1:]))/20)*10, max(d)//1000)\"",
+                "REC 48000 1000 8",
+            ));
+        }
     }
     // Phase 8: Firefox, headless, renders a page to a PNG; Ubuntu's
     // python3 reads the colours back (see pngcheck.py). Slow without KVM.

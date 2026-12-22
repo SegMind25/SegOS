@@ -604,16 +604,20 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    `makepkg -si` of `yay-bin` as an ordinary user with `sudo`, and
    `yay -S` of a package compiled from source.
 3. **Sound** (done): an Intel HD Audio driver (`drivers/hda.rs`:
-   CORB/RIRB, codecs set up for playback, one output stream with a
-   buffer descriptor list) behind Linux's ALSA interface (`sound.rs`:
-   `/dev/snd/controlC0` and `pcmC0D0p`; hw_params refinement,
-   sw_params, prepare/start/drain/drop, WRITEI_FRAMES, status, SYNC_PTR,
-   poll). Ubuntu's `aplay` plays through libasound unchanged; QEMU
-   records the card's output and `cargo xtask test` measures the 440 Hz
-   tone in it. Not yet: capture, mmap transfers, mixer controls,
-   interrupts (the position is followed by a kernel thread), and dmix
-   has not been tried (the SysV shared memory and semaphores it uses are
-   there).
+   CORB/RIRB, codecs set up for playback, the best microphone or line
+   input connected to an ADC, one stream each way with an interrupt per
+   5.3 ms) behind Linux's ALSA interface (`sound.rs`: `controlC0`,
+   `pcmC0D0p`, `pcmC0D0c`; read/write and mapped transfers, mapped status
+   and control, pause, rewind, drain, poll). Eight programs can play and
+   eight record at once: SegOS mixes them itself, as sound cards that mix
+   in hardware do, so libasound's dmix is not needed. Volume and mute of
+   playback and capture are mixer controls with a dB scale and change
+   events (`amixer`). QEMU records the card's output and gives it a tone
+   as input; `cargo xtask test` measures one program's tone, two
+   programs' at once, and what `arecord` hears. Not yet: other rates
+   and formats than 48 kHz S16_LE stereo in the kernel (libasound
+   converts), HDMI sound chosen by hand, headphone detection; only
+   tried in QEMU.
 4. **USB** (`drivers/xhci.rs`, done): the xHCI controller is taken from
    the firmware, reset, and given a device context array, scratchpads, a
    command ring and an event ring; connected root ports are reset, their
