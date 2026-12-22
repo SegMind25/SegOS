@@ -16,6 +16,7 @@ mod gpt;
 mod install;
 mod iso;
 mod nettest;
+mod release;
 mod userland;
 
 use std::collections::hash_map::RandomState;
@@ -37,8 +38,11 @@ commands:
   test      check the userland tests on this Linux machine, boot the kernel
             test suite in QEMU, then boot SegOS and type commands into its
             shell over the serial port; fail if anything fails
+  release   build the disc, and next to it in target/release-files what
+            installed systems update from (needs SEGOS_UPDATE_KEY)
+  key FILE  make the secret key that signs updates
   test-install  build the disc, install from it on an empty disk in QEMU,
-            check the result with e2fsck and boot it
+            check the result with e2fsck, boot it and update it
 
 options:
   --release        optimised build
@@ -52,6 +56,9 @@ environment:
             busybox-static, downloaded with apt-get into target/busybox)
   SEGOS_REUSE_ROOTFS  keep target/rootfs.img from the last build (kernel work)
   SEGOS_NO_FIREFOX    leave Firefox off the root disk
+  SEGOS_UPDATE_KEY    the secret key's file: the images trust updates that
+                      it signed (without it they cannot update)
+  SEGOS_VERSION       the version, a number (default: the commit's date)
   XTASK_SKIP_HOST     skip `test`'s cross-check on this Linux machine
   XTASK_SKIP_GPU      skip `test`'s virtio-gpu session (QEMU without it)
   XTASK_ONLY          skip `test`'s kernel tests and run only the shell
@@ -90,11 +97,24 @@ fn main() -> ExitCode {
         eprint!("{USAGE}");
         return ExitCode::FAILURE;
     };
+    if let ("key", [_, file]) = (cmd.as_str(), &args[..]) {
+        return match release::new_key(Path::new(file)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("xtask: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let result = parse_opts(&args[1..]).and_then(|opts| match cmd.as_str() {
         "build" => build_all(&opts, false).map(|_| ()),
         "image" => image(&opts, false).map(|img| println!("{}", img.display())),
         "iso" => iso(&opts).map(|iso| println!("{}", iso.display())),
-        "test-install" => iso(&opts).and_then(|iso| install::test(&iso)),
+        "test-install" => release::test_key().and_then(|key| {
+            release::use_key(&key);
+            iso(&opts).and_then(|iso| install::test(&iso, &opts))
+        }),
+        "release" => release(&opts).map(|dir| println!("{}", dir.display())),
         "run" => image(&opts, false).and_then(|img| run(&img, &opts)),
         "test" => userland::build()
             .and_then(|u| {
@@ -264,6 +284,29 @@ fn read(p: &Path) -> Result<Vec<u8>, String> {
 
 fn image(opts: &Opts, ktest: bool) -> Result<PathBuf, String> {
     let (bootloader, kernel) = build_all(opts, ktest)?;
+    let files = boot_files(&bootloader, &kernel)?;
+    let name = if ktest { "segos-test.img" } else { "segos.img" };
+    let path = root().join("target").join(name);
+    let disk = disk_image(&files)?;
+    std::fs::write(&path, disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    Ok(path)
+}
+
+/// The kernel as it goes on disks: its debug information, five times its
+/// size, stays in target/ (updates need room for two kernels).
+fn without_debug_info(kernel: &Path) -> Result<Vec<u8>, String> {
+    let out = root().join("target/segkernel.stripped");
+    status(
+        Command::new("objcopy")
+            .arg("--strip-debug")
+            .arg(kernel)
+            .arg(&out),
+    )?;
+    read(&out)
+}
+
+/// The boot partition's files; builds the root disk too.
+fn boot_files(bootloader: &Path, kernel: &Path) -> Result<[(&'static str, Vec<u8>); 3], String> {
     let u = userland::build()?;
     if std::env::var_os("SEGOS_REUSE_ROOTFS").is_none()
         || !root().join("target/rootfs.img").exists()
@@ -271,16 +314,64 @@ fn image(opts: &Opts, ktest: bool) -> Result<PathBuf, String> {
         root_disk(&u)?;
     }
     let initramfs = userland::initramfs(&u)?;
-    let files = [
-        ("EFI/BOOT/BOOTX64.EFI", read(&bootloader)?),
-        ("boot/segkernel", read(&kernel)?),
+    Ok([
+        ("EFI/BOOT/BOOTX64.EFI", read(bootloader)?),
+        ("boot/segkernel", without_debug_info(kernel)?),
         ("boot/initramfs", initramfs),
+    ])
+}
+
+/// `target/release-files`: the disc and the update of the same system.
+fn release(opts: &Opts) -> Result<PathBuf, String> {
+    let key = release::key()?.ok_or("release needs SEGOS_UPDATE_KEY (see `cargo xtask key`)")?;
+    let opts = &Opts {
+        release: true,
+        headless: opts.headless,
+        kernel: opts.kernel.clone(),
+    };
+    let disc = iso(opts)?;
+    let out = root().join("target/release-files");
+    let _ = std::fs::remove_dir_all(&out);
+    std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+    write_update(opts, release::version()?, &key, "-9", b"", &out)?;
+    let to = out.join("segos.iso");
+    std::fs::rename(&disc, &to).map_err(|e| format!("{}: {e}", to.display()))?;
+    let sums = Command::new("sha256sum")
+        .current_dir(&out)
+        .args([
+            "segos.iso",
+            "segos.manifest",
+            "segos.manifest.sig",
+            "segos.pack",
+        ])
+        .output()
+        .map_err(|e| format!("cannot run sha256sum: {e}"))?;
+    std::fs::write(out.join("SHA256SUMS"), sums.stdout).map_err(|e| e.to_string())?;
+    Ok(out)
+}
+
+/// The update to the system built last, into `out`. `kernel_end` goes
+/// after the kernel, which tests make a different one with.
+fn write_update(
+    opts: &Opts,
+    version: u64,
+    key: &[u8; 32],
+    level: &str,
+    kernel_end: &[u8],
+    out: &Path,
+) -> Result<(), String> {
+    let (bootloader, kernel) = build_all(opts, false)?;
+    let u = userland::build()?;
+    let boot = [
+        ("EFI/BOOT/BOOTX64.EFI", read(&bootloader)?),
+        (
+            "boot/segkernel",
+            [&without_debug_info(&kernel)?, kernel_end].concat(),
+        ),
+        ("boot/initramfs", userland::initramfs(&u)?),
     ];
-    let name = if ktest { "segos-test.img" } else { "segos.img" };
-    let path = root().join("target").join(name);
-    let disk = disk_image(&files)?;
-    std::fs::write(&path, disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-    Ok(path)
+    let tree = root().join("target/rootfs");
+    release::write(&tree, &boot, version, key, level, out)
 }
 
 /// A GPT disk with one EFI system partition holding `files`.
@@ -327,6 +418,7 @@ fn root_disk(u: &userland::Userland) -> Result<PathBuf, String> {
     std::fs::write(&sweep, include_str!("gapsweep.sh"))
         .map_err(|e| format!("{}: {e}", sweep.display()))?;
     let copied = glibc::add(&tree, &firefox_libs)?;
+    release::mark(&tree, release::version()?, release::key()?.as_ref())?;
     // Arch Linux's disk needs the test server (its mirror and AUR).
     let _ = std::fs::remove_file(target.join("arch.img"));
     if nettest::prepare(&tree)? {
@@ -420,6 +512,7 @@ fn iso(opts: &Opts) -> Result<PathBuf, String> {
     let img = image(opts, false)?;
     let target = root().join("target");
     let tree = target.join("rootfs");
+    release::list(&tree, release::version()?)?;
     let live = tree.join("etc/segos-live");
     let apps = tree.join("etc/segdesk/apps");
     let normal_apps = std::fs::read_to_string(&apps).map_err(|e| e.to_string())?;

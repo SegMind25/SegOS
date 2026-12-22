@@ -265,7 +265,7 @@ cargo xtask run          # build the disk image and boot it in QEMU: a shell
 
 ```bash
 cargo xtask test         # userland tests on Linux, kernel tests, a scripted shell session
-cargo xtask test-install # install from the disc on an empty disk in QEMU, check it, boot it
+cargo xtask test-install # install from the disc on an empty disk in QEMU, check it, boot it, update it
 ```
 
 ```bash
@@ -310,6 +310,26 @@ truncate -s 8G disk.img
 ```bash
 qemu-system-x86_64 -M q35 -m 3G -smp 4 -bios /usr/share/ovmf/OVMF.fd -cdrom target/segos.iso -drive file=disk.img,format=raw,if=none,id=d -device ide-hd,drive=d -device qemu-xhci -device usb-kbd -device usb-mouse
 ```
+
+### Updates
+
+An installed SegOS updates itself with **Update SegOS** in the launcher or
+`sudo segos-update`: it downloads only the files that changed, checks that
+they are signed, keeps your settings and files, and finishes at the next
+start if the power went. To make releases, first make the key that signs
+them, once, and keep it to yourself:
+
+```bash
+cargo xtask key ~/segos-update.key
+```
+
+```bash
+SEGOS_UPDATE_KEY=~/segos-update.key cargo xtask release
+```
+
+`target/release-files` then has the disc, `segos.iso`, and the update's
+files, for a GitHub release or any HTTPS server
+(`/etc/segos/update.url` is where a system looks).
 
 ### Gaming mode
 

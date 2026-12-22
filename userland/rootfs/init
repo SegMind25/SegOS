@@ -15,6 +15,8 @@ fi
 # The live disc starts the desktop with the installer, and the console has
 # a root shell. An installed system asks who it is on both.
 if [ -e /etc/segos-installed ]; then
+	# An update that the computer went off in the middle of.
+	segos-update --resume
 	[ -e /etc/segos-gaming ] && segos-gamemode on > /dev/null 2>&1
 	if [ -e /etc/segos-desktop ] && [ -e /dev/dri/card0 ]; then
 		while true; do

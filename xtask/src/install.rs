@@ -4,7 +4,7 @@
 //! system, and the disk then boots on its own: its user logs in on the
 //! console, and on the login screen, which starts their desktop.
 
-use crate::{gpt, qemu_base, root, status};
+use crate::{Opts, gpt, nettest, qemu_base, release, root, status};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -212,7 +212,105 @@ fn graphical_login(m: &mut Machine) -> Result<(), String> {
     Ok(())
 }
 
-pub fn test(iso: &Path) -> Result<(), String> {
+/// Linux's opinion of the root file system on the disk SegOS wrote; its
+/// partition's size.
+fn fsck(disk: &Path) -> Result<u64, String> {
+    let (first, last) = root_partition(disk)?;
+    let part_bytes = (last + 1 - first) * gpt::SECTOR;
+    let fs = root().join("target/install.ext4");
+    let _ = std::fs::remove_file(&fs);
+    status(
+        Command::new("dd")
+            .arg(format!("if={}", disk.display()))
+            .arg(format!("of={}", fs.display()))
+            .args(["bs=1M", "iflag=skip_bytes,count_bytes", "conv=sparse"])
+            .arg(format!("skip={}", first * gpt::SECTOR))
+            .arg(format!("count={part_bytes}"))
+            .arg("status=none"),
+    )?;
+    let checked = status(Command::new("e2fsck").arg("-fn").arg(&fs));
+    let _ = std::fs::remove_file(&fs);
+    checked?;
+    Ok(part_bytes)
+}
+
+/// Logs in on the console.
+fn log_in(m: &mut Machine) -> Result<(), String> {
+    m.send("user")?;
+    m.wait("Password: ", 30)?;
+    m.send(PASSWORD)?;
+    m.wait(&format!("user@{HOSTNAME}:~$ "), 30)?;
+    Ok(())
+}
+
+/// Updates the installed system over the network to one with a new version
+/// number, kernel and files, and cuts the power in the middle.
+fn update(disk: &Path, opts: &Opts) -> Result<(), String> {
+    if !nettest::available() {
+        println!("xtask: install: no server for updates here: not tested");
+        return Ok(());
+    }
+    let key = release::key()?.ok_or("no key to sign the update with")?;
+    let old = release::version()?;
+    let new = old + 1;
+    let tree = root().join("target/rootfs");
+    let more = tree.join("usr/share/segos-test/new");
+    let fewer = tree.join("usr/share/segos-test/gapsweep.sh");
+    let kept = std::fs::read(&fewer).map_err(|e| e.to_string())?;
+    let out = nettest::www().join("update");
+    release::mark(&tree, new, Some(&key))?;
+    let made = std::fs::write(&more, "new\n")
+        .and_then(|()| std::fs::remove_file(&fewer))
+        .map_err(|e| e.to_string())
+        .and_then(|()| crate::write_update(opts, new, &key, "-1", b"new", &out));
+    let _ = std::fs::remove_file(&more);
+    let _ = std::fs::write(&fewer, kept);
+    release::mark(&tree, old, Some(&key))?;
+    made?;
+    let _servers = nettest::start()?;
+
+    let drive = format!("format=raw,file={}", disk.display());
+    let args = ["-drive".to_string(), drive];
+    let mut m = Machine::start(&args)?;
+    m.wait(&format!("{HOSTNAME} login: "), 300)?;
+    log_in(&mut m)?;
+    let run = |more: &str| {
+        format!(
+            "echo '{PASSWORD}' | sudo sh -c 'CURL_CA_BUNDLE=/etc/segos-test/ca.pem segos-update {more}'"
+        )
+    };
+    let from = format!("--from https://segos-host:{}/update", nettest::HTTPS_PORT);
+    m.run(
+        &run(&format!("{from} --check")),
+        &format!("SegOS version {new} is there; this is {old}"),
+        60,
+    )?;
+    m.run(&run(&from), "installing: do not turn", 600)?;
+    drop(m);
+    println!("xtask: install: the power goes during the update");
+    let mut m = Machine::start(&args)?;
+    m.wait("finishing the interrupted update", 300)?;
+    m.wait(&format!("SegOS is now version {new}"), 120)?;
+    log_in(&mut m)?;
+    m.power_off(&format!("echo '{PASSWORD}' | sudo poweroff -f"))?;
+    fsck(disk)?;
+
+    let mut m = Machine::start(&args)?;
+    m.wait(&format!("{HOSTNAME} login: "), 300)?;
+    log_in(&mut m)?;
+    m.run(
+        "cd /usr/share/segos-test; echo \"NOW=$(. /etc/os-release; echo $VERSION_ID)-$(ls new gapsweep.sh 2>/dev/null)-$(id -un)\"",
+        &format!("\nNOW={new}-new-user"),
+        60,
+    )?;
+    m.run(&run(&from), "SegOS is up to date", 60)?;
+    m.power_off(&format!("echo '{PASSWORD}' | sudo poweroff -f"))?;
+    println!("xtask: install: the update is finished at the next start, and e2fsck finds it clean");
+    let _ = std::fs::remove_dir_all(&out);
+    Ok(())
+}
+
+pub fn test(iso: &Path, opts: &Opts) -> Result<(), String> {
     let disk = root().join("target/install.img");
     File::create(&disk)
         .and_then(|f| f.set_len(DISK_BYTES))
@@ -241,23 +339,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
     }
     m.power_off("poweroff -f")?;
 
-    // Linux's opinion of the file system SegOS copied, grew and set up.
-    let (first, last) = root_partition(&disk)?;
-    let part_bytes = (last + 1 - first) * gpt::SECTOR;
-    let fs = root().join("target/install.ext4");
-    let _ = std::fs::remove_file(&fs);
-    status(
-        Command::new("dd")
-            .arg(format!("if={}", disk.display()))
-            .arg(format!("of={}", fs.display()))
-            .args(["bs=1M", "iflag=skip_bytes,count_bytes", "conv=sparse"])
-            .arg(format!("skip={}", first * gpt::SECTOR))
-            .arg(format!("count={part_bytes}"))
-            .arg("status=none"),
-    )?;
-    let checked = status(Command::new("e2fsck").arg("-fn").arg(&fs));
-    let _ = std::fs::remove_file(&fs);
-    checked?;
+    let part_bytes = fsck(&disk)?;
     println!("xtask: install: e2fsck finds the installed root file system clean");
 
     let mut m = Machine::start(&["-drive".into(), drive])?;
@@ -271,10 +353,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
         m.wait("Login incorrect", 30)?;
         m.wait(" login: ", 30)?;
     }
-    m.send("user")?;
-    m.wait("Password: ", 30)?;
-    m.send(PASSWORD)?;
-    m.wait(&format!("user@{HOSTNAME}:~$ "), 30)?;
+    log_in(&mut m)?;
     println!("xtask: install: the user logs in on the console, with the right password only");
     m.run(
         &format!(
@@ -312,6 +391,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
         part_bytes / 1024
     );
     m.power_off(&format!("echo '{PASSWORD}' | sudo poweroff -f"))?;
+    update(&disk, opts)?;
     let _ = std::fs::remove_file(&disk);
     Ok(())
 }

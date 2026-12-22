@@ -170,10 +170,27 @@ fn wait_port(port: u16) -> bool {
 }
 
 const SERVER: &str = r#"
-import http.server, ssl, sys, os
+import http.server, ssl, sys, os, re
 os.chdir(sys.argv[1])
 class Quiet(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
+    def do_GET(self):
+        r = re.fullmatch(r"bytes=(\d+)-(\d+)", self.headers.get("Range", ""))
+        path = self.translate_path(self.path)
+        if not r or not os.path.isfile(path):
+            return super().do_GET()
+        a, b, size = int(r[1]), int(r[2]), os.path.getsize(path)
+        b = min(b, size - 1)
+        self.send_response(206)
+        self.send_header("Content-Range", f"bytes {a}-{b}/{size}")
+        self.send_header("Content-Length", str(b + 1 - a))
+        self.end_headers()
+        with open(path, "rb") as f:
+            f.seek(a)
+            left = b + 1 - a
+            while left and (d := f.read(min(left, 1 << 16))):
+                self.wfile.write(d)
+                left -= len(d)
 srv = http.server.ThreadingHTTPServer(("127.0.0.1", int(sys.argv[2])), Quiet)
 ctx = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
 ctx.load_cert_chain(sys.argv[3], sys.argv[4])

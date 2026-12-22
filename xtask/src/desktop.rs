@@ -15,6 +15,7 @@ const APPS: &str = "\
 Terminal | segterm | A command line
 Firefox | firefox | Web browser
 Text Editor | weston-editor | Write plain text
+Update SegOS | segterm -e /usr/bin/segos-update --ask | Install the newest version
 Flower | weston-flower | A drawing demo
 Smoke | weston-smoke | Move the pointer through smoke
 Colours | weston-simple-shm | Shared-memory animation
@@ -25,7 +26,8 @@ pub fn add(tree: &Path) -> Result<(), String> {
     let target_dir = root.join("target/segdesk");
     let ok = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .current_dir(&root)
-        .args(["build", "-q", "-p", "segdesk", "-p", "segauth", "--release"])
+        .args(["build", "-q", "-p", "segdesk", "-p", "segauth"].iter())
+        .args(["-p", "segupdate", "--release"])
         .args(["--target", "x86_64-unknown-linux-gnu", "--target-dir"])
         .arg(&target_dir)
         .env("RUSTFLAGS", "-C target-feature=+crt-static")
@@ -33,7 +35,7 @@ pub fn add(tree: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot run cargo: {e}"))?
         .success();
     if !ok {
-        return Err("building segdesk and segauth failed".into());
+        return Err("building the desktop failed".into());
     }
     let bin = target_dir.join("x86_64-unknown-linux-gnu/release/segdesk");
     let dest = tree.join("usr/bin");
@@ -46,6 +48,9 @@ pub fn add(tree: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink("segdesk", &link).map_err(|e| e.to_string())?;
     }
+    let bin = bin.with_file_name("segos-update");
+    std::fs::copy(&bin, dest.join("segos-update"))
+        .map_err(|e| format!("{}: {e}", bin.display()))?;
     let bin = bin.with_file_name("segauth");
     let auth = dest.join("segauth");
     std::fs::copy(&bin, &auth).map_err(|e| format!("{}: {e}", bin.display()))?;

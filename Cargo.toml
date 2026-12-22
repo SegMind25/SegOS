@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["bootinfo", "boot", "kernel", "xtask", "userland/segauth", "userland/segdesk"]
+members = ["bootinfo", "boot", "kernel", "xtask", "userland/segauth", "userland/segdesk", "userland/segupdate"]
 # `cargo build` on the host builds only the build tool; the kernel is built
 # for x86_64-unknown-none by `cargo xtask build`.
 default-members = ["xtask"]
@@ -14,6 +14,13 @@ repository = "https://github.com/SegMind25/SegOS"
 
 [profile.dev]
 panic = "abort"
+
+# The build tool hashes and signs whole systems with these.
+[profile.dev.package.segauth]
+opt-level = 3
+
+[profile.dev.package.segupdate]
+opt-level = 3
 
 [profile.release]
 panic = "abort"

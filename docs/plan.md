@@ -780,4 +780,18 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    only as far as the register values go, not on a real CPU. Not there:
    ACPI's S3, after which a PC's screen stays black without a driver for
    its GPU, and frequency control on CPUs older than HWP and CPPC.
-7. **Not yet**: updates, Secure Boot.
+7. **Updates** (`userland/segupdate`, done): `sudo segos-update`, or
+   "Update SegOS" in the launcher. A release is a list of every file with
+   its SHA-512, an Ed25519 signature of that list, and a pack of the
+   files, each compressed by itself; an installed system downloads (over
+   HTTPS, with curl) only the parts of the pack it needs. The list must be
+   signed with the key whose public half the system was built with, and be
+   newer than what is installed. Nothing changes until everything is
+   downloaded and checked; then files are renamed into place, the kernel
+   last, and if the power goes the next start finishes the job
+   (`test-install` cuts it there). Files in `/etc`, `/root` and `/var`
+   that were changed on this computer stay, and the new one is put next to
+   them as `NAME.new`; `/home` is never touched. `cargo xtask key FILE`
+   makes the secret key and `cargo xtask release` the release. Not there:
+   going back to the version before.
+8. **Not yet**: Secure Boot.
