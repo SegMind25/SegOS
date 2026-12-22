@@ -351,35 +351,72 @@ const NAME_MAX: usize = 255;
 /// Symbolic links followed in one lookup before ELOOP (Linux: 40).
 const MAX_SYMLINKS: usize = 40;
 
-/// The absolute path of a directory (or other inode), found by walking up
-/// the tree and looking each step's name up in its parent. As on Linux, the
-/// path starts at the caller's root (inside a `chroot`, its directory).
-pub fn path_of(inode: &Arc<dyn Inode>) -> String {
-    let mut parts = Vec::new();
-    let mut cur = inode.clone();
-    let me = root();
-    for _ in 0..256 {
-        if same(&cur, &me) {
-            break;
+/// Climbs from each of `starts` (at least one) towards `top`, looking each
+/// step's name up in its parent; returns which start has the shortest way
+/// there, and the names on it, last first.
+///
+/// What is mounted in several places (`mount --bind /sys /mnt/sys`) has
+/// several paths, and an inode does not say through which it was opened;
+/// hence the shortest. Without any way to `top`, as far up as it goes.
+fn climb(starts: Vec<Arc<dyn Inode>>, top: &Arc<dyn Inode>) -> (usize, Vec<String>) {
+    let ways = starts.into_iter().enumerate();
+    let mut ways: Vec<_> = ways.map(|(i, s)| (i, s, Vec::new())).collect();
+    // Mounts already crossed, so that one inside itself ends.
+    let mut crossed: Vec<(u64, u64)> = Vec::new();
+    let mut dead_end = None;
+    while let Some(k) = (0..ways.len()).min_by_key(|&k| ways[k].2.len()) {
+        let (start, cur, mut parts) = ways.remove(k);
+        if same(&cur, top) {
+            return (start, parts);
         }
-        cur = mount::cross_up(cur);
-        if same(&cur, &me) {
-            break;
+        let points = mount::points(&cur);
+        if !points.is_empty() {
+            let key = (cur.dev(), cur.ino());
+            if !crossed.contains(&key) {
+                crossed.push(key);
+                ways.extend(points.into_iter().map(|p| (start, p, parts.clone())));
+            }
+            continue;
         }
-        let Some(parent) = cur.parent() else { break };
-        if parent.ino() == cur.ino() && parent.dev() == cur.dev() {
-            break; // the root
+        let up = cur
+            .parent()
+            .filter(|p| !same(p, &cur) && parts.len() < PATH_MAX / 2)
+            .and_then(|p| {
+                let (name, _) = p.entries().ok()?.into_iter().find(|(_, i)| same(i, &cur))?;
+                Some((p, name))
+            });
+        match up {
+            Some((parent, name)) => {
+                parts.push(name);
+                ways.push((start, parent, parts));
+            }
+            None => {
+                dead_end.get_or_insert((start, parts));
+            }
         }
-        let Ok(entries) = parent.entries() else { break };
-        match entries
-            .into_iter()
-            .find(|(_, i)| i.ino() == cur.ino() && i.dev() == cur.dev())
-        {
-            Some((name, _)) => parts.push(name),
-            None => break,
-        }
-        cur = parent;
     }
+    dead_end.unwrap_or_default()
+}
+
+/// If `inode` is the root of a mounted file system, the directory it
+/// covers (repeatedly, for stacked mounts); otherwise `inode` itself.
+fn cross_up(inode: Arc<dyn Inode>) -> Arc<dyn Inode> {
+    let mut cur = inode;
+    for _ in 0..16 {
+        let mut points = mount::points(&cur);
+        cur = match points.len() {
+            0 => break,
+            1 => points.remove(0),
+            _ => points.remove(climb(points.clone(), &root()).0),
+        };
+    }
+    cur
+}
+
+/// The absolute path of a directory (or other inode). As on Linux, it
+/// starts at the caller's root (inside a `chroot`, its directory).
+pub fn path_of(inode: &Arc<dyn Inode>) -> String {
+    let (_, parts) = climb(alloc::vec![inode.clone()], &root());
     let mut out = String::new();
     for p in parts.iter().rev() {
         out.push('/');
@@ -439,7 +476,7 @@ pub fn resolve(
                     canon.pop();
                     continue;
                 }
-                let up = mount::cross_up(cur.clone());
+                let up = cross_up(cur.clone());
                 // At the system's "/": the file system mounted there, not
                 // what that mount covers.
                 let top = base_root();

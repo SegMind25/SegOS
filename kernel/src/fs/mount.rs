@@ -72,19 +72,13 @@ pub fn cross_down(inode: Arc<dyn Inode>) -> Arc<dyn Inode> {
     cur
 }
 
-/// If `inode` is the root of a mounted file system, the directory it
-/// covers (repeatedly, for stacked mounts); otherwise `inode` itself.
-pub fn cross_up(inode: Arc<dyn Inode>) -> Arc<dyn Inode> {
+/// The directories covered by the mounts of the file system (or, for a
+/// bind mount, the directory) `inode` is the root of, newest first.
+pub fn points(inode: &Arc<dyn Inode>) -> Vec<Arc<dyn Inode>> {
     let ns = current_mnt();
     let mounts = ns.mounts.lock();
-    let mut cur = inode;
-    for _ in 0..16 {
-        match mounts.iter().rev().find(|m| same(&m.root, &cur)) {
-            Some(m) => cur = m.point.clone(),
-            None => break,
-        }
-    }
-    cur
+    let mine = mounts.iter().rev().filter(|m| same(&m.root, inode));
+    mine.map(|m| m.point.clone()).collect()
 }
 
 /// The mount whose root is `inode`, in the caller's namespace.
@@ -98,7 +92,23 @@ pub fn mount_at(inode: &Arc<dyn Inode>) -> Option<Arc<Mount>> {
         .cloned()
 }
 
-/// The innermost mount `inode` belongs to (by st_dev), for statfs.
+/// The mount `inode` belongs to: the one whose root is above it. (The
+/// file systems in memory share an st_dev.)
+pub fn mount_of(inode: &Arc<dyn Inode>) -> Option<Arc<Mount>> {
+    let mut cur = inode.clone();
+    for _ in 0..super::PATH_MAX / 2 {
+        if let Some(m) = mount_at(&cur) {
+            return Some(m);
+        }
+        match cur.parent() {
+            Some(p) if !same(&p, &cur) => cur = p,
+            _ => break,
+        }
+    }
+    mount_of_dev(inode.dev())
+}
+
+/// The latest mount with this st_dev.
 pub fn mount_of_dev(dev: u64) -> Option<Arc<Mount>> {
     let ns = current_mnt();
     ns.mounts

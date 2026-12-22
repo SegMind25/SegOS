@@ -1277,7 +1277,9 @@ pub fn statfs(ctx: &Ctx, target: u64, buf: u64, by_fd: bool) -> KResult<u64> {
         let p = path_arg(ctx, target)?;
         resolve(ctx, AT_FDCWD, &p, true)?
     };
-    let disk = fs::mount::mount_of_dev(inode.dev()).and_then(|m| m.info.clone().map(|i| (m, i)));
+    let mount = fs::mount::mount_of(&inode);
+    let is_sysfs = mount.as_ref().is_some_and(|m| m.fstype == "sysfs");
+    let disk = mount.and_then(|m| m.info.clone().map(|i| (m, i)));
     let (magic, bsize, total, free, files, ffree, flags) = match (inode.dev(), disk) {
         (_, Some((m, info))) => {
             let (bsize, blocks, bfree, files, ffree) = info.stats();
@@ -1294,9 +1296,7 @@ pub fn statfs(ctx: &Ctx, target: u64, buf: u64, by_fd: bool) -> KResult<u64> {
         (fs::DEV_PROC, None) => (PROC_SUPER_MAGIC, 4096, 0, 0, 0, 0, 0),
         (fs::cgroup::DEV_CGROUP, None) => (fs::cgroup::CGROUP2_SUPER_MAGIC, 4096, 0, 0, 0, 0, 0),
         // libudev accepts device directories only on sysfs.
-        (dev, None) if fs::mount::mount_of_dev(dev).is_some_and(|m| m.fstype == "sysfs") => {
-            (SYSFS_MAGIC, 4096, 0, 0, 0, 0, 0)
-        }
+        (_, None) if is_sysfs => (SYSFS_MAGIC, 4096, 0, 0, 0, 0, 0),
         (fs::DEV_PIPEFS, None) => (PIPEFS_MAGIC, 4096, 0, 0, 0, 0, 0),
         _ => (
             TMPFS_MAGIC,
@@ -1898,15 +1898,15 @@ pub fn mount(ctx: &Ctx, source: u64, target: u64, fstype: u64, flags: u64) -> KR
     }
     if flags & MS_BIND != 0 {
         let src = resolve(ctx, AT_FDCWD, &source, true)?;
-        fs::mount::add(
-            point,
-            src,
-            &source,
-            "none",
-            &path,
-            flags & MS_RDONLY != 0,
-            None,
-        )?;
+        // The same file system in a second place: what it is does not
+        // change (libudev wants /sys to be sysfs).
+        let of = fs::mount::mount_of(&src);
+        let (source, fstype, info) = match &of {
+            Some(m) => (m.source.as_str(), m.fstype.as_str(), m.info.clone()),
+            None => (source.as_str(), "none", None),
+        };
+        let ro = flags & MS_RDONLY != 0;
+        fs::mount::add(point, src, source, fstype, &path, ro, info)?;
         return Ok(0);
     }
     let fstype = ctx.mm().read_cstr(fstype, 64)?;
@@ -1932,7 +1932,16 @@ pub fn umount2(ctx: &Ctx, target: u64, _flags: u64) -> KResult<u64> {
     may_mount(ctx)?;
     let m = fs::mount::remove(&root)?;
     crate::block::sync_all();
-    if let Some(info) = &m.info {
+    // Bind mounts of it may be left.
+    let left = |i: &alloc::sync::Arc<dyn fs::mount::FsInfo>| {
+        let mut all = fs::mount::all().into_iter();
+        all.any(|o| {
+            o.info
+                .as_ref()
+                .is_some_and(|x| alloc::sync::Arc::ptr_eq(x, i))
+        })
+    };
+    if let Some(info) = m.info.as_ref().filter(|i| !left(i)) {
         info.unmounted();
     }
     Ok(0)
