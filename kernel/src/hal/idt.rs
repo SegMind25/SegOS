@@ -298,6 +298,9 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
 /// Before an interrupt or exception returns to user mode: act on pending
 /// signals (with interrupts on: it may touch user memory or sleep).
 fn return_to_user(frame: &mut TrapFrame) {
+    x86::enable_interrupts();
+    crate::fs::cgroup::on_return_to_user();
+    x86::disable_interrupts();
     if crate::proc::signal::pending() {
         if let Some(u) = crate::task::current().user() {
             u.orig_rax

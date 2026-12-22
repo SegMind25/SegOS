@@ -127,6 +127,8 @@ pub struct Process {
     pub trace: AtomicU32,
     /// Its cgroup (`fs/cgroup.rs`; `fork` keeps the parent's).
     pub cgroup: SpinLock<Arc<crate::fs::cgroup::Cgroup>>,
+    /// Killed for its cgroup's `memory.max`.
+    pub oom_killed: AtomicBool,
     /// The threads this process traces (`ptrace.rs`).
     pub tracees: SpinLock<Vec<Arc<ptrace::Link>>>,
 }
@@ -251,6 +253,10 @@ pub struct UserThread {
     pub cpu_ns: AtomicU64,
     /// Monotonic ns when this thread last went on a CPU; 0 while off it.
     pub(crate) run_start_ns: AtomicU64,
+    /// What of `cpu_ns` was charged to its cgroup, and whether it is held
+    /// by `cgroup.freeze` (`fs/cgroup.rs`).
+    pub(crate) cgroup_cpu_ns: AtomicU64,
+    pub(crate) frozen: AtomicBool,
     /// A thread's own name (`PR_SET_NAME` in a thread other than the
     /// main one); None: the process's.
     pub comm: SpinLock<Option<String>>,
@@ -513,6 +519,7 @@ fn new_process(
         trace: AtomicU32::new(0),
         tracees: SpinLock::new(Vec::new()),
         cgroup: SpinLock::new(crate::fs::cgroup::root()),
+        oom_killed: AtomicBool::new(false),
     }
 }
 
@@ -535,6 +542,8 @@ fn new_thread(process: Arc<Process>, mm: Arc<AddressSpace>) -> UserThread {
         sched: AtomicU64::new(0),
         cpu_ns: AtomicU64::new(0),
         run_start_ns: AtomicU64::new(0),
+        cgroup_cpu_ns: AtomicU64::new(0),
+        frozen: AtomicBool::new(false),
         comm: SpinLock::new(None),
         seccomp_mode: AtomicU32::new(seccomp::MODE_DISABLED),
         seccomp: SpinLock::new(None),
@@ -1037,6 +1046,7 @@ fn exit_thread(status: i32) -> ! {
         let task = current();
         let u = task.user().unwrap();
         ptrace::on_exit_start(u, status);
+        crate::fs::cgroup::on_thread_exit(u);
         let p = u.process.clone();
         let mm = u.mm.lock().clone();
         if let Some(mm) = &mm {

@@ -25,7 +25,7 @@ use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// One past the highest user address (as Linux: 128 TiB minus a page).
 pub const USER_END: u64 = 0x0000_7fff_ffff_f000;
@@ -132,6 +132,8 @@ struct Regions {
 pub struct AddressSpace {
     pml4: u64,
     inner: Mutex<Regions>,
+    /// Pages mapped since [`AddressSpace::take_new_pages`] was last asked.
+    new_pages: AtomicU64,
 }
 
 fn page_down(a: u64) -> u64 {
@@ -229,6 +231,7 @@ impl AddressSpace {
         let pml4 = paging::new_user_pml4().ok_or(Errno::ENOMEM)?;
         Ok(Arc::new(Self {
             pml4,
+            new_pages: AtomicU64::new(0),
             inner: Mutex::new(Regions {
                 vmas: BTreeMap::new(),
                 brk_start: 0,
@@ -282,6 +285,8 @@ impl AddressSpace {
                 break;
             }
         }
+        self.new_pages
+            .fetch_add(frames.len() as u64, Ordering::Relaxed);
         self.free_unmapped(&mut gone);
         result
     }
@@ -599,13 +604,14 @@ impl AddressSpace {
     /// the page's frame. `force` ignores the protection (for the kernel
     /// filling in a read-only executable segment).
     fn fault_in(
+        &self,
         r: &Regions,
-        pml4: u64,
         addr: u64,
         write: bool,
         exec: bool,
         force: bool,
     ) -> KResult<u64> {
+        let pml4 = self.pml4;
         let page = page_down(addr);
         let vma = r.find(addr).ok_or(Errno::EFAULT)?;
         if !force && !vma.allows(write, exec) {
@@ -613,10 +619,11 @@ impl AddressSpace {
         }
         if let Some(e) = paging::user_entry(pml4, page) {
             if write && e & flags::COW != 0 {
-                return Self::break_cow(pml4, page, e, vma.page_flags());
+                return self.break_cow(page, e, vma.page_flags());
             }
             return Ok(paging::entry_phys(e));
         }
+        self.new_pages.fetch_add(1, Ordering::Relaxed);
         // A private file mapping shows the file's page-cache page,
         // copy-on-write; the first write (or a write fault) copies it.
         if vma.kind != Kind::Shared
@@ -665,13 +672,15 @@ impl AddressSpace {
     /// The first write to a copy-on-write page: copy it, unless this
     /// address space is the last one holding the frame, which can simply
     /// take it over. Returns the frame now mapped.
-    fn break_cow(pml4: u64, page: u64, entry: u64, page_flags: u64) -> KResult<u64> {
+    fn break_cow(&self, page: u64, entry: u64, page_flags: u64) -> KResult<u64> {
+        let pml4 = self.pml4;
         let old = paging::entry_phys(entry);
         if frame::ref_count(old) == 1 {
             paging::set_user_entry(pml4, page, old | page_flags | flags::PRESENT);
             return Ok(old);
         }
         let new = frame::alloc_zeroed().ok_or(Errno::ENOMEM)?;
+        self.new_pages.fetch_add(1, Ordering::Relaxed);
         unsafe {
             core::ptr::copy_nonoverlapping(phys_to_virt(old), phys_to_virt(new), PAGE_SIZE as usize)
         };
@@ -688,6 +697,7 @@ impl AddressSpace {
         let pml4 = paging::new_user_pml4().ok_or(Errno::ENOMEM)?;
         let child = Arc::new(Self {
             pml4,
+            new_pages: AtomicU64::new(0),
             inner: Mutex::new(Regions {
                 vmas: r.vmas.clone(),
                 brk_start: r.brk_start,
@@ -725,14 +735,14 @@ impl AddressSpace {
         }
         if let Some(e) = paging::user_entry(self.pml4, page_down(addr)) {
             if write && e & flags::COW != 0 {
-                return Self::break_cow(self.pml4, page_down(addr), e, vma.page_flags()).is_ok();
+                return self.break_cow(page_down(addr), e, vma.page_flags()).is_ok();
             }
             // Present, and the region allows the access: the entry's flags
             // are stale (they should not be). Make them match and retry.
             paging::protect_user(self.pml4, page_down(addr), vma.page_flags());
             return true;
         }
-        Self::fault_in(&r, self.pml4, addr, write, exec, false).is_ok()
+        self.fault_in(&r, addr, write, exec, false).is_ok()
     }
 
     /// Walks `[addr, addr + len)` page by page, giving `f` each piece's
@@ -757,7 +767,7 @@ impl AddressSpace {
         while done < len {
             let a = addr + done as u64;
             let in_page = (PAGE_SIZE - a % PAGE_SIZE).min((len - done) as u64) as usize;
-            let phys = Self::fault_in(&r, self.pml4, a, write, false, force)?;
+            let phys = self.fault_in(&r, a, write, false, force)?;
             f(
                 unsafe { phys_to_virt(phys).add((a % PAGE_SIZE) as usize) },
                 done,
@@ -838,13 +848,27 @@ impl AddressSpace {
         String::from_utf8(out).map_err(|_| Errno::EINVAL)
     }
 
-    /// The regions, for diagnostics and tests.
+    /// How many pages were mapped since the last call.
+    pub fn take_new_pages(&self) -> u64 {
+        match self.new_pages.load(Ordering::Relaxed) {
+            0 => 0,
+            _ => self.new_pages.swap(0, Ordering::Relaxed),
+        }
+    }
+
+    /// Bytes mapped now, a page others hold as well counted in shares.
+    pub fn share_bytes(&self) -> u64 {
+        let _r = self.inner.lock();
+        paging::share_user(self.pml4)
+    }
+
     /// Pages mapped now (the resident set).
     pub fn resident_pages(&self) -> u64 {
         let _r = self.inner.lock();
         paging::count_user(self.pml4)
     }
 
+    /// The regions, for diagnostics and tests.
     pub fn regions(&self) -> Vec<Vma> {
         self.inner.lock().vmas.values().cloned().collect()
     }

@@ -5,7 +5,8 @@
  * parent's cgroup), checks cgroup.procs, cgroup.events and
  * /proc/<pid>/cgroup, Linux's rules (no rmdir of a busy cgroup, no
  * controllers handed down from a cgroup with processes), the pids
- * controller's limit when it is available, and a cgroup namespace.
+ * controller's limit when it is available, cpu.max, memory.max and
+ * memory.oom.group likewise, cgroup.freeze, and a cgroup namespace.
  * Checked as root on Linux; it needs root, so it is not a conformance
  * test. The shell session runs it: it prints CGTEST-PASSED.
  */
@@ -17,9 +18,11 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/mount.h>
 #include <sys/stat.h>
 #include <sys/wait.h>
+#include <time.h>
 #include <unistd.h>
 
 static int failures;
@@ -123,6 +126,164 @@ static void find_root(void)
 		mkdir(root, 0755);
 		CHECK(mount("cgroup2", root, "cgroup2", 0, NULL) == 0);
 	}
+}
+
+static long number(const char *dir, const char *file, const char *key)
+{
+	const char *t = get(dir, file);
+	const char *at = key ? strstr(t, key) : t;
+	return at ? atol(at + (key ? strlen(key) : 0)) : -1;
+}
+
+static void nap(int ms)
+{
+	struct timespec t = {ms / 1000, ms % 1000 * 1000000L};
+	nanosleep(&t, NULL);
+}
+
+static double seconds(clockid_t c)
+{
+	struct timespec t;
+	clock_gettime(c, &t);
+	return t.tv_sec + t.tv_nsec / 1e9;
+}
+
+/* A child in `dir` that runs `f` once it is there. */
+static pid_t inside(const char *dir, void (*f)(void))
+{
+	int go[2];
+	char c;
+	if (pipe(go))
+		return -1;
+	pid_t p = fork();
+	if (p == 0) {
+		close(go[1]);
+		if (read(go[0], &c, 1) == 1)
+			f();
+		_exit(0);
+	}
+	close(go[0]);
+	if (move(dir, p) != 0 || write(go[1], "g", 1) != 1)
+		kill(p, SIGKILL);
+	close(go[1]);
+	return p;
+}
+
+static void spin(void)
+{
+	for (volatile unsigned long i = 0;; i++)
+		;
+}
+
+static volatile unsigned long *counter;
+
+static void count(void)
+{
+	for (;;)
+		++*counter;
+}
+
+static void touch(size_t mib)
+{
+	char *p = mmap(NULL, mib << 20, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	for (size_t i = 0; i < mib << 20; i += 4096)
+		p[i] = 1;
+	munmap(p, mib << 20);
+}
+
+/* Never more than 4 MiB at a time, 40 in all. */
+static void modest(void)
+{
+	for (int i = 0; i < 10; i++)
+		touch(4);
+}
+
+static void greedy(void)
+{
+	touch(64);
+}
+
+static void waits(void)
+{
+	pause();
+}
+
+static void limits(void)
+{
+	char l[300];
+	int st;
+	pid_t p;
+	snprintf(l, sizeof l, "%s/segcgtest-limits", root);
+	CHECK(mkdir(l, 0755) == 0);
+
+	/* Frozen, a process does nothing, and can still be killed. */
+	counter = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+		       MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	p = inside(l, count);
+	nap(100);
+	CHECK(putf(l, "cgroup.freeze", "1") == 0);
+	for (int i = 0; i < 100 && number(l, "cgroup.events", "frozen ") != 1; i++)
+		nap(10);
+	CHECK(strcmp(get(l, "cgroup.events"), "populated 1\nfrozen 1\n") == 0);
+	unsigned long before = *counter;
+	nap(100);
+	CHECK(before > 0 && *counter == before);
+	CHECK(putf(l, "cgroup.freeze", "0") == 0);
+	nap(100);
+	CHECK(*counter > before);
+	CHECK(putf(l, "cgroup.freeze", "1") == 0);
+	nap(50);
+	kill(p, SIGKILL);
+	CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st));
+	CHECK(putf(l, "cgroup.freeze", "0") == 0);
+
+	if (has_word(get(root, "cgroup.controllers"), "cpu")) {
+		putf(root, "cgroup.subtree_control", "+cpu");
+		CHECK(strcmp(get(l, "cpu.max"), "max 100000\n") == 0);
+		CHECK(putf(l, "cpu.max", "10 100000") == -1 && errno == EINVAL);
+		CHECK(putf(l, "cpu.max", "20000 100000") == 0);
+		CHECK(strcmp(get(l, "cpu.max"), "20000 100000\n") == 0);
+		/* Two of them, sharing a fifth of one CPU. */
+		long was = number(l, "cpu.stat", "usage_usec ");
+		double start = seconds(CLOCK_MONOTONIC);
+		p = inside(l, spin);
+		pid_t q = inside(l, spin);
+		nap(2000);
+		kill(p, SIGKILL);
+		kill(q, SIGKILL);
+		waitpid(p, &st, 0);
+		waitpid(q, &st, 0);
+		double share = (number(l, "cpu.stat", "usage_usec ") - was) / 1e6 /
+			       (seconds(CLOCK_MONOTONIC) - start);
+		printf("ok   (share of a CPU: %.2f)\n", share);
+		CHECK(share > 0.1 && share < 0.3);
+		CHECK(number(l, "cpu.stat", "nr_throttled ") >= 5);
+		CHECK(number(l, "cpu.stat", "throttled_usec ") > 0);
+	}
+
+	if (has_word(get(root, "cgroup.controllers"), "memory")) {
+		putf(root, "cgroup.subtree_control", "+memory");
+		CHECK(strcmp(get(l, "memory.max"), "max\n") == 0);
+		CHECK(putf(l, "memory.max", "16M") == 0);
+		CHECK(strcmp(get(l, "memory.max"), "16777216\n") == 0);
+		p = inside(l, modest);
+		CHECK(waitpid(p, &st, 0) == p && WIFEXITED(st));
+		CHECK(number(l, "memory.events", "oom_kill ") == 0);
+		/* The large one goes, the small one stays. */
+		pid_t small = inside(l, waits);
+		p = inside(l, greedy);
+		CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGKILL);
+		CHECK(number(l, "memory.events", "oom_kill ") == 1);
+		CHECK(waitpid(small, &st, WNOHANG) == 0);
+		/* Or all of them. */
+		CHECK(putf(l, "memory.oom.group", "1") == 0);
+		p = inside(l, greedy);
+		CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st));
+		CHECK(waitpid(small, &st, 0) == small && WIFSIGNALED(st));
+		CHECK(number(l, "memory.events", "oom_kill ") == 3);
+	}
+	CHECK(rmdir(l) == 0);
 }
 
 int main(void)
@@ -240,6 +401,10 @@ int main(void)
 		CHECK(rmdir(b) == 0);
 		CHECK(putf(base, "cgroup.subtree_control", "-pids") == 0);
 	}
+
+	/* Limits on CPU time and memory, and freezing: in a cgroup of their
+	 * own, next to this one. */
+	limits();
 
 	/* Cleaning up. */
 	close(ctl[1]);

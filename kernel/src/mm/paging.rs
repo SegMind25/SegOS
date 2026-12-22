@@ -316,7 +316,18 @@ pub fn fork_user(parent: u64, child: u64) -> Result<(), MapError> {
 
 /// How many lower-half pages `pml4` maps (resident set size).
 pub fn count_user(pml4: u64) -> u64 {
-    fn count(t: u64, level: u32) -> u64 {
+    sum_user(pml4, |_| 1)
+}
+
+/// The bytes of those pages, each divided by how many hold it.
+pub fn share_user(pml4: u64) -> u64 {
+    sum_user(pml4, |phys| {
+        super::PAGE_SIZE / frame::ref_count(phys).max(1) as u64
+    })
+}
+
+fn sum_user(pml4: u64, f: impl Fn(u64) -> u64) -> u64 {
+    fn count(t: u64, level: u32, f: &impl Fn(u64) -> u64) -> u64 {
         let entries = if level == 3 { KERNEL_HALF } else { 512 };
         let mut n = 0;
         for &e in &table(t)[..entries] {
@@ -324,14 +335,14 @@ pub fn count_user(pml4: u64) -> u64 {
                 continue;
             }
             n += if level == 0 {
-                1
+                f(e & ADDR_MASK)
             } else {
-                count(e & ADDR_MASK, level - 1)
+                count(e & ADDR_MASK, level - 1, f)
             };
         }
         n
     }
-    count(pml4, 3)
+    count(pml4, 3, &f)
 }
 
 /// Frees a process's table: every lower-half page and table, then the

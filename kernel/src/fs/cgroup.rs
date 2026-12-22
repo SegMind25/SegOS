@@ -11,10 +11,24 @@
 //!
 //! Controllers: `pids` is enforced (`fork`, `clone` and new threads fail
 //! with EAGAIN once a cgroup or an ancestor holds `pids.max` tasks, and
-//! `pids.events` counts it). `memory` and `cpu` keep their limits
-//! (`memory.max`, `memory.high`, `cpu.max`, `cpu.weight`) for programs
-//! that set and read them, and report usage SegOS knows (`memory.current`
-//! is the resident memory of the cgroup's processes); they limit nothing.
+//! `pids.events` counts it).
+//!
+//! `cpu.max` and `memory.max` are enforced where a thread returns to user
+//! mode ([`on_return_to_user`]), when it holds nothing of the kernel's. The
+//! CPU time it used since the last time is charged to its cgroup and the
+//! ones above; at the quota it sleeps until the period ends (what went
+//! over is owed in the next one). `cpu.weight` is kept, and does nothing:
+//! the scheduler shares the CPUs evenly.
+//!
+//! Memory is what the processes have mapped, a shared page in shares
+//! (`memory.current`); files in tmpfs and the page cache are not in it.
+//! Past `memory.max` the largest process is killed (all of them with
+//! `memory.oom.group`), as there is no swap to make room with. Past
+//! `memory.high` threads that take more memory are slowed down.
+//! To not add everything up on every page fault, a cgroup remembers how
+//! many pages it is still from its limit; new pages count down from there.
+//!
+//! `cgroup.freeze` stops threads at the same place.
 //!
 //! A cgroup namespace has a root cgroup: `/proc/<pid>/cgroup` and new
 //! cgroup2 mounts are relative to it.
@@ -22,13 +36,13 @@
 use super::{FileType, Inode};
 use crate::abi::{Errno, KResult};
 use crate::proc::{self, Process};
-use crate::sync::SpinLock;
+use crate::sync::{Mutex, SpinLock};
 use alloc::collections::BTreeMap;
 use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering};
 
 /// `st_dev` of cgroup2 files.
 pub const DEV_CGROUP: u64 = 0x1b;
@@ -56,13 +70,41 @@ pub struct Cgroup {
     memory_high: AtomicU64,
     memory_low: AtomicU64,
     memory_min: AtomicU64,
+    /// New pages until memory has to be added up again.
+    memory_left: AtomicI64,
+    /// memory.events: high, max, oom, oom_kill.
+    memory_events: [AtomicU64; 4],
+    memory_oom_group: AtomicBool,
     /// cpu.max: quota (MAX: none) and period, in microseconds.
     cpu_max: SpinLock<(u64, u64)>,
+    /// CPU time used, in ns.
+    cpu_ns: AtomicU64,
+    period: SpinLock<Period>,
+    freeze: AtomicBool,
     cpu_weight: AtomicU64,
     max_descendants: AtomicU64,
     max_depth: AtomicU64,
-    removed: core::sync::atomic::AtomicBool,
+    removed: AtomicBool,
 }
+
+/// The state of `cpu.max`.
+#[derive(Default)]
+struct Period {
+    /// Monotonic ns.
+    start: u64,
+    used: u64,
+    /// For cpu.stat: periods with a limit, those in which it was reached,
+    /// and how long threads slept for it.
+    count: u64,
+    throttled: u64,
+    throttled_ns: u64,
+    reached: bool,
+}
+
+const HIGH: usize = 0;
+const REACHED_MAX: usize = 1;
+const OOM: usize = 2;
+const OOM_KILL: usize = 3;
 
 static ROOT: SpinLock<Option<Arc<Cgroup>>> = SpinLock::new(None);
 
@@ -88,11 +130,17 @@ impl Cgroup {
             memory_high: AtomicU64::new(MAX),
             memory_low: AtomicU64::new(0),
             memory_min: AtomicU64::new(0),
+            memory_left: AtomicI64::new(0),
+            memory_events: [const { AtomicU64::new(0) }; 4],
+            memory_oom_group: AtomicBool::new(false),
             cpu_max: SpinLock::new((MAX, 100_000)),
+            cpu_ns: AtomicU64::new(0),
+            period: SpinLock::new(Period::default()),
+            freeze: AtomicBool::new(false),
             cpu_weight: AtomicU64::new(100),
             max_descendants: AtomicU64::new(MAX),
             max_depth: AtomicU64::new(MAX),
-            removed: core::sync::atomic::AtomicBool::new(false),
+            removed: AtomicBool::new(false),
         })
     }
 
@@ -226,7 +274,232 @@ fn migrate(p: &Arc<Process>, to: &Arc<Cgroup>) -> KResult<()> {
         return Err(Errno::EBUSY);
     }
     *p.cgroup.lock() = to.clone();
+    // What it has counts here from now on.
+    for x in up(to) {
+        x.memory_left.store(0, Ordering::Relaxed);
+    }
     Ok(())
+}
+
+/// `cg` and its ancestors.
+fn up(cg: &Arc<Cgroup>) -> impl Iterator<Item = Arc<Cgroup>> {
+    core::iter::successors(Some(cg.clone()), |c| c.parent.clone())
+}
+
+// ---- Enforcement ----------------------------------------------------------
+
+/// Before the calling thread returns to user mode, interrupts on: charges
+/// what it used, and holds it here while its cgroup is over a limit or
+/// frozen. A fatal signal lets it go.
+pub fn on_return_to_user() {
+    let task = crate::task::current();
+    let Some(u) = task.user() else { return };
+    let ran = u.cpu_ns.load(Ordering::Relaxed);
+    let charged = u.cgroup_cpu_ns.swap(ran, Ordering::Relaxed);
+    let pages = u.try_mm().map_or(0, |mm| mm.take_new_pages());
+    if ran == charged && pages == 0 {
+        return;
+    }
+    let cg = of(&u.process);
+    if cg.is_root() {
+        cg.cpu_ns
+            .fetch_add(ran.saturating_sub(charged), Ordering::Relaxed);
+        return;
+    }
+    let mut until = 0;
+    for x in up(&cg) {
+        until = until.max(x.charge_cpu(ran.saturating_sub(charged)));
+    }
+    for x in up(&cg) {
+        if !x.charge_memory(pages) {
+            return; // this process was killed
+        }
+    }
+    if until != 0 {
+        hold(|| crate::time::monotonic_ns() < until);
+    }
+    // (Asked again after each sleep: the process may have been moved.)
+    let frozen = || up(&of(&u.process)).any(|x| x.freeze.load(Ordering::Relaxed));
+    if frozen() {
+        u.frozen.store(true, Ordering::Relaxed);
+        hold(frozen);
+        u.frozen.store(false, Ordering::Relaxed);
+    }
+}
+
+/// The CPU time the exiting thread `u` has not been charged for.
+pub fn on_thread_exit(u: &proc::UserThread) {
+    let ran = u.cpu_time_ns();
+    let charged = u.cgroup_cpu_ns.swap(ran, Ordering::Relaxed);
+    for x in up(&of(&u.process)) {
+        x.charge_cpu(ran.saturating_sub(charged));
+    }
+}
+
+/// Sleeps while `cond` holds and the thread is not to be killed.
+fn hold(cond: impl Fn() -> bool) {
+    while cond() && !proc::signal::kill_pending() {
+        let _ = crate::time::sleep_until(crate::time::monotonic_ns() + 5_000_000, false);
+    }
+}
+
+/// One at a time decides whom to kill.
+static KILLING: Mutex<()> = Mutex::new(());
+
+impl Cgroup {
+    /// Adds `ns` of CPU time; returns when the thread may go on (0: now).
+    fn charge_cpu(&self, ns: u64) -> u64 {
+        self.cpu_ns.fetch_add(ns, Ordering::Relaxed);
+        let (quota, period) = *self.cpu_max.lock();
+        if quota == MAX {
+            return 0;
+        }
+        let (quota, period) = (quota * 1000, period * 1000);
+        let now = crate::time::monotonic_ns();
+        let mut p = self.period.lock();
+        let over = now.saturating_sub(p.start) / period;
+        if over > 0 {
+            p.used = p.used.saturating_sub(quota.saturating_mul(over));
+            p.start += over * period;
+            p.count += 1;
+            p.reached = false;
+        }
+        p.used += ns;
+        if p.used < quota {
+            return 0;
+        }
+        // Each period pays off one quota.
+        let until = p.start + p.used / quota * period;
+        if !p.reached {
+            p.reached = true;
+            p.throttled += 1;
+        }
+        p.throttled_ns += until.saturating_sub(now);
+        until
+    }
+
+    /// `pages` more are mapped. False if the calling process was killed
+    /// for it.
+    fn charge_memory(self: &Arc<Self>, pages: u64) -> bool {
+        let max = self.memory_max.load(Ordering::Relaxed);
+        let high = self.memory_high.load(Ordering::Relaxed);
+        let n = pages as i64;
+        if pages == 0
+            || (max == MAX && high == MAX)
+            || self.memory_left.fetch_sub(n, Ordering::Relaxed) > n
+        {
+            return true;
+        }
+        loop {
+            if proc::signal::kill_pending() {
+                return false;
+            }
+            let guard = KILLING.lock();
+            let now = memory_current(self);
+            if now <= max {
+                let left = max.min(high.max(now)) - now;
+                let slow = now > high;
+                // Slowed down every 256 KiB.
+                let left = if slow { (max - now).min(1 << 18) } else { left };
+                self.memory_left
+                    .store((left / 4096).min(i64::MAX as u64) as i64, Ordering::Relaxed);
+                drop(guard);
+                if slow {
+                    self.memory_events[HIGH].fetch_add(1, Ordering::Relaxed);
+                    let until = crate::time::monotonic_ns() + 50_000_000;
+                    hold(|| crate::time::monotonic_ns() < until);
+                }
+                return true;
+            }
+            self.oom_kill(now, max);
+            drop(guard);
+            if !proc::signal::kill_pending() {
+                let _ = crate::time::sleep_until(crate::time::monotonic_ns() + 5_000_000, false);
+            }
+        }
+    }
+
+    /// Kills the largest process of the subtree, unless one is dying.
+    fn oom_kill(self: &Arc<Self>, now: u64, max: u64) {
+        let mut all = subtree_members(self);
+        if all.iter().any(|p| p.oom_killed.load(Ordering::Relaxed)) {
+            return;
+        }
+        self.memory_events[REACHED_MAX].fetch_add(1, Ordering::Relaxed);
+        self.memory_events[OOM].fetch_add(1, Ordering::Relaxed);
+        if !self.memory_oom_group.load(Ordering::Relaxed) {
+            let largest = all
+                .iter()
+                .max_by_key(|p| memory_of(core::slice::from_ref(p)))
+                .cloned();
+            all = largest.into_iter().collect();
+        }
+        for p in all {
+            crate::info!(
+                "cgroup {}: {} KiB used, {} allowed: killing {}[{}]",
+                self.path(),
+                now / 1024,
+                max / 1024,
+                p.name.lock().as_str(),
+                p.pid
+            );
+            p.oom_killed.store(true, Ordering::Relaxed);
+            for x in up(&of(&p)) {
+                x.memory_events[OOM_KILL].fetch_add(1, Ordering::Relaxed);
+            }
+            let kill = proc::signal::SigInfo::fault(0x80, 0);
+            proc::signal::send(&p, proc::signal::signo::SIGKILL, kill);
+        }
+    }
+
+    /// The limits of `controllers` go when they are no longer handed down.
+    fn forget_limits(&self, controllers: u32) {
+        if controllers & CPU != 0 {
+            *self.cpu_max.lock() = (MAX, 100_000);
+            self.cpu_weight.store(100, Ordering::Relaxed);
+        }
+        if controllers & MEMORY != 0 {
+            self.memory_max.store(MAX, Ordering::Relaxed);
+            self.memory_high.store(MAX, Ordering::Relaxed);
+            self.memory_low.store(0, Ordering::Relaxed);
+            self.memory_min.store(0, Ordering::Relaxed);
+            self.memory_oom_group.store(false, Ordering::Relaxed);
+        }
+        if controllers & PIDS != 0 {
+            self.pids_max.store(MAX, Ordering::Relaxed);
+        }
+    }
+}
+
+/// Whether every thread in the subtree has stopped for `cgroup.freeze`
+/// (asleep in the kernel is as good: it stops before user mode).
+fn frozen(cg: &Arc<Cgroup>) -> bool {
+    up(cg).any(|x| x.freeze.load(Ordering::Relaxed))
+        && subtree_members(cg)
+            .iter()
+            .flat_map(|p| p.threads())
+            .all(|t| {
+                t.user().is_none_or(|u| u.frozen.load(Ordering::Relaxed))
+                    || t.state() == crate::task::State::Blocked
+            })
+}
+
+/// Memory the processes have mapped, in bytes: a page that others have too
+/// counts in shares.
+fn memory_of(processes: &[Arc<Process>]) -> u64 {
+    let mut spaces: Vec<Arc<crate::mm::vm::AddressSpace>> = Vec::new();
+    for p in processes {
+        let mm = p
+            .threads()
+            .iter()
+            .find_map(|t| t.user().and_then(|u| u.try_mm()));
+        if let Some(mm) = mm
+            && !spaces.iter().any(|s| Arc::ptr_eq(s, &mm))
+        {
+            spaces.push(mm);
+        }
+    }
+    spaces.iter().map(|mm| mm.share_bytes()).sum()
 }
 
 fn parse_limit(s: &str) -> KResult<u64> {
@@ -235,6 +508,33 @@ fn parse_limit(s: &str) -> KResult<u64> {
         return Ok(MAX);
     }
     s.parse::<u64>().map_err(|_| Errno::EINVAL)
+}
+
+/// A limit in bytes, whole pages; "64M" is understood too.
+fn parse_bytes(s: &str) -> KResult<u64> {
+    let (digits, shift) = match s.as_bytes().last() {
+        Some(b'k' | b'K') => (&s[..s.len() - 1], 10),
+        Some(b'm' | b'M') => (&s[..s.len() - 1], 20),
+        Some(b'g' | b'G') => (&s[..s.len() - 1], 30),
+        _ => (s, 0),
+    };
+    let n = parse_limit(digits)?;
+    if n == MAX {
+        return if shift == 0 {
+            Ok(MAX)
+        } else {
+            Err(Errno::EINVAL)
+        };
+    }
+    Ok(n.checked_mul(1 << shift).ok_or(Errno::EINVAL)? & !4095)
+}
+
+fn parse_switch(s: &str) -> KResult<bool> {
+    match s {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(Errno::ERANGE),
+    }
 }
 
 fn show_limit(v: u64) -> String {
@@ -256,14 +556,9 @@ fn names(mask: u32) -> String {
     s
 }
 
-/// Resident memory of the processes in the subtree, in bytes.
+/// Memory of the processes in the subtree, in bytes.
 fn memory_current(cg: &Arc<Cgroup>) -> u64 {
-    subtree_members(cg)
-        .iter()
-        .filter_map(|p| p.thread())
-        .filter_map(|t| t.user().and_then(|u| u.try_mm()))
-        .map(|mm| mm.resident_pages() * 4096)
-        .sum()
+    memory_of(&subtree_members(cg))
 }
 
 /// The interface files of `cg`: name and whether it can be written.
@@ -298,6 +593,7 @@ fn files(cg: &Cgroup) -> Vec<(&'static str, bool)> {
             ("memory.low", true),
             ("memory.max", true),
             ("memory.min", true),
+            ("memory.oom.group", true),
             ("memory.stat", false),
         ]);
     }
@@ -343,17 +639,31 @@ fn read_file(cg: &Arc<Cgroup>, name: &str) -> KResult<String> {
         }
         "cgroup.type" => "domain\n".into(),
         "cgroup.events" => format!(
-            "populated {}\nfrozen 0\n",
-            (!subtree_members(cg).is_empty()) as u32
+            "populated {}\nfrozen {}\n",
+            (!subtree_members(cg).is_empty()) as u32,
+            frozen(cg) as u32
         ),
-        "cgroup.freeze" => "0\n".into(),
+        "cgroup.freeze" => format!("{}\n", cg.freeze.load(Ordering::Relaxed) as u32),
         "cgroup.max.depth" => show_limit(cg.max_depth.load(Ordering::Relaxed)),
         "cgroup.max.descendants" => show_limit(cg.max_descendants.load(Ordering::Relaxed)),
         "cgroup.stat" => format!(
             "nr_descendants {}\nnr_dying_descendants 0\n",
             cg.descendants()
         ),
-        "cpu.stat" => "usage_usec 0\nuser_usec 0\nsystem_usec 0\n".into(),
+        "cpu.stat" => {
+            let us = cg.cpu_ns.load(Ordering::Relaxed) / 1000;
+            let mut s = format!("usage_usec {us}\nuser_usec {us}\nsystem_usec 0\n");
+            if !cg.is_root() && cg.controllers() & CPU != 0 {
+                let p = cg.period.lock();
+                s.push_str(&format!(
+                    "nr_periods {}\nnr_throttled {}\nthrottled_usec {}\n",
+                    p.count,
+                    p.throttled,
+                    p.throttled_ns / 1000
+                ));
+            }
+            s
+        }
         "cpu.max" => {
             let (q, p) = *cg.cpu_max.lock();
             if q == MAX {
@@ -368,7 +678,19 @@ fn read_file(cg: &Arc<Cgroup>, name: &str) -> KResult<String> {
         "memory.high" => show_limit(cg.memory_high.load(Ordering::Relaxed)),
         "memory.low" => format!("{}\n", cg.memory_low.load(Ordering::Relaxed)),
         "memory.min" => format!("{}\n", cg.memory_min.load(Ordering::Relaxed)),
-        "memory.events" => "low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\n".into(),
+        "memory.events" => {
+            let n = |i: usize| cg.memory_events[i].load(Ordering::Relaxed);
+            format!(
+                "low 0\nhigh {}\nmax {}\noom {}\noom_kill {}\n",
+                n(HIGH),
+                n(REACHED_MAX),
+                n(OOM),
+                n(OOM_KILL)
+            )
+        }
+        "memory.oom.group" => {
+            format!("{}\n", cg.memory_oom_group.load(Ordering::Relaxed) as u32)
+        }
         "memory.stat" => format!("anon {}\nfile 0\n", memory_current(cg)),
         "pids.current" => format!("{}\n", tasks_in(cg)),
         "pids.max" => show_limit(cg.pids_max.load(Ordering::Relaxed)),
@@ -431,7 +753,10 @@ fn write_file(cg: &Arc<Cgroup>, name: &str, data: &[u8]) -> KResult<usize> {
             if !cg.is_root() && on != 0 && !members(cg).is_empty() {
                 return Err(Errno::EBUSY);
             }
-            cg.subtree.store(on, Ordering::Relaxed);
+            let off = cg.subtree.swap(on, Ordering::Relaxed) & !on;
+            for c in cg.children.lock().values() {
+                c.forget_limits(off);
+            }
         }
         "cgroup.type" => {
             if t != "domain" {
@@ -439,17 +764,36 @@ fn write_file(cg: &Arc<Cgroup>, name: &str, data: &[u8]) -> KResult<usize> {
             }
         }
         "cgroup.freeze" => {
-            if t != "0" {
+            if cg.is_root() {
                 return Err(Errno::EOPNOTSUPP);
             }
+            cg.freeze.store(parse_switch(t)?, Ordering::Relaxed);
         }
         "cgroup.max.depth" => cg.max_depth.store(parse_limit(t)?, Ordering::Relaxed),
         "cgroup.max.descendants" => cg.max_descendants.store(parse_limit(t)?, Ordering::Relaxed),
         "pids.max" => cg.pids_max.store(parse_limit(t)?, Ordering::Relaxed),
-        "memory.max" => cg.memory_max.store(parse_limit(t)?, Ordering::Relaxed),
-        "memory.high" => cg.memory_high.store(parse_limit(t)?, Ordering::Relaxed),
-        "memory.low" => cg.memory_low.store(parse_limit(t)?, Ordering::Relaxed),
-        "memory.min" => cg.memory_min.store(parse_limit(t)?, Ordering::Relaxed),
+        "memory.max" | "memory.high" => {
+            let to = if name == "memory.max" {
+                &cg.memory_max
+            } else {
+                &cg.memory_high
+            };
+            to.store(parse_bytes(t)?, Ordering::Relaxed);
+            cg.memory_left.store(0, Ordering::Relaxed);
+            // At once, if it is less than what is used.
+            let max = cg.memory_max.load(Ordering::Relaxed);
+            let guard = KILLING.lock();
+            let now = memory_current(cg);
+            if now > max {
+                cg.oom_kill(now, max);
+            }
+            drop(guard);
+        }
+        "memory.oom.group" => cg
+            .memory_oom_group
+            .store(parse_switch(t)?, Ordering::Relaxed),
+        "memory.low" => cg.memory_low.store(parse_bytes(t)?, Ordering::Relaxed),
+        "memory.min" => cg.memory_min.store(parse_bytes(t)?, Ordering::Relaxed),
         "cpu.weight" => {
             let w: u64 = t.parse().map_err(|_| Errno::EINVAL)?;
             if !(1..=10000).contains(&w) {
@@ -465,6 +809,16 @@ fn write_file(cg: &Arc<Cgroup>, name: &str, data: &[u8]) -> KResult<usize> {
                 Some(p) => p.parse().map_err(|_| Errno::EINVAL)?,
                 None => cm.1,
             };
+            // Periods of 1 ms to 1 s, quotas of 1 ms at least.
+            if !(1000..=1_000_000).contains(&p) || q < 1000 || (q != MAX && q > MAX >> 20) {
+                return Err(Errno::EINVAL);
+            }
+            {
+                let mut now = cg.period.lock();
+                now.start = crate::time::monotonic_ns();
+                now.used = 0;
+                now.reached = false;
+            }
             *cm = (q, p);
         }
         _ => return Err(Errno::EACCES),

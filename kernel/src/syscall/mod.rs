@@ -106,6 +106,7 @@ extern "C" fn syscall_dispatch(frame: &mut TrapFrame) {
     if let Some(status) = pending {
         crate::proc::exit(status);
     }
+    crate::fs::cgroup::on_return_to_user();
     let restartable = (nr != SYS_RT_SIGRETURN).then_some(nr);
     crate::proc::signal::on_return_to_user(frame, restartable);
     x86::disable_interrupts();

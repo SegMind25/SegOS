@@ -354,7 +354,7 @@ user network (10.0.2.2, `segos-host` in `/etc/hosts`).
   measured round trip, scaled windows (1 MiB buffers), selective
   acknowledgements, fast retransmit and Reno's congestion control,
   zero-window probes, half-close, RST, TIME_WAIT. A network thread runs input and the timers.
-- **DHCP** client at boot; `/proc/net/pnp` lists the DNS servers and
+- **DHCP** client on every interface, renewing its lease; `/proc/net/pnp` lists the DNS servers and
   `/etc/resolv.conf` links to it, as with Linux's kernel autoconfig.
 - **Sockets**: AF_INET stream, datagram and ICMP; options (`SO_ERROR`
   for non-blocking connect, `TCP_NODELAY`, `SO_REUSEADDR`, ...);
@@ -678,9 +678,13 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    cgroup.controllers, cgroup.subtree_control, cgroup.stat and the
    descendant limits; Linux's rules (no rmdir of a busy cgroup, no
    internal processes once controllers are handed down). The pids
-   controller is enforced (`pids.max`, `pids.events`); memory and cpu
-   files take their values but limit nothing yet. `cgtest` checks this
-   as root.
+   controller is enforced (`pids.max`, `pids.events`), and so are
+   `cpu.max` (throttled when returning to user mode, counted in
+   `cpu.stat`), `memory.max` (the largest process is killed, or all with
+   `memory.oom.group`), `memory.high` and `cgroup.freeze`. `cgtest`
+   checks this as root. Not yet: `cpu.weight` is kept but the scheduler
+   shares evenly; tmpfs files and the page cache are not counted as a
+   cgroup's memory.
 3. **What games ask of the kernel** (`proc/futex.rs`, `task/sched.rs`,
    `gaming.rs`, done): `futex_waitv` (Proton's fsync); scheduling
    classes that the scheduler honours: SCHED_FIFO/SCHED_RR threads run
