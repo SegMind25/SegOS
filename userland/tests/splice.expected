@@ -1,0 +1,68 @@
+# splice
+ok   pipe(p) == 0 && pipe(q) == 0 && in >= 0 && out >= 0
+ok   splice(in, NULL, p[1], NULL, 5, 0) == 5 && lseek(in, 0, SEEK_CUR) == 5
+ok   splice(in, &off, p[1], NULL, 100, 0) == 6 && off == 13
+ok   lseek(in, 0, SEEK_CUR) == 5
+ok   splice(in, &off, p[1], NULL, 100, 0) == 0
+ok   splice(p[0], NULL, out, &off, 5, 0) == 5 && off == 7
+ok   splice(p[0], NULL, out, NULL, 2, 0) == 2 && lseek(out, 0, SEEK_CUR) == 2
+ok   holds(out, "sphello")
+ok   splice(p[0], NULL, q[1], NULL, 100, 0) == 4 && next_is(q[0], "lice")
+ok   (splice(p[0], ((void*)0), q[1], ((void*)0), 1, 2)) == -1 && errno == 11
+ok   socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0
+ok   write(sv[0], "socket", 6) == 6 && splice(sv[1], NULL, p[1], NULL, 100, 0) == 6
+ok   splice(p[0], NULL, sv[1], NULL, 100, 0) == 6 && next_is(sv[0], "socket")
+ok   write(q[1], buf, 65536) == 65536
+ok   (splice(in, &off, q[1], ((void*)0), 5, 2)) == -1 && errno == 11
+ok   off == 0 && write(p[1], "keep", 4) == 4
+ok   (splice(p[0], ((void*)0), q[1], ((void*)0), 4, 2)) == -1 && errno == 11
+ok   next_is(p[0], "keep")
+ok   write(p[1], "keep", 4) == 4
+ok   (splice(p[0], ((void*)0), q[1], ((void*)0), 4, 0)) == -1 && errno == 32
+ok   next_is(p[0], "keep")
+ok   (splice(in, ((void*)0), out, ((void*)0), 5, 0)) == -1 && errno == 22
+ok   (splice(p[0], ((void*)0), p[1], ((void*)0), 5, 0)) == -1 && errno == 22
+ok   (splice(p[0], &off, out, ((void*)0), 5, 0)) == -1 && errno == 29
+ok   (splice(in, ((void*)0), p[1], &off, 5, 0)) == -1 && errno == 29
+ok   (splice(p[1], ((void*)0), out, ((void*)0), 5, 0)) == -1 && errno == 9
+ok   (splice(in, ((void*)0), p[1], ((void*)0), 5, 64)) == -1 && errno == 22
+ok   splice(-1, NULL, -1, NULL, 0, 0) == 0
+ok   (splice(in, &off, p[1], ((void*)0), 5, 0)) == -1 && errno == 22
+ok   write(p[1], "a", 1) == 1
+ok   (splice(p[0], ((void*)0), app, ((void*)0), 1, 0)) == -1 && errno == 22
+ok   next_is(p[0], "a")
+ok   lseek(out, 0, SEEK_SET) == 0 && ftruncate(out, 0) == 0
+ok   splice(p[0], NULL, out, NULL, 100, 0) == 4 && holds(out, "late")
+ok   waitpid(c, NULL, 0) == c && splice(p[0], NULL, out, NULL, 100, 0) == 0
+# tee
+ok   pipe(p) == 0 && pipe(q) == 0 && write(p[1], "both", 4) == 4
+ok   tee(p[0], q[1], 3, 0) == 3 && tee(p[0], q[1], 100, 0) == 4
+ok   next_is(q[0], "botboth") && next_is(p[0], "both")
+ok   (tee(p[0], q[1], 1, 2)) == -1 && errno == 11
+ok   (tee(p[0], p[1], 1, 0)) == -1 && errno == 22
+ok   (tee(p[0], open("in", 02), 1, 0)) == -1 && errno == 22
+ok   (tee(q[1], p[1], 1, 0)) == -1 && errno == 9
+ok   tee(p[0], q[1], 1, 0) == 0
+# copy_file_range
+ok   copy_range(in, &i, out, &o, 3, 0) == 3 && i == 5 && o == 4
+ok   holds(out, "a234efgh") && lseek(in, 0, SEEK_CUR) == 0 && lseek(out, 0, SEEK_CUR) == 0
+ok   copy_range(in, NULL, out, NULL, 1000, 0) == 10 && holds(out, "0123456789")
+ok   copy_range(in, NULL, out, NULL, 1000, 0) == 0
+ok   copy_range(in, &i, out, &o, 1, 0) == 1
+ok   pread(out, buf, 20, 0) == 13 && memcmp(buf, "0123456789\0\0000", 13) == 0
+ok   copy_range(in, &i, in, &o, 5, 0) == 5 && holds(in, "0123401234")
+ok   (copy_range(in, &i, in, &o, 5, 0)) == -1 && errno == 22
+ok   (copy_range(in, &i, out, &o, 5, 1)) == -1 && errno == 22
+ok   (copy_range(in, ((void*)0), ro, ((void*)0), 1, 0)) == -1 && errno == 9
+ok   (copy_range(in, ((void*)0), app, ((void*)0), 1, 0)) == -1 && errno == 9
+ok   (copy_range(d, ((void*)0), out, ((void*)0), 1, 0)) == -1 && errno == 21
+ok   pipe(p) == 0
+ok   (copy_range(p[0], ((void*)0), out, ((void*)0), 1, 0)) == -1 && errno == 22
+# sendfile
+ok   sendfile(p[1], in, &s, 3) == 3 && s == 4 && next_is(p[0], "123")
+ok   lseek(in, 8, SEEK_SET) == 8 && sendfile(p[1], in, NULL, 100) == 2
+ok   next_is(p[0], "34") && sendfile(p[1], in, NULL, 100) == 0
+ok   pwrite(in, buf, sizeof buf, 0) == sizeof buf && fcntl(p[1], F_SETFL, O_NONBLOCK) == 0
+ok   n > 0 && n <= 65536 && s == n
+ok   read(p[0], buf, sizeof buf) == n
+PASSED

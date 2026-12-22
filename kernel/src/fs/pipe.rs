@@ -104,6 +104,76 @@ pub struct PipeEnd {
     early: AtomicBool,
 }
 
+/// What `splice` and `tee` need of a pipe besides reading and writing.
+impl PipeEnd {
+    pub fn of(inode: &Arc<dyn Inode>) -> Option<&PipeEnd> {
+        inode.as_any()?.downcast_ref()
+    }
+
+    pub fn same_pipe(&self, other: &PipeEnd) -> bool {
+        Arc::ptr_eq(&self.pipe, &other.pipe)
+    }
+
+    /// Waits until something can be written; returns how much. (EPIPE,
+    /// with SIGPIPE, when nobody reads.)
+    pub fn wait_room(&self, nonblock: bool) -> KResult<usize> {
+        let p = &self.pipe;
+        loop {
+            if p.readers.load(Ordering::Acquire) == 0 {
+                sigpipe();
+                return Err(Errno::EPIPE);
+            }
+            let room = CAPACITY.saturating_sub(p.buf.lock().len());
+            if room > 0 {
+                return Ok(room);
+            }
+            if nonblock {
+                return Err(Errno::EAGAIN);
+            }
+            p.write_wait.wait_interruptible(|| {
+                p.buf.lock().len() < CAPACITY || p.readers.load(Ordering::Acquire) == 0
+            })?;
+        }
+    }
+
+    /// Waits until there is something to read, or nobody writes any more,
+    /// and copies it without taking it.
+    pub fn peek(&self, out: &mut [u8], nonblock: bool) -> KResult<usize> {
+        let p = &self.pipe;
+        loop {
+            {
+                let buf = p.buf.lock();
+                if !buf.is_empty() {
+                    let n = out.len().min(buf.len());
+                    for (o, b) in out.iter_mut().zip(buf.iter()) {
+                        *o = *b;
+                    }
+                    return Ok(n);
+                }
+            }
+            if p.writers.load(Ordering::Acquire) == 0 {
+                return Ok(0);
+            }
+            if nonblock {
+                return Err(Errno::EAGAIN);
+            }
+            p.read_wait.wait_interruptible(|| {
+                !p.buf.lock().is_empty() || p.writers.load(Ordering::Acquire) == 0
+            })?;
+        }
+    }
+
+    /// Puts back what was read but found no taker.
+    pub fn unread(&self, data: &[u8]) {
+        if !data.is_empty() {
+            let mut buf = self.pipe.buf.lock();
+            data.iter().rev().for_each(|&b| buf.push_front(b));
+            drop(buf);
+            self.pipe.changed();
+        }
+    }
+}
+
 /// The rest of opening a named FIFO, whose end `inode` is (anything else
 /// is left alone): as on Linux, an open for reading waits for a writer and
 /// one for writing for a reader. With O_NONBLOCK the first succeeds at once
@@ -255,7 +325,7 @@ impl Inode for PipeEnd {
             let need = if left <= PIPE_BUF { left } else { 1 };
             {
                 let mut buf = p.buf.lock();
-                let space = CAPACITY - buf.len();
+                let space = CAPACITY.saturating_sub(buf.len());
                 if space >= need {
                     let n = left.min(space);
                     buf.extend(&data[done..done + n]);
@@ -274,7 +344,8 @@ impl Inode for PipeEnd {
                 };
             }
             let waited = p.write_wait.wait_interruptible(|| {
-                CAPACITY - p.buf.lock().len() >= need || p.readers.load(Ordering::Acquire) == 0
+                CAPACITY.saturating_sub(p.buf.lock().len()) >= need
+                    || p.readers.load(Ordering::Acquire) == 0
             });
             if let Err(e) = waited {
                 return if done > 0 { Ok(done) } else { Err(e) };
@@ -292,7 +363,7 @@ impl Inode for PipeEnd {
         if self.write {
             if p.readers.load(Ordering::Acquire) == 0 {
                 r |= poll::POLLOUT | poll::POLLERR;
-            } else if CAPACITY - p.buf.lock().len() >= PIPE_BUF {
+            } else if CAPACITY.saturating_sub(p.buf.lock().len()) >= PIPE_BUF {
                 r |= poll::POLLOUT;
             }
         }

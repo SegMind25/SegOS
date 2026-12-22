@@ -263,6 +263,9 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         38 => info::setitimer(ctx, a[0] as u32, a[1], a[2]),
         39 => Ok(ctx.process().ns_pid as u64),
         40 => fs::sendfile(ctx, fd, a[1] as i32, a[2], a[3]),
+        275 => fs::splice(ctx, a),
+        276 => fs::tee(ctx, fd, a[1] as i32, a[2], a[3] as u32),
+        326 => fs::copy_file_range(ctx, a),
         56 => process::clone(ctx, frame, a[0], a[1], a[2], a[3], a[4]),
         57 => process::clone(ctx, frame, crate::proc::signo::SIGCHLD as u64, 0, 0, 0, 0),
         58 => {

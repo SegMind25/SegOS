@@ -8,6 +8,7 @@ use crate::abi::{
 use crate::fs::event;
 use crate::fs::event::in_mask::*;
 use crate::fs::perm::{self, MAY_EXEC, MAY_READ, MAY_WRITE};
+use crate::fs::pipe::PipeEnd;
 use crate::fs::{self, File, FileType, Inode, poll as pollbits};
 use crate::proc::landlock as ll;
 use alloc::string::String;
@@ -1571,6 +1572,134 @@ pub fn getdents64(ctx: &Ctx, fd: i32, buf: u64, count: u64) -> KResult<u64> {
     Ok(out.len() as u64)
 }
 
+/// One side of a copy inside the kernel: a file, and the offset the caller
+/// keeps in its memory (null: the file's own position).
+struct Side {
+    file: Arc<File>,
+    ptr: u64,
+    pos: Option<u64>,
+}
+
+impl Side {
+    /// `no_offset` is the error for an offset into something without one.
+    fn new(ctx: &Ctx, file: Arc<File>, ptr: u64, no_offset: Errno) -> KResult<Self> {
+        let mut pos = None;
+        if ptr != 0 {
+            if !file.inode.seekable() {
+                return Err(no_offset);
+            }
+            let p: i64 = ctx.mm().read(ptr)?;
+            pos = Some(u64::try_from(p).map_err(|_| Errno::EINVAL)?);
+        }
+        Ok(Self { file, ptr, pos })
+    }
+
+    fn at(&self) -> u64 {
+        self.pos.unwrap_or_else(|| *self.file.offset.lock())
+    }
+
+    fn read(&mut self, buf: &mut [u8], nonblock: bool) -> KResult<usize> {
+        let Some(pos) = &mut self.pos else {
+            if !self.file.inode.seekable() {
+                let nonblock = nonblock || self.file.nonblock();
+                return self.file.inode.read_stream(buf, nonblock);
+            }
+            return self.file.read(buf);
+        };
+        let n = fs::pagecache::read_at(&self.file.inode, *pos, buf)?;
+        *pos += n as u64;
+        Ok(n)
+    }
+
+    /// Gives back what was read last but not taken. (A socket or terminal
+    /// cannot take it back.)
+    fn unread(&mut self, data: &[u8]) {
+        let n = data.len() as u64;
+        if let Some(pos) = &mut self.pos {
+            *pos -= n;
+        } else if let Some(p) = PipeEnd::of(&self.file.inode) {
+            p.unread(data);
+        } else if self.file.inode.seekable() {
+            let mut off = self.file.offset.lock();
+            *off = off.saturating_sub(n);
+        }
+    }
+
+    fn write(&mut self, data: &[u8], nonblock: bool) -> KResult<usize> {
+        let Some(pos) = &mut self.pos else {
+            if !self.file.inode.seekable() {
+                let nonblock = nonblock || self.file.nonblock();
+                return self.file.inode.write_stream(data, nonblock);
+            }
+            return self.file.write(data);
+        };
+        let n = fs::pagecache::write_at(&self.file.inode, *pos, data)?;
+        *pos += n as u64;
+        Ok(n)
+    }
+
+    /// Stores the caller's offset.
+    fn finish(&self, ctx: &Ctx) -> KResult<()> {
+        match self.pos {
+            Some(pos) => ctx.mm().write(self.ptr, &(pos as i64)),
+            None => Ok(()),
+        }
+    }
+}
+
+/// Copies up to `max` bytes, one read's worth. `nonblock` is for pipes.
+fn copy_once(from: &mut Side, to: &mut Side, max: usize, nonblock: bool) -> KResult<usize> {
+    let mut buf = vec![0u8; max];
+    let pipe_in = PipeEnd::of(&from.file.inode).is_some();
+    let pipe_out = PipeEnd::of(&to.file.inode).is_some();
+    let n = from.read(&mut buf, nonblock && pipe_in)?;
+    let mut done = 0;
+    while done < n {
+        match to.write(&buf[done..n], nonblock && pipe_out) {
+            Ok(w) if w > 0 => done += w,
+            r => {
+                from.unread(&buf[done..n]);
+                if done == 0 {
+                    return r;
+                }
+                break;
+            }
+        }
+    }
+    Ok(done)
+}
+
+/// Copies `count` bytes, or until the end or an error after the first.
+fn copy_all(ctx: &Ctx, from: &mut Side, to: &mut Side, count: u64) -> KResult<u64> {
+    let mut done = 0;
+    while done < count {
+        let max = (count - done).min(IO_CHUNK) as usize;
+        match copy_once(from, to, max, false) {
+            Ok(0) => break,
+            Ok(n) => {
+                done += n as u64;
+                if n < max || crate::proc::signal::pending() {
+                    break;
+                }
+            }
+            Err(_) if done > 0 => break,
+            Err(e) => return Err(e),
+        }
+    }
+    copied(ctx, from, to, done)
+}
+
+/// The end of a copy: the caller's offsets and inotify.
+fn copied(ctx: &Ctx, from: &Side, to: &Side, done: u64) -> KResult<u64> {
+    from.finish(ctx)?;
+    to.finish(ctx)?;
+    if done > 0 {
+        notify_file(ctx, &from.file, IN_ACCESS);
+        notify_file(ctx, &to.file, IN_MODIFY);
+    }
+    Ok(done)
+}
+
 /// `sendfile(out, in, offset, count)`: copies between files in the kernel.
 pub fn sendfile(ctx: &Ctx, out_fd: i32, in_fd: i32, offset: u64, count: u64) -> KResult<u64> {
     let input = file(ctx, in_fd)?;
@@ -1578,32 +1707,127 @@ pub fn sendfile(ctx: &Ctx, out_fd: i32, in_fd: i32, offset: u64, count: u64) -> 
     if !input.readable() || !output.writable() {
         return Err(Errno::EBADF);
     }
-    let mut buf = vec![0u8; count.min(64 * 1024) as usize];
-    let n = if offset != 0 {
-        if !input.inode.seekable() {
-            return Err(Errno::ESPIPE);
-        }
-        let mut pos: i64 = ctx.mm().read(offset)?;
-        if pos < 0 {
-            return Err(Errno::EINVAL);
-        }
-        let n = fs::pagecache::read_at(&input.inode, pos as u64, &mut buf)?;
-        let w = output.write(&buf[..n])?;
-        pos += w as i64;
-        ctx.mm().write(offset, &pos)?;
-        return Ok(w as u64);
-    } else {
-        input.read(&mut buf)?
-    };
-    let mut done = 0;
-    while done < n {
-        match output.write(&buf[done..n]) {
-            Ok(w) => done += w,
-            Err(e) if done == 0 => return Err(e),
-            Err(_) => break,
-        }
+    read_permission(ctx, &input)?;
+    let mut from = Side::new(ctx, input, offset, Errno::ESPIPE)?;
+    let mut to = Side::new(ctx, output, 0, Errno::ESPIPE)?;
+    copy_all(ctx, &mut from, &mut to, count)
+}
+
+/// `copy_file_range`: copies between regular files.
+pub fn copy_file_range(ctx: &Ctx, a: [u64; 6]) -> KResult<u64> {
+    let [in_fd, in_off, out_fd, out_off, len, flags] = a;
+    if flags != 0 {
+        return Err(Errno::EINVAL);
     }
-    Ok(done as u64)
+    let input = file(ctx, in_fd as i32)?;
+    let output = file(ctx, out_fd as i32)?;
+    let types = [input.inode.file_type(), output.inode.file_type()];
+    if types.contains(&FileType::Directory) {
+        return Err(Errno::EISDIR);
+    }
+    if types != [FileType::Regular; 2] {
+        return Err(Errno::EINVAL);
+    }
+    let append = *output.flags.lock() & O_APPEND != 0;
+    if !input.readable() || !output.writable() || append {
+        return Err(Errno::EBADF);
+    }
+    read_permission(ctx, &input)?;
+    let mut from = Side::new(ctx, input, in_off, Errno::EINVAL)?;
+    let mut to = Side::new(ctx, output, out_off, Errno::EINVAL)?;
+    let (i, o) = (from.at(), to.at());
+    let ends = |at: u64| at.checked_add(len).filter(|&e| e <= i64::MAX as u64);
+    if ends(i).is_none() || ends(o).is_none() {
+        return Err(Errno::EOVERFLOW);
+    }
+    // Onto itself only where the two do not meet.
+    let len = len.min(from.file.inode.size().saturating_sub(i));
+    let (fi, fo) = (&from.file.inode, &to.file.inode);
+    if fi.ino() == fo.ino() && fi.dev() == fo.dev() && i < o + len && o < i + len {
+        return Err(Errno::EINVAL);
+    }
+    copy_all(ctx, &mut from, &mut to, len)
+}
+
+const SPLICE_F_NONBLOCK: u32 = 2;
+/// SPLICE_F_MOVE, NONBLOCK, MORE and GIFT; the others are hints.
+const SPLICE_F_ALL: u32 = 0xf;
+
+/// `splice(in, off_in, out, off_out, len, flags)`: moves data from or into
+/// a pipe.
+pub fn splice(ctx: &Ctx, a: [u64; 6]) -> KResult<u64> {
+    let [in_fd, in_off, out_fd, out_off, len, flags] = a;
+    let flags = flags as u32;
+    if len == 0 {
+        return Ok(0);
+    }
+    if flags & !SPLICE_F_ALL != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let input = file(ctx, in_fd as i32)?;
+    let output = file(ctx, out_fd as i32)?;
+    let (from_pipe, to_pipe) = (PipeEnd::of(&input.inode), PipeEnd::of(&output.inode));
+    if from_pipe.is_some() && in_off != 0 || to_pipe.is_some() && out_off != 0 {
+        return Err(Errno::ESPIPE);
+    }
+    if !input.readable() || !output.writable() {
+        return Err(Errno::EBADF);
+    }
+    let mut nonblock = flags & SPLICE_F_NONBLOCK != 0;
+    match (from_pipe, to_pipe) {
+        (None, None) => return Err(Errno::EINVAL),
+        (Some(i), Some(o)) if i.same_pipe(o) => return Err(Errno::EINVAL),
+        (Some(_), Some(_)) => nonblock |= input.nonblock() || output.nonblock(),
+        (Some(_), None) if *output.flags.lock() & O_APPEND != 0 => return Err(Errno::EINVAL),
+        _ => {}
+    }
+    if input.inode.file_type() == FileType::Directory {
+        return Err(Errno::EINVAL);
+    }
+    read_permission(ctx, &input)?;
+    let mut from = Side::new(ctx, input.clone(), in_off, Errno::EINVAL)?;
+    let mut to = Side::new(ctx, output.clone(), out_off, Errno::EINVAL)?;
+    let mut max = len.min(IO_CHUNK) as usize;
+    if let Some(o) = to_pipe {
+        if let Some(i) = from_pipe
+            && i.peek(&mut [0], nonblock)? == 0
+        {
+            return Ok(0);
+        }
+        max = max.min(o.wait_room(nonblock || output.nonblock())?);
+    }
+    let n = copy_once(&mut from, &mut to, max, nonblock)?;
+    copied(ctx, &from, &to, n as u64)
+}
+
+/// `tee(in, out, len, flags)`: copies from one pipe into another, leaving
+/// the data in the first.
+pub fn tee(ctx: &Ctx, in_fd: i32, out_fd: i32, len: u64, flags: u32) -> KResult<u64> {
+    if flags & !SPLICE_F_ALL != 0 {
+        return Err(Errno::EINVAL);
+    }
+    if len == 0 {
+        return Ok(0);
+    }
+    let input = file(ctx, in_fd)?;
+    let output = file(ctx, out_fd)?;
+    if !input.readable() || !output.writable() {
+        return Err(Errno::EBADF);
+    }
+    let (Some(i), Some(o)) = (PipeEnd::of(&input.inode), PipeEnd::of(&output.inode)) else {
+        return Err(Errno::EINVAL);
+    };
+    if i.same_pipe(o) {
+        return Err(Errno::EINVAL);
+    }
+    let nonblock = flags & SPLICE_F_NONBLOCK != 0 || input.nonblock() || output.nonblock();
+    let mut buf = vec![0u8; len.min(IO_CHUNK) as usize];
+    if i.peek(&mut buf[..1], nonblock)? == 0 {
+        return Ok(0);
+    }
+    let room = o.wait_room(nonblock)?.min(buf.len());
+    let n = i.peek(&mut buf[..room], nonblock)?;
+    Ok(output.inode.write_stream(&buf[..n], nonblock)? as u64)
 }
 
 /// Mounts a file system of type `fstype` on `point`: (root, info).
