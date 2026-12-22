@@ -43,6 +43,10 @@ const TESTS: &[(&str, fn())] = &[
         "sched: 200 short threads start, exit and are freed",
         thread_churn,
     ),
+    (
+        "sched: tasks woken while still switching away",
+        wake_while_switching,
+    ),
     ("time: TSC clock is monotonic and calibrated", tsc_clock),
     ("vm: regions, demand paging, mprotect, munmap", vm_regions),
     (
@@ -355,6 +359,37 @@ fn thread_churn() {
     // Stacks (16 frames each) are returned; page-table pages may remain.
     let lost = free.saturating_sub(mm::frame::free_count());
     assert!(lost < 64, "{lost} frames not returned");
+}
+
+/// Pairs of threads that wake each other and sleep at once: a thread is
+/// often on the run queue again before its CPU has left it. No two CPUs
+/// may then wait for each other's.
+fn wake_while_switching() {
+    struct Ball {
+        turn: AtomicUsize,
+        wait: task::wait::WaitQueue,
+    }
+    const ROUNDS: usize = 20_000;
+    let threads: Vec<_> = (0..6)
+        .flat_map(|_| {
+            let ball = Arc::new(Ball {
+                turn: AtomicUsize::new(0),
+                wait: task::wait::WaitQueue::new(),
+            });
+            (0..2).map(move |side| {
+                let ball = ball.clone();
+                task::spawn(move || {
+                    for _ in 0..ROUNDS {
+                        ball.wait
+                            .wait_until(|| ball.turn.load(Ordering::Acquire) % 2 == side);
+                        ball.turn.fetch_add(1, Ordering::AcqRel);
+                        ball.wait.wake_all();
+                    }
+                })
+            })
+        })
+        .collect();
+    threads.iter().for_each(|t| t.join());
 }
 
 fn spin_for_ms(ms: u64) {

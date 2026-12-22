@@ -6,7 +6,7 @@ bootloader, segboot, mounts a read-write ext4 root from disk, and runs
 **unmodified, dynamically linked Linux programs**: Ubuntu's bash, Python,
 gcc, curl, ssh, weston, Firefox and LibreOffice, and Arch Linux's pacman in
 a chroot. It has its own desktop and an install disc. Twenty conformance
-tests print byte for byte what they print on Linux; 45 kernel tests pass
+tests print byte for byte what they print on Linux; 46 kernel tests pass
 in QEMU on 4 CPUs (debug and release); CI types commands into the shell
 over the serial port and installs from the disc. No third-party crates.
 

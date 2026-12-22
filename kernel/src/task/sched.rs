@@ -10,7 +10,7 @@
 //! Switching: `switch_context` saves the callee-saved registers on the old
 //! stack, stores its stack pointer, loads the new one and returns into the
 //! new task. It hands the previous task to the new side, which marks it
-//! off-CPU (`finish_switch`); only then may another CPU run it.
+//! off-CPU (`finish_switch`); only then does another CPU pick it.
 
 use super::{State, Task};
 use crate::hal::percpu::{self, this_cpu};
@@ -65,21 +65,33 @@ impl Queues {
         }
     }
 
-    fn pop(&mut self) -> Option<Arc<Task>> {
-        if !self.rt.is_empty() && (self.rt_streak < 19 || self.normal.is_empty()) {
+    /// The next task to run on the CPU whose task is `cur`. One woken so
+    /// soon that another CPU is still switching away from it is left
+    /// alone: waiting for that CPU here would hang both if it had picked
+    /// `cur` meanwhile.
+    fn pop(&mut self, cur: &Arc<Task>) -> Option<Arc<Task>> {
+        let free = |t: &Arc<Task>| Arc::ptr_eq(t, cur) || !t.on_cpu.load(Ordering::Acquire);
+        let first = |q: &mut VecDeque<Arc<Task>>| q.iter().position(free).and_then(|i| q.remove(i));
+        if self.rt_streak < 19 || self.normal.is_empty() {
             // The first of the highest priority (FIFO among equals).
-            let (mut best, mut at) = (0, 0);
+            let (mut best, mut at) = (0, None);
             for (i, t) in self.rt.iter().enumerate() {
                 let p = rt_priority(t);
-                if p > best {
-                    (best, at) = (p, i);
+                if p > best && free(t) {
+                    (best, at) = (p, Some(i));
                 }
             }
-            self.rt_streak += 1;
-            return self.rt.remove(at);
+            if let Some(at) = at {
+                self.rt_streak += 1;
+                return self.rt.remove(at);
+            }
         }
         self.rt_streak = 0;
-        self.normal.pop_front().or_else(|| self.idle.pop_front())
+        first(&mut self.normal).or_else(|| first(&mut self.idle))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.rt.is_empty() && self.normal.is_empty() && self.idle.is_empty()
     }
 }
 
@@ -181,9 +193,16 @@ pub fn init_cpu() {
 }
 
 /// Runs the idle loop forever: sleep until an interrupt, then look for work.
+/// With work queued that `schedule` could not take yet, do not sleep.
 pub fn idle_loop() -> ! {
     loop {
-        x86::enable_interrupts_and_halt();
+        x86::disable_interrupts();
+        if RUN_QUEUE.lock().is_empty() {
+            x86::enable_interrupts_and_halt();
+        } else {
+            x86::enable_interrupts();
+            core::hint::spin_loop();
+        }
         schedule();
     }
 }
@@ -250,7 +269,7 @@ pub fn schedule() {
         if !cur_is_idle && cur.cas_state(State::Running, State::Ready) {
             q.push(cur.clone());
         }
-        match q.pop() {
+        match q.pop(cur) {
             Some(t) => t,
             None if cur_is_idle => idle.clone(),
             // A blocked or dead task cannot continue; a woken one (Ready,
@@ -273,10 +292,7 @@ pub fn schedule() {
         return;
     }
 
-    // The task may still be finishing its switch away on another CPU.
-    while next.on_cpu.load(Ordering::Acquire) {
-        core::hint::spin_loop();
-    }
+    // No other CPU runs it (`pop`) or can pick it now.
     next.on_cpu.store(true, Ordering::Relaxed);
     if !Arc::ptr_eq(&next, idle) {
         next.set_state(State::Running);
