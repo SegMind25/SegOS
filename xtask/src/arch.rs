@@ -404,7 +404,13 @@ fn configure(tree: &Path, ca: &[u8]) -> Result<(), String> {
     )?;
     w("etc/hosts", b"127.0.0.1\tlocalhost\n10.0.2.2\tsegos-host\n")?;
     w("etc/resolv.conf", b"nameserver 10.0.2.3\n")?;
-    // Trusted as update-ca-trust would trust an anchor.
+    // Trusted as `trust anchor --store` would: in the anchors, from which
+    // every upgrade of ca-certificates makes the bundle again, and in the
+    // bundle as it is until then.
+    w(
+        "etc/ca-certificates/trust-source/anchors/segos-host.crt",
+        ca,
+    )?;
     let bundle = "etc/ca-certificates/extracted/tls-ca-bundle.pem";
     let mut pem = std::fs::read(tree.join(bundle)).map_err(|e| e.to_string())?;
     pem.extend_from_slice(ca);
