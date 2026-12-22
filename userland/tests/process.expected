@@ -70,8 +70,29 @@ ok   process_vm_readv(999999, &local, 1, &remote, 1, 0) == -1 && errno == ESRCH
 ok   pipe(fds) == 0
 ok   fd >= 0
 ok   poll(&q, 1, 0) == 0
+ok   epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev) == 0
+ok   epoll_wait(ep, &ev, 1, 0) == 0
 ok   syscall(424, fd, SIGTERM, 0, 0) == 0
 ok   waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM
 ok   poll(&q, 1, 1000) == 1 && (q.revents & POLLIN)
+ok   epoll_wait(ep, &ev, 1, 1000) == 1 && ev.data.fd == fd
 ok   syscall(434, 999999, 0) == -1 && errno == ESRCH
+# fifos
+ok   mkfifo(name, 0600) == 0
+ok   open(name, O_WRONLY | O_NONBLOCK) == -1 && errno == ENXIO
+ok   r >= 0
+ok   poll(&q, 1, 0) == 0
+ok   read(r, buf, 8) == 0
+ok   w >= 0
+ok   read(r, buf, 8) == -1 && errno == EAGAIN
+ok   write(w, "ab", 2) == 2 && read(r, buf, 8) == 2
+ok   poll(&q, 1, 0) == 1 && q.revents == POLLHUP
+ok   r >= 0 && read(r, buf, 8) == 4 && memcmp(buf, "late", 4) == 0
+ok   read(r, buf, 8) == 0
+ok   WEXITSTATUS(status_of(p)) == 0
+ok   w >= 0 && write(w, "hello", 5) == 5
+ok   WEXITSTATUS(status_of(p)) == 0
+ok   b >= 0 && write(b, "xy", 2) == 2 && read(b, buf, 1) == 1
+ok   read(r, buf, 8) == 0
+ok   unlink(name) == 0
 0 failures

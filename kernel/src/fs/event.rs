@@ -545,7 +545,8 @@ impl Epoll {
         if matches!(
             file.inode.file_type(),
             FileType::Regular | FileType::Directory
-        ) {
+        ) && super::pidfd::target(&file.inode).is_none()
+        {
             return Err(Errno::EPERM);
         }
         if let Some(e) = file.inode.as_any().and_then(|a| a.downcast_ref::<Epoll>()) {

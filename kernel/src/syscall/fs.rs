@@ -16,9 +16,10 @@ use alloc::vec;
 use alloc::vec::Vec;
 use core::sync::atomic::Ordering;
 
-/// Largest single read or write; a bigger request returns a short count,
-/// which POSIX allows and every program handles.
+/// How much of a read or write goes through one kernel buffer.
 const IO_CHUNK: u64 = 1 << 20;
+/// Linux's MAX_RW_COUNT: the most one call transfers.
+const IO_MAX: u64 = 0x7fff_f000;
 /// Linux's UIO_MAXIOV.
 const IOV_MAX: u64 = 1024;
 
@@ -96,30 +97,128 @@ fn read_permission(ctx: &Ctx, f: &File) -> KResult<()> {
     )
 }
 
+/// Copies `data` to the caller's buffers, from byte `at` of them on.
+fn scatter(ctx: &Ctx, bufs: &[Iovec], mut at: u64, mut data: &[u8]) -> KResult<()> {
+    for e in bufs {
+        if at >= e.len {
+            at -= e.len;
+            continue;
+        }
+        let n = (e.len - at).min(data.len() as u64) as usize;
+        ctx.mm().copy_to(e.base + at, &data[..n])?;
+        data = &data[n..];
+        at = 0;
+        if data.is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+/// Fills `data` from the caller's buffers, from byte `at` of them on.
+fn gather(ctx: &Ctx, bufs: &[Iovec], mut at: u64, mut data: &mut [u8]) -> KResult<()> {
+    for e in bufs {
+        if at >= e.len {
+            at -= e.len;
+            continue;
+        }
+        let n = (e.len - at).min(data.len() as u64) as usize;
+        let (now, later) = data.split_at_mut(n);
+        ctx.mm().copy_from(e.base + at, now)?;
+        data = later;
+        at = 0;
+        if data.is_empty() {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn total_len(bufs: &[Iovec]) -> u64 {
+    let sum = bufs.iter().fold(0u64, |t, e| t.saturating_add(e.len));
+    sum.min(IO_MAX)
+}
+
+/// Reads into `bufs`, at `off` or at the file's own offset. A file fills
+/// them unless it ends first (programs such as resize2fs take a short
+/// count for an error); a stream gives what one read of it gives.
+fn read_into(ctx: &Ctx, f: &File, bufs: &[Iovec], off: Option<u64>) -> KResult<u64> {
+    let total = total_len(bufs);
+    let mut kbuf = vec![0u8; total.min(IO_CHUNK) as usize];
+    let mut done = 0;
+    loop {
+        let want = (total - done).min(IO_CHUNK) as usize;
+        let piece = &mut kbuf[..want];
+        let got = match off {
+            Some(off) => fs::pagecache::read_at(&f.inode, off + done, piece),
+            None => f.read(piece),
+        };
+        let n = match got.and_then(|n| scatter(ctx, bufs, done, &kbuf[..n]).map(|()| n)) {
+            Ok(n) => n,
+            Err(_) if done > 0 => break,
+            Err(e) => return Err(e),
+        };
+        done += n as u64;
+        if n < want || done == total || !f.inode.seekable() {
+            break;
+        }
+    }
+    if done > 0 {
+        notify_file(ctx, f, IN_ACCESS);
+    }
+    Ok(done)
+}
+
+/// Writes `bufs`, at `off` or at the file's own offset: all of them to a
+/// file or a pipe, unless it stops taking them.
+fn write_from(ctx: &Ctx, f: &File, bufs: &[Iovec], off: Option<u64>) -> KResult<u64> {
+    let total = total_len(bufs);
+    let whole = f.inode.seekable() || f.inode.file_type() == FileType::Fifo;
+    let mut kbuf = vec![0u8; total.min(IO_CHUNK) as usize];
+    let mut done = 0;
+    loop {
+        let want = (total - done).min(IO_CHUNK) as usize;
+        let piece = &mut kbuf[..want];
+        let put = gather(ctx, bufs, done, piece).and_then(|()| match off {
+            Some(off) => fs::pagecache::write_at(&f.inode, off + done, piece),
+            None => f.write(piece),
+        });
+        let n = match put {
+            Ok(n) => n,
+            Err(_) if done > 0 => break,
+            Err(e) => return Err(e),
+        };
+        done += n as u64;
+        if n < want || done == total || !whole {
+            break;
+        }
+    }
+    if done > 0 {
+        notify_file(ctx, f, IN_MODIFY);
+    }
+    Ok(done)
+}
+
 pub fn read(ctx: &Ctx, fd: i32, buf: u64, count: u64) -> KResult<u64> {
     let f = file(ctx, fd)?;
     if f.inode.file_type() == FileType::Directory {
         return Err(Errno::EISDIR);
     }
     read_permission(ctx, &f)?;
-    let mut kbuf = vec![0u8; count.min(IO_CHUNK) as usize];
-    let n = f.read(&mut kbuf)?;
-    ctx.mm().copy_to(buf, &kbuf[..n])?;
-    if n > 0 {
-        notify_file(ctx, &f, IN_ACCESS);
-    }
-    Ok(n as u64)
+    let buf = Iovec {
+        base: buf,
+        len: count,
+    };
+    read_into(ctx, &f, &[buf], None)
 }
 
 pub fn write(ctx: &Ctx, fd: i32, buf: u64, count: u64) -> KResult<u64> {
     let f = file(ctx, fd)?;
-    let mut kbuf = vec![0u8; count.min(IO_CHUNK) as usize];
-    ctx.mm().copy_from(buf, &mut kbuf)?;
-    let n = f.write(&kbuf)?;
-    if n > 0 {
-        notify_file(ctx, &f, IN_MODIFY);
-    }
-    Ok(n as u64)
+    let buf = Iovec {
+        base: buf,
+        len: count,
+    };
+    write_from(ctx, &f, &[buf], None)
 }
 
 pub(super) fn iovecs(ctx: &Ctx, iov: u64, count: u64) -> KResult<Vec<Iovec>> {
@@ -140,51 +239,21 @@ pub(super) fn iovecs(ctx: &Ctx, iov: u64, count: u64) -> KResult<Vec<Iovec>> {
 pub fn readv(ctx: &Ctx, fd: i32, iov: u64, count: u64) -> KResult<u64> {
     let f = file(ctx, fd)?;
     read_permission(ctx, &f)?;
-    let mut total = 0u64;
-    for e in iovecs(ctx, iov, count)? {
-        if e.len == 0 {
-            continue;
-        }
-        let mut kbuf = vec![0u8; e.len.min(IO_CHUNK) as usize];
-        let n = match f.read(&mut kbuf) {
-            Ok(n) => n,
-            Err(e) if total > 0 => {
-                let _ = e;
-                break;
-            }
-            Err(e) => return Err(e),
-        };
-        ctx.mm().copy_to(e.base, &kbuf[..n])?;
-        total += n as u64;
-        if (n as u64) < e.len {
-            break;
-        }
+    let bufs = iovecs(ctx, iov, count)?;
+    if total_len(&bufs) == 0 {
+        return Ok(0);
     }
-    if total > 0 {
-        notify_file(ctx, &f, IN_ACCESS);
-    }
-    Ok(total)
+    read_into(ctx, &f, &bufs, None)
 }
 
 pub fn writev(ctx: &Ctx, fd: i32, iov: u64, count: u64) -> KResult<u64> {
     let f = file(ctx, fd)?;
-    // Gather first, then write once: a console line or a small pipe write
-    // is not split.
-    let mut data = Vec::new();
-    for e in iovecs(ctx, iov, count)? {
-        let start = data.len();
-        let len = e.len.min(IO_CHUNK.saturating_sub(start as u64)) as usize;
-        data.resize(start + len, 0);
-        ctx.mm().copy_from(e.base, &mut data[start..])?;
-    }
-    let n = f.write(&data)?;
-    if n > 0 {
-        notify_file(ctx, &f, IN_MODIFY);
-    }
-    Ok(n as u64)
+    let bufs = iovecs(ctx, iov, count)?;
+    write_from(ctx, &f, &bufs, None)
 }
 
-pub fn pread(ctx: &Ctx, fd: i32, buf: u64, count: u64, off: i64) -> KResult<u64> {
+/// The open file for a transfer at `off`.
+fn file_at(ctx: &Ctx, fd: i32, off: i64) -> KResult<Arc<File>> {
     let f = file(ctx, fd)?;
     if off < 0 {
         return Err(Errno::EINVAL);
@@ -192,37 +261,48 @@ pub fn pread(ctx: &Ctx, fd: i32, buf: u64, count: u64, off: i64) -> KResult<u64>
     if !f.inode.seekable() {
         return Err(Errno::ESPIPE);
     }
+    Ok(f)
+}
+
+fn read_bufs_at(ctx: &Ctx, fd: i32, bufs: &[Iovec], off: i64) -> KResult<u64> {
+    let f = file_at(ctx, fd, off)?;
     if !f.readable() {
         return Err(Errno::EBADF);
     }
     read_permission(ctx, &f)?;
-    let mut kbuf = vec![0u8; count.min(IO_CHUNK) as usize];
-    let n = fs::pagecache::read_at(&f.inode, off as u64, &mut kbuf)?;
-    ctx.mm().copy_to(buf, &kbuf[..n])?;
-    if n > 0 {
-        notify_file(ctx, &f, IN_ACCESS);
-    }
-    Ok(n as u64)
+    read_into(ctx, &f, bufs, Some(off as u64))
 }
 
-pub fn pwrite(ctx: &Ctx, fd: i32, buf: u64, count: u64, off: i64) -> KResult<u64> {
-    let f = file(ctx, fd)?;
-    if off < 0 {
-        return Err(Errno::EINVAL);
-    }
-    if !f.inode.seekable() {
-        return Err(Errno::ESPIPE);
-    }
+fn write_bufs_at(ctx: &Ctx, fd: i32, bufs: &[Iovec], off: i64) -> KResult<u64> {
+    let f = file_at(ctx, fd, off)?;
     if !f.writable() {
         return Err(Errno::EBADF);
     }
-    let mut kbuf = vec![0u8; count.min(IO_CHUNK) as usize];
-    ctx.mm().copy_from(buf, &mut kbuf)?;
-    let n = fs::pagecache::write_at(&f.inode, off as u64, &kbuf)?;
-    if n > 0 {
-        notify_file(ctx, &f, IN_MODIFY);
-    }
-    Ok(n as u64)
+    write_from(ctx, &f, bufs, Some(off as u64))
+}
+
+pub fn pread(ctx: &Ctx, fd: i32, buf: u64, count: u64, off: i64) -> KResult<u64> {
+    let buf = Iovec {
+        base: buf,
+        len: count,
+    };
+    read_bufs_at(ctx, fd, &[buf], off)
+}
+
+pub fn pwrite(ctx: &Ctx, fd: i32, buf: u64, count: u64, off: i64) -> KResult<u64> {
+    let buf = Iovec {
+        base: buf,
+        len: count,
+    };
+    write_bufs_at(ctx, fd, &[buf], off)
+}
+
+pub fn preadv(ctx: &Ctx, fd: i32, iov: u64, count: u64, off: i64) -> KResult<u64> {
+    read_bufs_at(ctx, fd, &iovecs(ctx, iov, count)?, off)
+}
+
+pub fn pwritev(ctx: &Ctx, fd: i32, iov: u64, count: u64, off: i64) -> KResult<u64> {
+    write_bufs_at(ctx, fd, &iovecs(ctx, iov, count)?, off)
 }
 
 pub fn lseek(ctx: &Ctx, fd: i32, off: i64, whence: u32) -> KResult<u64> {
@@ -395,7 +475,13 @@ pub fn openat(ctx: &Ctx, dirfd: i32, path: u64, flags: u32, mode: u32) -> KResul
         inode
     } else {
         inode.opened(flags)?;
-        inode.open_fifo(flags).unwrap_or(inode)
+        match inode.open_fifo(flags) {
+            Some(end) => {
+                fs::pipe::rendezvous(&end, flags & O_NONBLOCK != 0)?;
+                end
+            }
+            None => inode,
+        }
     };
     let status = flags & (O_ACCMODE | O_APPEND | O_NONBLOCK | O_DIRECTORY | O_PATH);
     let f = File::new(inode, status);

@@ -229,6 +229,8 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         18 => fs::pwrite(ctx, fd, a[1], a[2], a[3] as i64),
         19 => fs::readv(ctx, fd, a[1], a[2]),
         20 => fs::writev(ctx, fd, a[1], a[2]),
+        295 => fs::preadv(ctx, fd, a[1], a[2], a[3] as i64),
+        296 => fs::pwritev(ctx, fd, a[1], a[2], a[3] as i64),
         21 => fs::faccessat(ctx, AT_FDCWD, a[0], a[1] as u32, 0),
         22 => fs::pipe2(ctx, a[0], 0),
         23 => fs::select(ctx, a[0] as i32, [a[1], a[2], a[3]], a[4], None),

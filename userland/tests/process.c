@@ -13,7 +13,9 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -411,13 +413,73 @@ static void pidfd(void)
 	CHECK(fd >= 0);
 	struct pollfd q = {fd, POLLIN, 0};
 	CHECK(poll(&q, 1, 0) == 0);
+	int ep = epoll_create1(0);
+	struct epoll_event ev = {.events = EPOLLIN, .data.fd = fd};
+	CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, fd, &ev) == 0);
+	CHECK(epoll_wait(ep, &ev, 1, 0) == 0);
 	CHECK(syscall(424, fd, SIGTERM, 0, 0) == 0);
 	int st;
 	CHECK(waitpid(p, &st, 0) == p && WIFSIGNALED(st) && WTERMSIG(st) == SIGTERM);
 	CHECK(poll(&q, 1, 1000) == 1 && (q.revents & POLLIN));
+	CHECK(epoll_wait(ep, &ev, 1, 1000) == 1 && ev.data.fd == fd);
+	close(ep);
 	close(fd);
 	close(fds[1]);
 	CHECK(syscall(434, 999999, 0) == -1 && errno == ESRCH);
+}
+
+/* Opening a FIFO: each side waits for the other. */
+static void fifo(void)
+{
+	printf("# fifos\n");
+	fflush(stdout);
+	char name[64], buf[8];
+	snprintf(name, sizeof name, "/tmp/process-fifo-%d", getpid());
+	CHECK(mkfifo(name, 0600) == 0);
+	CHECK(open(name, O_WRONLY | O_NONBLOCK) == -1 && errno == ENXIO);
+	int r = open(name, O_RDONLY | O_NONBLOCK);
+	CHECK(r >= 0);
+	/* No writer yet: end of file, but no hangup. */
+	struct pollfd q = {r, POLLIN, 0};
+	CHECK(poll(&q, 1, 0) == 0);
+	CHECK(read(r, buf, 8) == 0);
+	int w = open(name, O_WRONLY | O_NONBLOCK);
+	CHECK(w >= 0);
+	CHECK(read(r, buf, 8) == -1 && errno == EAGAIN);
+	CHECK(write(w, "ab", 2) == 2 && read(r, buf, 8) == 2);
+	close(w);
+	CHECK(poll(&q, 1, 0) == 1 && q.revents == POLLHUP);
+	close(r);
+	/* A late writer that leaves at once, and a late reader. */
+	pid_t p = fork();
+	if (p == 0) {
+		usleep(100000);
+		int f = open(name, O_WRONLY);
+		_exit(write(f, "late", 4) == 4 ? 0 : 1);
+	}
+	r = open(name, O_RDONLY);
+	CHECK(r >= 0 && read(r, buf, 8) == 4 && memcmp(buf, "late", 4) == 0);
+	CHECK(read(r, buf, 8) == 0);
+	CHECK(WEXITSTATUS(status_of(p)) == 0);
+	close(r);
+	p = fork();
+	if (p == 0) {
+		usleep(100000);
+		int f = open(name, O_RDONLY);
+		_exit(read(f, buf, 8) == 5 ? 0 : 1);
+	}
+	w = open(name, O_WRONLY);
+	CHECK(w >= 0 && write(w, "hello", 5) == 5);
+	CHECK(WEXITSTATUS(status_of(p)) == 0);
+	close(w);
+	/* Both ends at once; what is left unread goes with the last close. */
+	int b = open(name, O_RDWR);
+	CHECK(b >= 0 && write(b, "xy", 2) == 2 && read(b, buf, 1) == 1);
+	close(b);
+	r = open(name, O_RDONLY | O_NONBLOCK);
+	CHECK(read(r, buf, 8) == 0);
+	close(r);
+	CHECK(unlink(name) == 0);
 }
 
 int main(int argc, char **argv)
@@ -435,6 +497,7 @@ int main(int argc, char **argv)
 	groups();
 	vm_copy();
 	pidfd();
+	fifo();
 	printf("%d failures\n", failures);
 	return failures ? 1 : 0;
 }

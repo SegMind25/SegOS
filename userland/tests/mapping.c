@@ -7,10 +7,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/file.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -66,6 +69,73 @@ static void shared_file(void)
 	CHECK(fstat(fd, &st) == 0 && st.st_size == 8192);
 	CHECK(pread(fd, buf, 7, 100) == 7 && memcmp(buf, "WRITTEN", 7) == 0);
 	close(fd);
+}
+
+/* One call moves all of a large buffer: resize2fs, for one, takes a short
+ * count from a disk or a file for an error. */
+static void large(void)
+{
+	printf("# large reads and writes\n");
+	const size_t size = (5 << 20) + 123;
+	char *a = malloc(size), *b = calloc(1, size);
+	for (size_t i = 0; i < size; i++)
+		a[i] = i * 7 + (i >> 12);
+	int fd = open(name, O_CREAT | O_TRUNC | O_RDWR, 0644);
+	CHECK(write(fd, a, size) == (ssize_t)size);
+	CHECK(pread(fd, b, size, 0) == (ssize_t)size);
+	CHECK(memcmp(a, b, size) == 0);
+	CHECK(pwrite(fd, a, size, 5) == (ssize_t)size);
+	CHECK(lseek(fd, 5, SEEK_SET) == 5);
+	memset(b, 0, size);
+	CHECK(read(fd, b, size) == (ssize_t)size);
+	CHECK(memcmp(a, b, size) == 0);
+	struct iovec v[3] = { { a, 10 }, { a + 10, 3 << 20 },
+			      { a + 10 + (3 << 20), size - 10 - (3 << 20) } };
+	CHECK(lseek(fd, 0, SEEK_SET) == 0);
+	CHECK(writev(fd, v, 3) == (ssize_t)size);
+	CHECK(lseek(fd, 0, SEEK_SET) == 0);
+	for (int i = 0; i < 3; i++)
+		v[i].iov_base = b + ((char *)v[i].iov_base - a);
+	memset(b, 0, size);
+	CHECK(readv(fd, v, 3) == (ssize_t)size);
+	CHECK(memcmp(a, b, size) == 0);
+	/* The system calls themselves: glibc has a stand-in for them. */
+	CHECK(syscall(SYS_pwritev, fd, v, 3, 0L, 0L) == (ssize_t)size);
+	memset(b, 0, size);
+	CHECK(syscall(SYS_preadv, fd, v, 3, 0L, 0L) == (ssize_t)size);
+	CHECK(memcmp(a, b, size) == 0);
+	CHECK(syscall(SYS_preadv, fd, v, 3, -1L, -1L) == -1 && errno == EINVAL);
+	/* The file ends five bytes on. */
+	CHECK(read(fd, b, size) == 5);
+	close(fd);
+
+	/* A pipe takes it all too, and readv() does not wait for more once it
+	 * has something. */
+	int p[2];
+	CHECK(pipe(p) == 0);
+	pid_t child = fork();
+	if (child == 0) {
+		close(p[0]);
+		_exit(write(p[1], a, size) != (ssize_t)size);
+	}
+	size_t got = 0;
+	memset(b, 0, size);
+	while (got < size) {
+		ssize_t n = read(p[0], b + got, size - got);
+		if (n <= 0)
+			break;
+		got += n;
+	}
+	int status;
+	CHECK(got == size && memcmp(a, b, size) == 0);
+	CHECK(waitpid(child, &status, 0) == child && status == 0);
+	CHECK(write(p[1], "0123456789", 10) == 10);
+	v[0].iov_len = 10;
+	CHECK(readv(p[0], v, 3) == 10);
+	close(p[0]);
+	close(p[1]);
+	free(a);
+	free(b);
 }
 
 static void shared_fork(void)
@@ -181,6 +251,7 @@ int main(void)
 {
 	CHECK(chdir("/tmp") == 0);
 	shared_file();
+	large();
 	shared_fork();
 	remap();
 	locks();

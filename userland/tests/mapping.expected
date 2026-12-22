@@ -17,6 +17,29 @@ ok   memcmp(buf, "across a page", 13) == 0
 ok   pread(fd, buf, 1, 4096 + 7) == 1 && buf[0] == 'Z'
 ok   fstat(fd, &st) == 0 && st.st_size == 8192
 ok   pread(fd, buf, 7, 100) == 7 && memcmp(buf, "WRITTEN", 7) == 0
+# large reads and writes
+ok   write(fd, a, size) == (ssize_t)size
+ok   pread(fd, b, size, 0) == (ssize_t)size
+ok   memcmp(a, b, size) == 0
+ok   pwrite(fd, a, size, 5) == (ssize_t)size
+ok   lseek(fd, 5, SEEK_SET) == 5
+ok   read(fd, b, size) == (ssize_t)size
+ok   memcmp(a, b, size) == 0
+ok   lseek(fd, 0, SEEK_SET) == 0
+ok   writev(fd, v, 3) == (ssize_t)size
+ok   lseek(fd, 0, SEEK_SET) == 0
+ok   readv(fd, v, 3) == (ssize_t)size
+ok   memcmp(a, b, size) == 0
+ok   syscall(SYS_pwritev, fd, v, 3, 0L, 0L) == (ssize_t)size
+ok   syscall(SYS_preadv, fd, v, 3, 0L, 0L) == (ssize_t)size
+ok   memcmp(a, b, size) == 0
+ok   syscall(SYS_preadv, fd, v, 3, -1L, -1L) == -1 && errno == EINVAL
+ok   read(fd, b, size) == 5
+ok   pipe(p) == 0
+ok   got == size && memcmp(a, b, size) == 0
+ok   waitpid(child, &status, 0) == child && status == 0
+ok   write(p[1], "0123456789", 10) == 10
+ok   readv(p[0], v, 3) == 10
 # shared across fork
 ok   anon != MAP_FAILED
 ok   priv != MAP_FAILED

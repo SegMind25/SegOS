@@ -12,7 +12,7 @@ use crate::sync::SpinLock;
 use crate::task::wait::WaitQueue;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 /// Capacity (Linux's default: 16 pages).
 const CAPACITY: usize = 64 * 1024;
@@ -24,6 +24,10 @@ pub struct Pipe {
     buf: SpinLock<VecDeque<u8>>,
     readers: AtomicUsize,
     writers: AtomicUsize,
+    /// How many times each side was ever opened: an open of a FIFO that
+    /// waits for the other side sees one that came and went.
+    reader_opens: AtomicU64,
+    writer_opens: AtomicU64,
     read_wait: WaitQueue,
     write_wait: WaitQueue,
     /// Bumped on every change (edge-triggered epoll).
@@ -37,20 +41,35 @@ impl Pipe {
             buf: SpinLock::new(VecDeque::new()),
             readers: AtomicUsize::new(0),
             writers: AtomicUsize::new(0),
+            reader_opens: AtomicU64::new(0),
+            writer_opens: AtomicU64::new(0),
             read_wait: WaitQueue::new(),
             write_wait: WaitQueue::new(),
             generation: AtomicU64::new(0),
         })
     }
 
-    fn end(self: &Arc<Self>, write: bool) -> Arc<dyn Inode> {
+    fn end(self: &Arc<Self>, read: bool, write: bool) -> Arc<dyn Inode> {
+        // The number of ends first, then of opens: who sees the open
+        // counted sees the end too.
         if write {
-            self.writers.fetch_add(1, Ordering::AcqRel);
-        } else {
-            self.readers.fetch_add(1, Ordering::AcqRel);
+            self.writers.fetch_add(1, Ordering::SeqCst);
+            self.writer_opens.fetch_add(1, Ordering::SeqCst);
         }
+        if read {
+            self.readers.fetch_add(1, Ordering::SeqCst);
+            self.reader_opens.fetch_add(1, Ordering::SeqCst);
+        }
+        let other = if read {
+            &self.writer_opens
+        } else {
+            &self.reader_opens
+        };
         Arc::new(PipeEnd {
+            other_opens: other.load(Ordering::SeqCst),
+            early: AtomicBool::new(false),
             pipe: self.clone(),
+            read,
             write,
         })
     }
@@ -66,24 +85,69 @@ impl Pipe {
 /// A new pipe: (read end, write end).
 pub fn pipe() -> (Arc<dyn Inode>, Arc<dyn Inode>) {
     let p = Pipe::new();
-    (p.end(false), p.end(true))
+    (p.end(true, false), p.end(false, true))
 }
 
-/// One end of a pipe. Dropping the last open file of an end closes it.
+/// One end of a pipe, or both (a FIFO opened O_RDWR). Dropping the last
+/// open file of an end closes it.
 pub struct PipeEnd {
     pipe: Arc<Pipe>,
+    read: bool,
     write: bool,
+    /// The other side's opens when this end was made.
+    other_opens: u64,
+    /// A FIFO's read end opened without waiting for a writer: no POLLHUP
+    /// until one has been there.
+    early: AtomicBool,
+}
+
+/// The rest of opening a named FIFO, whose end `inode` is (anything else
+/// is left alone): as on Linux, an open for reading waits for a writer and
+/// one for writing for a reader. With O_NONBLOCK the first succeeds at once
+/// and the second fails with ENXIO; O_RDWR never waits.
+pub fn rendezvous(inode: &Arc<dyn Inode>, nonblock: bool) -> KResult<()> {
+    let Some(e) = inode.as_any().and_then(|a| a.downcast_ref::<PipeEnd>()) else {
+        return Ok(());
+    };
+    let p = &e.pipe;
+    let (ends, opens, queue) = if e.write {
+        (&p.readers, &p.reader_opens, &p.write_wait)
+    } else {
+        (&p.writers, &p.writer_opens, &p.read_wait)
+    };
+    p.changed();
+    if e.read && e.write || ends.load(Ordering::SeqCst) != 0 {
+        return Ok(());
+    }
+    if nonblock {
+        if e.write {
+            return Err(Errno::ENXIO);
+        }
+        e.early.store(true, Ordering::Relaxed);
+        return Ok(());
+    }
+    queue.wait_interruptible(|| {
+        ends.load(Ordering::SeqCst) != 0 || opens.load(Ordering::SeqCst) != e.other_opens
+    })
 }
 
 impl Drop for PipeEnd {
     fn drop(&mut self) {
-        let count = if self.write {
-            &self.pipe.writers
-        } else {
-            &self.pipe.readers
-        };
-        count.fetch_sub(1, Ordering::AcqRel);
-        self.pipe.changed();
+        let p = &self.pipe;
+        if self.write {
+            p.writers.fetch_sub(1, Ordering::SeqCst);
+        }
+        if self.read {
+            p.readers.fetch_sub(1, Ordering::SeqCst);
+        }
+        // Nobody has a FIFO open any more: what was not read is gone.
+        {
+            let mut buf = p.buf.lock();
+            if p.writers.load(Ordering::SeqCst) == 0 && p.readers.load(Ordering::SeqCst) == 0 {
+                buf.clear();
+            }
+        }
+        p.changed();
     }
 }
 
@@ -115,7 +179,7 @@ impl Inode for PipeEnd {
         false
     }
     fn size(&self) -> u64 {
-        if self.write {
+        if !self.read {
             0
         } else {
             self.pipe.buf.lock().len() as u64
@@ -130,7 +194,7 @@ impl Inode for PipeEnd {
     }
 
     fn read_stream(&self, out: &mut [u8], nonblock: bool) -> KResult<usize> {
-        if self.write {
+        if !self.read {
             return Err(Errno::EBADF);
         }
         if out.is_empty() {
@@ -214,25 +278,30 @@ impl Inode for PipeEnd {
 
     fn poll(&self) -> u16 {
         let p = &self.pipe;
+        let mut r = 0;
         if self.write {
             if p.readers.load(Ordering::Acquire) == 0 {
-                return poll::POLLOUT | poll::POLLERR;
+                r |= poll::POLLOUT | poll::POLLERR;
+            } else if CAPACITY - p.buf.lock().len() >= PIPE_BUF {
+                r |= poll::POLLOUT;
             }
-            if CAPACITY - p.buf.lock().len() >= PIPE_BUF {
-                poll::POLLOUT
-            } else {
-                0
-            }
-        } else {
-            let mut r = 0;
+        }
+        if self.read {
             if !p.buf.lock().is_empty() {
                 r |= poll::POLLIN;
             }
-            if p.writers.load(Ordering::Acquire) == 0 {
+            if p.writers.load(Ordering::Acquire) == 0
+                && !(self.early.load(Ordering::Relaxed)
+                    && p.writer_opens.load(Ordering::Acquire) == self.other_opens)
+            {
                 r |= poll::POLLHUP;
             }
-            r
         }
+        r
+    }
+
+    fn as_any(&self) -> Option<&dyn core::any::Any> {
+        Some(self)
     }
 
     fn ioctl(&self, req: u32, arg: u64, mm: &crate::mm::vm::AddressSpace) -> KResult<u64> {
@@ -264,10 +333,14 @@ impl Fifo {
         })
     }
 
-    /// The end an `open` with `flags` gets.
+    /// The end an `open` with `flags` gets (see [`rendezvous`]).
     pub fn open_end(&self, flags: u32) -> Arc<dyn Inode> {
-        let write = flags & crate::abi::open::O_ACCMODE != crate::abi::open::O_RDONLY;
-        self.pipe.end(write)
+        use crate::abi::open::{O_ACCMODE, O_RDONLY, O_WRONLY};
+        match flags & O_ACCMODE {
+            O_RDONLY => self.pipe.end(true, false),
+            O_WRONLY => self.pipe.end(false, true),
+            _ => self.pipe.end(true, true),
+        }
     }
 }
 
