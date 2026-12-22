@@ -1134,11 +1134,11 @@ fn shell_session(img: &Path) -> Result<(), String> {
     // right password only; a changed password counts at once.
     if rootfs.join("segauth").exists() {
         steps.push((
-            "printf 'engine\\nengine\\n' | adduser -a ada Ada Lovelace > /tmp/a 2>&1; /usr/bin/su ada -c 'cat /etc/shadow; echo wrong | sudo id -u; echo engine | sudo id -u; id -u' > /tmp/a 2> /dev/null; echo \"ACCOUNT-$(tr '\\n' - < /tmp/a)\"",
+            "printf 'engine\\nengine\\n' | /usr/bin/adduser -a ada Ada Lovelace > /tmp/a 2>&1; /usr/bin/su ada -c 'cat /etc/shadow; echo wrong | sudo id -u; echo engine | sudo id -u; id -u' > /tmp/a 2> /dev/null; echo \"ACCOUNT-$(tr '\\n' - < /tmp/a)\"",
             "ACCOUNT-0-1000-",
         ));
         steps.push((
-            "/usr/bin/su ada -c \"printf 'engine\\nanalytic\\nanalytic\\n' | /usr/bin/passwd; echo engine | sudo id -u; echo analytic | sudo -u ada id -un; echo analytic | segauth check && echo yes\" 2> /dev/null | tail -n 2 | tr '\\n' - | sed 's/^/PASSWD-/'; deluser ada; grep -c ada /etc/passwd /etc/shadow /etc/group | tr '\\n' ' '",
+            "/usr/bin/su ada -c \"printf 'engine\\nanalytic\\nanalytic\\n' | /usr/bin/passwd; echo engine | sudo id -u; echo analytic | sudo -u ada id -un; echo analytic | segauth check && echo yes\" 2> /dev/null | tail -n 2 | tr '\\n' - | sed 's/^/PASSWD-/'; /usr/bin/deluser ada; grep -c ada /etc/passwd /etc/shadow /etc/group | tr '\\n' ' '",
             "PASSWD-ada-yes-",
         ));
         // Suspend, until the alarm two or three seconds later: the time
