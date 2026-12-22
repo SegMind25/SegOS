@@ -133,6 +133,62 @@ static void opening(void)
 	close(s);
 }
 
+/* What was typed before the mode changed is read first, in its order. */
+static void switching(void)
+{
+	char name[64], buf[64];
+	struct termios cooked, raw;
+	int m = pair(name, 1), s = open(name, O_RDWR | O_NOCTTY);
+	CHECK(m >= 0 && s >= 0 && tcgetattr(s, &cooked) == 0);
+	cooked.c_lflag &= ~ECHO;
+	raw = cooked;
+	raw.c_lflag &= ~ICANON;
+	raw.c_cc[VMIN] = 1;
+	raw.c_cc[VTIME] = 0;
+	struct pollfd p = {s, POLLIN, 0};
+	CHECK(tcsetattr(s, TCSANOW, &cooked) == 0);
+	CHECK(write(m, "one\ntw", 6) == 6 && poll(&p, 1, 2000) == 1);
+	usleep(50000);
+	CHECK(tcsetattr(s, TCSANOW, &raw) == 0);
+	CHECK(write(m, "o", 1) == 1);
+	CHECK(rd(s, buf, 7) == 7 && strcmp(buf, "one\ntwo") == 0);
+	CHECK(write(m, "abc", 3) == 3 && poll(&p, 1, 2000) == 1);
+	usleep(50000);
+	CHECK(tcsetattr(s, TCSANOW, &cooked) == 0);
+	CHECK(write(m, "def\n", 4) == 4);
+	CHECK(rd(s, buf, 7) == 7 && strcmp(buf, "abcdef\n") == 0);
+
+	/* The same while the bytes come in: none is lost or overtaken. */
+	pid_t pid = fork();
+	if (pid == 0) {
+		for (int i = 0; i < 4000; i++) {
+			char c = i % 40 == 39 ? '\n' : 'a' + i % 26;
+			if (write(m, &c, 1) != 1)
+				_exit(1);
+			if (i % 200 == 199)
+				usleep(2000);
+		}
+		_exit(0);
+	}
+	int wrong = 0, got = 0;
+	for (int turn = 0; got < 4000; turn++) {
+		tcsetattr(s, TCSANOW, turn % 2 ? &cooked : &raw);
+		if (poll(&p, 1, turn % 2 ? 1 : 2000) != 1) {
+			if (turn % 2)
+				continue;
+			break;
+		}
+		int n = read(s, buf, 7);
+		for (int i = 0; i < n; i++, got++)
+			wrong += buf[i] != (got % 40 == 39 ? '\n' : 'a' + got % 26);
+	}
+	int status;
+	CHECK(got == 4000 && wrong == 0);
+	CHECK(waitpid(pid, &status, 0) == pid && status == 0);
+	close(s);
+	close(m);
+}
+
 static void session(void)
 {
 	char name[64];
@@ -169,6 +225,8 @@ int main(void)
 	setvbuf(stdout, NULL, _IOLBF, 0);
 	printf("# opening a pair\n");
 	opening();
+	printf("# changing the mode\n");
+	switching();
 	printf("# a controlling terminal\n");
 	session();
 	printf("%s\n", failures ? "FAILED" : "PASSED");

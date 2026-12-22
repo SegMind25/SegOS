@@ -37,6 +37,19 @@ ok   read(m, buf, 8) == -1 && errno == EIO
 ok   m >= 0 && s >= 0
 ok   read(s, buf, 8) == 0
 ok   write(s, "x", 1) == -1 && errno == EIO
+# changing the mode
+ok   m >= 0 && s >= 0 && tcgetattr(s, &cooked) == 0
+ok   tcsetattr(s, TCSANOW, &cooked) == 0
+ok   write(m, "one\ntw", 6) == 6 && poll(&p, 1, 2000) == 1
+ok   tcsetattr(s, TCSANOW, &raw) == 0
+ok   write(m, "o", 1) == 1
+ok   rd(s, buf, 7) == 7 && strcmp(buf, "one\ntwo") == 0
+ok   write(m, "abc", 3) == 3 && poll(&p, 1, 2000) == 1
+ok   tcsetattr(s, TCSANOW, &cooked) == 0
+ok   write(m, "def\n", 4) == 4
+ok   rd(s, buf, 7) == 7 && strcmp(buf, "abcdef\n") == 0
+ok   got == 4000 && wrong == 0
+ok   waitpid(pid, &status, 0) == pid && status == 0
 # a controlling terminal
 ok   m >= 0
 ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0

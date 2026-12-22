@@ -116,10 +116,30 @@ impl Termios {
 struct Input {
     /// The line being edited (canonical mode).
     edit: Vec<u8>,
-    /// Completed lines waiting for `read`; an empty one is an end of file.
+    /// Completed lines waiting for `read` (canonical mode); an empty one is
+    /// an end of file.
     lines: VecDeque<Vec<u8>>,
     /// Bytes for `read` in raw mode.
     raw: VecDeque<u8>,
+}
+
+impl Input {
+    fn clear(&mut self) {
+        self.edit.clear();
+        self.lines.clear();
+        self.raw.clear();
+    }
+
+    /// Entering or leaving canonical mode: what was typed and not read yet
+    /// stays, in its order, a half-typed line included.
+    fn switch(&mut self, canonical: bool) {
+        if !canonical {
+            self.raw.extend(self.lines.drain(..).flatten());
+            self.raw.extend(core::mem::take(&mut self.edit));
+        } else if !self.raw.is_empty() {
+            self.lines.push_back(self.raw.drain(..).collect());
+        }
+    }
 }
 
 const MAX_INPUT: usize = 4096;
@@ -248,19 +268,19 @@ impl Tty {
     }
 
     /// How a byte echoes: control characters as `^X` with ECHOCTL.
-    fn echo_char(&self, t: &Termios, b: u8) {
+    fn echo_char(t: &Termios, b: u8, echo: &mut Vec<u8>) {
         if t.lflag & ECHO == 0 {
             return;
         }
         if t.lflag & ECHOCTL != 0 && (b < 0x20 && b != b'\n' && b != b'\t' || b == 0x7f) {
-            self.emit(t, &[b'^', b ^ 0x40]);
+            echo.extend([b'^', b ^ 0x40]);
         } else {
-            self.emit(t, &[b]);
+            echo.push(b);
         }
     }
 
     /// Erases one character on the screen (`\b \b`, twice for `^X` forms).
-    fn echo_erase(&self, t: &Termios, b: u8) {
+    fn echo_erase(t: &Termios, b: u8, echo: &mut Vec<u8>) {
         if t.lflag & ECHO == 0 || t.lflag & ECHOE == 0 {
             return;
         }
@@ -270,7 +290,7 @@ impl Tty {
             1
         };
         for _ in 0..width {
-            self.emit(t, b"\x08 \x08");
+            echo.extend(b"\x08 \x08");
         }
     }
 
@@ -282,10 +302,26 @@ impl Tty {
     }
 
     /// Bytes typed (keyboard) or received (serial). Called from interrupt
-    /// handlers.
+    /// handlers. A short sequence (a key, the console's cursor report)
+    /// stays together, whatever another CPU puts in at the same time.
     pub fn input_bytes(&self, bytes: &[u8]) {
-        for &b in bytes {
-            self.input_byte(b);
+        for chunk in bytes.chunks(256) {
+            let mut echo = Vec::new();
+            let mut signals = Vec::new();
+            let mut i = self.input.lock();
+            // Under the input lock, as TCSETS changes them: no byte is
+            // taken by the old settings after the new ones apply.
+            let t = *self.termios.lock();
+            for &b in chunk {
+                Self::input_byte(&mut i, &t, b, &mut echo, &mut signals);
+            }
+            drop(i);
+            if !echo.is_empty() {
+                self.emit(&t, &echo);
+            }
+            for sig in signals {
+                self.signal_fg(sig);
+            }
         }
         self.read_wait.wake_all();
         crate::fs::poll_notify();
@@ -298,8 +334,15 @@ impl Tty {
         }
     }
 
-    fn input_byte(&self, mut b: u8) {
-        let t = *self.termios.lock();
+    /// The line discipline: what `b` does to the input, what it echoes and
+    /// which signals it sends.
+    fn input_byte(
+        i: &mut Input,
+        t: &Termios,
+        mut b: u8,
+        echo: &mut Vec<u8>,
+        signals: &mut Vec<i32>,
+    ) {
         if t.iflag & ISTRIP != 0 {
             b &= 0x7f;
         }
@@ -325,26 +368,21 @@ impl Tty {
             };
             if let Some(sig) = sig {
                 if t.lflag & NOFLSH == 0 {
-                    let mut i = self.input.lock();
-                    i.edit.clear();
-                    i.lines.clear();
-                    i.raw.clear();
+                    i.clear();
                 }
-                self.echo_char(&t, b);
+                Self::echo_char(t, b, echo);
                 if t.lflag & ECHO != 0 {
-                    self.emit(&t, b"\n");
+                    echo.push(b'\n');
                 }
-                self.signal_fg(sig);
+                signals.push(sig);
                 return;
             }
         }
-        let mut i = self.input.lock();
         if t.lflag & ICANON == 0 {
             if i.raw.len() < MAX_INPUT {
                 i.raw.push_back(b);
             }
-            drop(i);
-            self.echo_char(&t, b);
+            Self::echo_char(t, b, echo);
             return;
         }
         let cc = &t.cc;
@@ -352,28 +390,28 @@ impl Tty {
             // One character, UTF-8 continuation bytes included.
             while let Some(c) = i.edit.pop() {
                 if c & 0xc0 != 0x80 {
-                    self.echo_erase(&t, c);
+                    Self::echo_erase(t, c, echo);
                     break;
                 }
             }
         } else if b == cc[VWERASE] && t.lflag & IEXTEN != 0 {
             while i.edit.last() == Some(&b' ') {
                 let c = i.edit.pop().unwrap();
-                self.echo_erase(&t, c);
+                Self::echo_erase(t, c, echo);
             }
             while let Some(&c) = i.edit.last() {
                 if c == b' ' {
                     break;
                 }
                 i.edit.pop();
-                self.echo_erase(&t, c);
+                Self::echo_erase(t, c, echo);
             }
         } else if b == cc[VKILL] {
             while let Some(c) = i.edit.pop() {
-                self.echo_erase(&t, c);
+                Self::echo_erase(t, c, echo);
             }
             if t.lflag & ECHOK != 0 && t.lflag & ECHOE == 0 {
-                self.emit(&t, b"\n");
+                echo.push(b'\n');
             }
         } else if b == cc[VEOF] && cc[VEOF] != 0 {
             let line = core::mem::take(&mut i.edit);
@@ -382,14 +420,12 @@ impl Tty {
             let mut line = core::mem::take(&mut i.edit);
             line.push(b);
             i.lines.push_back(line);
-            drop(i);
             if t.lflag & (ECHO | ECHONL) != 0 {
-                self.emit(&t, b"\n");
+                echo.push(b'\n');
             }
         } else if i.edit.len() < MAX_INPUT - 1 {
             i.edit.push(b);
-            drop(i);
-            self.echo_char(&t, b);
+            Self::echo_char(t, b, echo);
         }
     }
 
@@ -411,7 +447,6 @@ impl Tty {
         loop {
             {
                 let mut i = self.input.lock();
-                // A line typed before switching to raw mode is read first.
                 if let Some(line) = i.lines.front_mut() {
                     if line.is_empty() {
                         i.lines.pop_front();
@@ -618,16 +653,14 @@ impl Tty {
                 let mut b = [0u8; TERMIOS_SIZE];
                 mm.copy_from(arg, &mut b)?;
                 let new = Termios::from_bytes(&b);
-                let old = core::mem::replace(&mut *self.termios.lock(), new);
+                // Both under the input lock, or a byte typed now would
+                // overtake those before it.
                 let mut i = self.input.lock();
+                let old = core::mem::replace(&mut *self.termios.lock(), new);
                 if req == TCSETSF {
-                    i.edit.clear();
-                    i.lines.clear();
-                    i.raw.clear();
-                } else if old.lflag & ICANON != 0 && new.lflag & ICANON == 0 {
-                    // Leaving canonical mode: a half-typed line becomes input.
-                    let edit = core::mem::take(&mut i.edit);
-                    i.raw.extend(edit);
+                    i.clear();
+                } else if old.lflag & ICANON != new.lflag & ICANON {
+                    i.switch(new.lflag & ICANON != 0);
                 }
                 drop(i);
                 self.read_wait.wake_all();
@@ -693,9 +726,7 @@ impl Tty {
                 if arg != 1 {
                     // TCIFLUSH or TCIOFLUSH
                     let mut i = self.input.lock();
-                    i.edit.clear();
-                    i.lines.clear();
-                    i.raw.clear();
+                    i.clear();
                 }
                 Ok(0)
             }
