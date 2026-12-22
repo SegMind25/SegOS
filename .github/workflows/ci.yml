@@ -84,7 +84,8 @@ jobs:
         run: |
           pacman -Syu --noconfirm --needed \
             base-devel git rustup musl e2fsprogs curl tar zstd \
-            qemu-system-x86 edk2-ovmf openssh python openssl
+            qemu-system-x86 qemu-hw-display-virtio-gpu \
+            qemu-hw-display-virtio-gpu-pci edk2-ovmf openssh python openssl
       # The runner's kernel is Ubuntu's: see the kernel job. (The image has
       # no sysctl program.)
       - name: Allow unprivileged user namespaces

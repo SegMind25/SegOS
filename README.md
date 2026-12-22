@@ -249,7 +249,7 @@ sudo apt install qemu-system-x86 ovmf musl-tools git
 On Artix/Arch:
 
 ```bash
-sudo pacman -S rustup qemu-system-x86 edk2-ovmf musl e2fsprogs openssh python openssl git curl tar zstd
+sudo pacman -S rustup qemu-system-x86 qemu-hw-display-virtio-gpu qemu-hw-display-virtio-gpu-pci edk2-ovmf musl e2fsprogs openssh python openssl git curl tar zstd
 ```
 
 The first image build also fetches Ubuntu's `busybox-static` package with

@@ -373,7 +373,43 @@ fn make_ext4(tree: &Path, out: &Path, spare_mib: u64) -> Result<u64, String> {
             .arg(out)
             .arg(format!("{}k", sectors * gpt::SECTOR / 1024)),
     )?;
+    own_by_root(tree, out)?;
     Ok(sectors)
+}
+
+/// Built without root, the tree's files belong to the builder, and mke2fs
+/// copies that; on SegOS they are root's (Firefox, for one, does not start
+/// with a home that is not its user's). debugfs edits the image's inodes.
+fn own_by_root(tree: &Path, ext4: &Path) -> Result<(), String> {
+    use std::os::unix::fs::MetadataExt;
+    fn walk(dir: &Path, at: &str, script: &mut String) -> std::io::Result<()> {
+        for e in std::fs::read_dir(dir)? {
+            let e = e?;
+            let meta = e.path().symlink_metadata()?;
+            let path = format!("{at}/{}", e.file_name().to_string_lossy());
+            for (field, id) in [("uid", meta.uid()), ("gid", meta.gid())] {
+                if id != 0 {
+                    script.push_str(&format!("sif \"{path}\" {field} 0\n"));
+                }
+            }
+            if meta.is_dir() {
+                walk(&e.path(), &path, script)?;
+            }
+        }
+        Ok(())
+    }
+    let mut script = String::from("sif / uid 0\nsif / gid 0\n");
+    walk(tree, "", &mut script).map_err(|e| format!("{}: {e}", tree.display()))?;
+    let file = root().join("target/owners.debugfs");
+    std::fs::write(&file, script).map_err(|e| e.to_string())?;
+    status(
+        Command::new("debugfs")
+            .args(["-w", "-f"])
+            .arg(&file)
+            .arg(ext4)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null()),
+    )
 }
 
 /// `target/segos.iso`: the live and install disc (see iso.rs). Its root
@@ -757,6 +793,15 @@ fn test(img: &Path) -> Result<(), String> {
     }
 }
 
+/// Where a session's QEMU writes its messages, for when it fails.
+fn qemu_log() -> Result<std::fs::File, String> {
+    std::fs::File::create(root().join("target/qemu.log")).map_err(|e| e.to_string())
+}
+
+fn qemu_said() -> String {
+    std::fs::read_to_string(root().join("target/qemu.log")).unwrap_or_default()
+}
+
 /// Boots the normal image on a virtio-gpu (no VGA) and checks the
 /// virtio-gpu driver: drmtest's picture reaches the screen (resources,
 /// transfers, flushes), and its cursor goes to the device's cursor plane
@@ -781,13 +826,13 @@ fn gpu_session(img: &Path) -> Result<(), String> {
         .args(["-display", "none"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(qemu_log()?)
         .spawn()
         .map_err(|e| format!("cannot start QEMU: {e}"))?;
     let output = Arc::new(Mutex::new(Vec::<u8>::new()));
     let mut stdout = child.stdout.take().unwrap();
     let sink = output.clone();
-    std::thread::spawn(move || {
+    let reader = std::thread::spawn(move || {
         let mut buf = [0u8; 4096];
         while let Ok(n) = stdout.read(&mut buf) {
             if n == 0 {
@@ -804,13 +849,16 @@ fn gpu_session(img: &Path) -> Result<(), String> {
             if text().contains(needle) {
                 return true;
             }
+            if reader.is_finished() {
+                return false; // QEMU has ended
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
         false
     };
     let result = (|| {
         if !wait_for("root@segos:~# ", 180) {
-            return Err("no shell prompt within 180 s".to_string());
+            return Err("no shell prompt (within 180 s)".to_string());
         }
         if !text().contains("virtio-gpu: ") {
             return Err("the kernel did not find the virtio-gpu".into());
@@ -884,7 +932,10 @@ fn gpu_session(img: &Path) -> Result<(), String> {
             .into_iter()
             .rev()
             .collect();
-        format!("virtio-gpu session: {e}\n--- serial output (end) ---\n{tail}")
+        format!(
+            "virtio-gpu session: {e}\n--- serial output (end) ---\n{tail}\n--- QEMU ---\n{}",
+            qemu_said()
+        )
     })
 }
 
@@ -916,7 +967,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         .args(["-display", "none"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
-        .stderr(std::process::Stdio::null())
+        .stderr(qemu_log()?)
         .spawn()
         .map_err(|e| format!("cannot start QEMU: {e}"))?;
     let output = Arc::new(Mutex::new(Vec::<u8>::new()));
@@ -947,7 +998,8 @@ fn shell_session(img: &Path) -> Result<(), String> {
             .rev()
             .collect();
         Err(format!(
-            "shell session: {what}\n--- serial output (end) ---\n{tail}"
+            "shell session: {what}\n--- serial output (end) ---\n{tail}\n--- QEMU ---\n{}",
+            qemu_said()
         ))
     };
     let wait_for = |needle: &str, from: usize, secs: u64| -> Option<usize> {
