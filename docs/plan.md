@@ -5,8 +5,8 @@ Status: **Phases 0 to 7 done; Phases 8, 9 and 10 begun** (sections 14 to
 bootloader, segboot, mounts a read-write ext4 root from disk, and runs
 **unmodified, dynamically linked Linux programs**: Ubuntu's bash, Python,
 gcc, curl, ssh, weston, Firefox and LibreOffice, and Arch Linux's pacman in
-a chroot. It has its own desktop and an install disc. Twenty conformance
-tests print byte for byte what they print on Linux; 46 kernel tests pass
+a chroot. It has its own desktop and an install disc. Twenty-two conformance
+tests print byte for byte what they print on Linux; 52 kernel tests pass
 in QEMU on 4 CPUs (debug and release); CI types commands into the shell
 over the serial port and installs from the disc. No third-party crates.
 
@@ -354,8 +354,9 @@ user network (10.0.2.2, `segos-host` in `/etc/hosts`).
   measured round trip, scaled windows (1 MiB buffers), selective
   acknowledgements, fast retransmit and Reno's congestion control,
   zero-window probes, half-close, RST, TIME_WAIT. A network thread runs input and the timers.
-- **DHCP** client on every interface, renewing its lease; `/proc/net/pnp` lists the DNS servers and
-  `/etc/resolv.conf` links to it, as with Linux's kernel autoconfig.
+- **DHCP** client on every interface, renewing its lease; `/proc/net/pnp`
+  lists the DNS servers and `/etc/resolv.conf` links to it, as with
+  Linux's kernel autoconfig.
 - **Sockets**: AF_INET stream, datagram and ICMP; options (`SO_ERROR`
   for non-blocking connect, `TCP_NODELAY`, `SO_REUSEADDR`, ...);
   `SIOCGIF*` ioctls; NETLINK_ROUTE dumps of links, addresses and routes,
@@ -369,7 +370,16 @@ user network (10.0.2.2, `segos-host` in `/etc/hosts`).
   `curl` over HTTPS and `ssh`, and `ping` through two of Intel's cards;
   kernel tests send 2 MiB over a network that loses 3% and reorders 3%.
 
-Not yet: IPv6; drivers for Realtek's cards and for Wi-Fi.
+- **IPv6** (`net/ip6.rs`): neighbour discovery, addresses, the default
+  route and DNS servers from router announcements, ICMPv6, fragments and
+  "packet too big". TCP and UDP are the same code for both: inside, every
+  address has 128 bits, IPv4's as `::ffff:a.b.c.d`. AF_INET6 sockets take
+  IPv4 clients too unless `IPV6_V6ONLY`; `/proc/net/tcp6`, `if_inet6`;
+  `ip -6 addr` and `ip -6 route` show and change them
+  (`userland/tests/inet6.c`). Not yet: DHCPv6, multicast groups, options
+  as control messages (`IPV6_PKTINFO`, hop limits).
+
+Not yet: drivers for Realtek's cards and for Wi-Fi.
 
 ## 13. Phase 7, as built
 

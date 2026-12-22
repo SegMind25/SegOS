@@ -6,6 +6,7 @@
 //! that fit say "don't fragment"; TCP keeps its segments that small.
 
 use super::iface::{self, Iface};
+use super::ip6::{self, Ip, as_v4, v4};
 use super::socket::*;
 use crate::abi::{Errno, KResult};
 use crate::fs::File;
@@ -36,14 +37,43 @@ pub fn checksum(data: &[u8], mut sum: u32) -> u16 {
 }
 
 /// The TCP/UDP pseudo-header sum.
-pub fn pseudo(src: u32, dst: u32, proto: u8, len: usize) -> u32 {
-    (src >> 16) + (src & 0xffff) + (dst >> 16) + (dst & 0xffff) + proto as u32 + len as u32
+pub fn pseudo(src: Ip, dst: Ip, proto: u8, len: usize) -> u32 {
+    let sum = |a: Ip| -> u32 {
+        // (Of a mapped address only what IPv4 has of it.)
+        let a = as_v4(a).map_or(ip6::on_wire(a), |a| a as u128);
+        (0..8).map(|i| (a >> (16 * i)) as u32 & 0xffff).sum()
+    };
+    sum(src) + sum(dst) + proto as u32 + len as u32
+}
+
+pub fn is_local(a: Ip) -> bool {
+    match as_v4(a) {
+        Some(a) => iface::is_local(a),
+        None => ip6::is_local(a),
+    }
+}
+
+/// The address to send from to `dst`.
+pub fn source(dst: Ip) -> KResult<Ip> {
+    match as_v4(dst) {
+        Some(d) => iface::route(d).map(|(_, _, src)| v4(src)),
+        None => ip6::route(dst).map(|(_, _, src)| src),
+    }
+}
+
+/// Sends `payload` from `src` to `dst` in packets of their family.
+pub fn output(src: Ip, dst: Ip, proto: u8, payload: &[u8]) -> KResult<()> {
+    match (as_v4(src), as_v4(dst)) {
+        (Some(s), Some(d)) => output4(s, d, proto, payload),
+        (None, None) => ip6::output(src, dst, proto, payload),
+        _ => Err(Errno::ENETUNREACH),
+    }
 }
 
 static ID: AtomicU16 = AtomicU16::new(1);
 
 /// Wraps `payload` in an IPv4 header and sends it.
-pub fn output(src: u32, dst: u32, proto: u8, payload: &[u8]) -> KResult<()> {
+fn output4(src: u32, dst: u32, proto: u8, payload: &[u8]) -> KResult<()> {
     const DONT_FRAGMENT: u16 = 0x4000;
     if payload.len() > 65535 - 20 {
         return Err(Errno::EMSGSIZE);
@@ -230,8 +260,8 @@ pub fn input(f: &Arc<Iface>, p: &[u8]) {
     let body = &p[ihl..];
     match p[9] {
         PROTO_ICMP => icmp_input(p, src, dst, body),
-        PROTO_TCP => super::tcp::input(src, dst, body),
-        PROTO_UDP => super::udp::input(f, src, dst, body),
+        PROTO_TCP => super::tcp::input(v4(src), v4(dst), body),
+        PROTO_UDP => super::udp::input(f, v4(src), v4(dst), body),
         _ => {}
     }
 }
@@ -240,9 +270,7 @@ fn icmp_input(packet: &[u8], src: u32, dst: u32, body: &[u8]) {
     if body.len() < 8 || checksum(body, 0) != 0 {
         return;
     }
-    for s in RAW.lock().iter().filter_map(|w| w.upgrade()) {
-        s.deliver(packet, src, body);
-    }
+    icmp_sockets(false, packet, v4(src), body);
     if body[0] == 8 && dst != u32::MAX {
         // Echo request: answer from the address it was sent to.
         let mut reply = body.to_vec();
@@ -250,11 +278,20 @@ fn icmp_input(packet: &[u8], src: u32, dst: u32, body: &[u8]) {
         reply[2..4].fill(0);
         let c = checksum(&reply, 0);
         reply[2..4].copy_from_slice(&c.to_be_bytes());
-        let _ = output(dst, src, PROTO_ICMP, &reply);
+        let _ = output4(dst, src, PROTO_ICMP, &reply);
     }
 }
 
-// ---- ICMP sockets: SOCK_RAW (with the IP header on receive) and the
+/// Gives an ICMP or ICMPv6 message to the sockets that want it.
+pub fn icmp_sockets(v6: bool, packet: &[u8], src: Ip, body: &[u8]) {
+    for s in RAW.lock().iter().filter_map(|w| w.upgrade()) {
+        if s.v6 == v6 {
+            s.deliver(packet, src, body);
+        }
+    }
+}
+
+// ---- ICMP sockets: SOCK_RAW (on receive with the IPv4 header) and the
 // unprivileged SOCK_DGRAM kind (echo identifier = the socket's "port"). --
 
 static RAW: SpinLock<Vec<Weak<IcmpSocket>>> = SpinLock::new(Vec::new());
@@ -262,17 +299,19 @@ static GENERATION: AtomicU64 = AtomicU64::new(0);
 static NEXT_ID: AtomicU16 = AtomicU16::new(0x5e60);
 
 pub struct IcmpSocket {
+    v6: bool,
     raw: bool,
     ident: u16,
-    inbox: SpinLock<VecDeque<(u32, Vec<u8>)>>,
-    peer: SpinLock<Option<u32>>,
+    inbox: SpinLock<VecDeque<(Ip, Vec<u8>)>>,
+    peer: SpinLock<Option<Ip>>,
     wait: WaitQueue,
 }
 
 impl IcmpSocket {
     #[allow(clippy::new_ret_no_self)]
-    pub fn new(raw: bool) -> Arc<dyn Socket> {
+    pub fn new(v6: bool, raw: bool) -> Arc<dyn Socket> {
         let s = Arc::new(IcmpSocket {
+            v6,
             raw,
             ident: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             inbox: SpinLock::new(VecDeque::new()),
@@ -285,12 +324,14 @@ impl IcmpSocket {
         s
     }
 
-    fn deliver(&self, packet: &[u8], src: u32, body: &[u8]) {
+    fn deliver(&self, packet: &[u8], src: Ip, body: &[u8]) {
         let msg = if self.raw {
             packet.to_vec()
         } else {
             // Echo replies with our identifier only.
-            if body[0] != 0 || u16::from_be_bytes([body[4], body[5]]) != self.ident {
+            if body[0] != if self.v6 { 129 } else { 0 }
+                || u16::from_be_bytes([body[4], body[5]]) != self.ident
+            {
                 return;
             }
             body.to_vec()
@@ -306,29 +347,59 @@ impl IcmpSocket {
     }
 }
 
-pub fn parse_sockaddr(a: &[u8]) -> KResult<(u32, u16)> {
-    if a.len() < 8 {
+/// The address and port in a sockaddr of family `v6` or not.
+pub fn parse_sockaddr(a: &[u8], v6: bool) -> KResult<(Ip, u16)> {
+    if a.len() < if v6 { 24 } else { 8 } {
         return Err(Errno::EINVAL);
     }
     let fam = u16::from_le_bytes([a[0], a[1]]);
+    if v6 {
+        if fam != AF_INET6 {
+            return Err(Errno::EAFNOSUPPORT);
+        }
+        let ip = Ip::from_be_bytes(a[8..24].try_into().unwrap());
+        let scope = a
+            .get(24..28)
+            .map_or(0, |s| u32::from_le_bytes(s.try_into().unwrap()));
+        return Ok((ip6::with_scope(ip, scope), u16::from_be_bytes([a[2], a[3]])));
+    }
     if fam != AF_INET && !(fam == 0) {
         return Err(Errno::EAFNOSUPPORT);
     }
     Ok((
-        u32::from_be_bytes(a[4..8].try_into().unwrap()),
+        v4(u32::from_be_bytes(a[4..8].try_into().unwrap())),
         u16::from_be_bytes([a[2], a[3]]),
     ))
 }
 
+/// The sockaddr of an address for a socket of family `v6` or not.
+pub fn sockaddr(v6: bool, ip: Ip, port: u16) -> Vec<u8> {
+    if !v6 {
+        return iface::sockaddr_in(as_v4(ip).unwrap_or(0), port);
+    }
+    let mut a = alloc::vec![0u8; 28];
+    a[0..2].copy_from_slice(&AF_INET6.to_le_bytes());
+    a[2..4].copy_from_slice(&port.to_be_bytes());
+    a[8..24].copy_from_slice(&ip6::on_wire(ip).to_be_bytes());
+    // (Only of a link-local address.)
+    if ip6::is_link_local(ip) {
+        a[24..28].copy_from_slice(&ip6::scope(ip).to_le_bytes());
+    }
+    a
+}
+
 impl Socket for IcmpSocket {
     fn kind(&self) -> (u16, u32) {
-        (AF_INET, if self.raw { SOCK_RAW } else { SOCK_DGRAM })
+        (
+            if self.v6 { AF_INET6 } else { AF_INET },
+            if self.raw { SOCK_RAW } else { SOCK_DGRAM },
+        )
     }
     fn bind(&self, _addr: &[u8]) -> KResult<()> {
         Ok(())
     }
     fn connect(&self, addr: &[u8], _nonblock: bool) -> KResult<()> {
-        *self.peer.lock() = Some(parse_sockaddr(addr)?.0);
+        *self.peer.lock() = Some(parse_sockaddr(addr, self.v6)?.0);
         Ok(())
     }
     fn send(
@@ -340,7 +411,7 @@ impl Socket for IcmpSocket {
         _rights: Vec<Arc<File>>,
     ) -> KResult<usize> {
         let dst = match to {
-            Some(a) => parse_sockaddr(a)?.0,
+            Some(a) => parse_sockaddr(a, self.v6)?.0,
             None => self.peer.lock().ok_or(Errno::EDESTADDRREQ)?,
         };
         if data.len() < 8 {
@@ -353,8 +424,14 @@ impl Socket for IcmpSocket {
             let c = checksum(&msg, 0);
             msg[2..4].copy_from_slice(&c.to_be_bytes());
         }
-        let (_, _, src) = iface::route(dst)?;
-        output(src, dst, PROTO_ICMP, &msg)?;
+        let src = source(dst)?;
+        if self.v6 {
+            // The kernel fills the checksum in, for raw sockets too.
+            let msg = ip6::icmp(src, dst, msg);
+            output(src, dst, ip6::PROTO_ICMPV6, &msg)?;
+        } else {
+            output(src, dst, PROTO_ICMP, &msg)?;
+        }
         Ok(data.len())
     }
     fn recv(&self, buf: &mut [u8], flags: u32, nonblock: bool) -> KResult<Received> {
@@ -371,7 +448,7 @@ impl Socket for IcmpSocket {
                     return Ok(Received {
                         len: n,
                         full_len: msg.len(),
-                        from: Some(iface::sockaddr_in(src, 0)),
+                        from: Some(sockaddr(self.v6, src, 0)),
                         ..Default::default()
                     });
                 }
@@ -387,7 +464,10 @@ impl Socket for IcmpSocket {
         Ok(())
     }
     fn local_addr(&self) -> KResult<Vec<u8>> {
-        Ok(iface::sockaddr_in(0, if self.raw { 1 } else { self.ident }))
+        Ok(match (self.v6, self.raw) {
+            (true, true) => sockaddr(true, 0, ip6::PROTO_ICMPV6 as u16),
+            (v6, raw) => sockaddr(v6, 0, if raw { 1 } else { self.ident }),
+        })
     }
     fn set_option(&self, _level: u32, _name: u32, _value: &[u8]) -> KResult<()> {
         Ok(())

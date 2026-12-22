@@ -410,7 +410,15 @@ pub fn root(root: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> {
                         ),
                         (
                             "tcp".into(),
-                            file(INO_BASE | 15, net, crate::net::tcp::proc_tcp)
+                            file(INO_BASE | 15, net, || crate::net::tcp::proc_tcp(false))
+                        ),
+                        (
+                            "tcp6".into(),
+                            file(INO_BASE | 43, net, || crate::net::tcp::proc_tcp(true))
+                        ),
+                        (
+                            "if_inet6".into(),
+                            file(INO_BASE | 44, net, crate::net::ip6::proc_if_inet6)
                         ),
                         (
                             "pnp".into(),

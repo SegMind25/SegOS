@@ -1,0 +1,65 @@
+# TCP over ::1
+ok   l >= 0
+ok   bind(l, SA(a)) == 0
+ok   at(l, 0, "::1")
+ok   listen(l, 4) == 0
+ok   connect(c, SA(a)) == 0
+ok   at(c, 0, "::1") && at(c, 1, "::1")
+ok   s >= 0
+ok   is(&peer, len, "::1") && ntohs(peer.sin6_port) == port_of(c)
+ok   write(c, "hello", 5) == 5
+ok   read(s, buf, sizeof buf) == 5 && !memcmp(buf, "hello", 5)
+ok   write(s, "back", 4) == 4
+ok   read(c, buf, sizeof buf) == 4 && !memcmp(buf, "back", 4)
+ok   read(c, buf, sizeof buf) == 0
+ok   connect(c, SA(a)) == -1 && errno == ECONNREFUSED
+# IPv4 clients of a socket on ::
+ok   get_only(l) == 0
+ok   bind(l, SA(a)) == 0
+ok   at(l, 0, "::")
+ok   only(l, 1) == -1 && errno == EINVAL
+ok   listen(l, 4) == 0
+ok   connect(c, SA(b)) == 0
+ok   s >= 0 && is(&peer, len, "::ffff:127.0.0.1")
+ok   at(s, 0, "::ffff:127.0.0.1")
+ok   write(c, "four", 4) == 4
+ok   read(s, buf, sizeof buf) == 4 && !memcmp(buf, "four", 4)
+ok   connect(c, SA(a)) == 0
+ok   at(c, 0, "::ffff:127.0.0.1") && at(c, 1, "::ffff:127.0.0.1")
+ok   bind(f, SA(b)) == -1 && errno == EADDRINUSE
+# IPV6_V6ONLY
+ok   only(l, 1) == 0
+ok   get_only(l) == 1
+ok   bind(l, SA(a)) == -1 && errno == EINVAL
+ok   connect(l, SA(a)) == -1 && errno == ENETUNREACH
+ok   bind(l, SA(a)) == 0
+ok   listen(l, 4) == 0
+ok   connect(c, SA(b)) == -1 && errno == ECONNREFUSED
+ok   bind(f, SA(b)) == 0
+ok   listen(f, 4) == 0
+ok   connect(c, SA(b)) == 0
+# UDP over ::1
+ok   bind(r, SA(a)) == 0
+ok   sendto(s, "ping", 4, 0, SA(a)) == 4
+ok   recvfrom(r, buf, sizeof buf, 0, (struct sockaddr *)&from, &len) == 4
+ok   is(&from, len, "::1") && ntohs(from.sin6_port) == port_of(s)
+ok   connect(s, SA(a)) == 0
+ok   at(s, 0, "::1") && at(s, 1, "::1")
+ok   send(s, big, 65000, 0) == 65000
+ok   recv(r, got, sizeof got, 0) == 65000 && !memcmp(big, got, 65000)
+ok   send(s, big, 65528, 0) == -1 && errno == EMSGSIZE
+# UDP from and to IPv4
+ok   sendto(f, "four", 4, 0, SA(b)) == 4
+ok   recvfrom(r, buf, sizeof buf, 0, (struct sockaddr *)&from, &len) == 4
+ok   is(&from, len, "::ffff:127.0.0.1")
+ok   sendto(r, "answer", 6, 0, SA(from)) == 6
+ok   recv(f, buf, sizeof buf, 0) == 6 && !memcmp(buf, "answer", 6)
+# addresses
+ok   bind(s, SA(a)) == -1 && errno == EADDRNOTAVAIL
+ok   bind(s, SA(a)) == -1 && errno == EINVAL
+ok   connect(s, SA(a)) == -1 && errno == EINVAL
+ok   bind(s, (struct sockaddr *)&a, 16) == -1 && errno == EINVAL
+ok   bind(s, SA(a)) == -1 && errno == EAFNOSUPPORT
+ok   f != NULL
+ok   found
+PASSED

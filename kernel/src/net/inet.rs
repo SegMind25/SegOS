@@ -1,8 +1,8 @@
-//! AF_INET sockets: the socket calls for TCP (stream) sockets, local port
+//! AF_INET and AF_INET6 sockets: the socket calls for TCP (stream) sockets, local port
 //! allocation, and the socket options every AF_INET socket answers.
 
-use super::iface;
-use super::ip::parse_sockaddr;
+use super::ip::{self, parse_sockaddr, sockaddr};
+use super::ip6::{self, Ip};
 use super::socket::*;
 use super::tcp::{self, State, Tcb};
 use crate::abi::{Errno, KResult};
@@ -51,41 +51,165 @@ impl Ports {
     pub const TCP: u8 = 6;
     pub const UDP: u8 = 17;
 
-    /// Reserves `port` (0: an ephemeral one, 32768 to 60999 as Linux).
-    pub fn bind(&self, proto: u8, port: u16, reuse: bool) -> KResult<u16> {
+    /// Reserves `port` for the families in `of` (0: an ephemeral one, 32768
+    /// to 60999 as Linux).
+    pub fn bind(&self, proto: u8, port: u16, of: Families, reuse: bool) -> KResult<Port> {
         let mut m = self.map.lock();
-        if port == 0 {
-            for _ in 0..28232 {
+        // IPv6's ports are kept with the protocol's top bit set.
+        let keys = |p: u16| {
+            [(1, proto), (2, proto | 0x80)]
+                .into_iter()
+                .filter(move |(bit, _)| of & bit != 0)
+                .map(move |(_, k)| (k, p))
+        };
+        let port = if port != 0 {
+            port
+        } else {
+            let mut tries = 0..28232;
+            loop {
+                tries.next().ok_or(Errno::EADDRINUSE)?;
                 let p = self.next.fetch_add(1, Ordering::Relaxed);
                 if !(32768..61000).contains(&p) {
                     self.next.store(32769, Ordering::Relaxed);
-                    continue;
-                }
-                if let alloc::collections::btree_map::Entry::Vacant(e) = m.entry((proto, p)) {
-                    e.insert((1, reuse));
-                    return Ok(p);
+                } else if !keys(p).any(|k| m.contains_key(&k)) {
+                    break p;
                 }
             }
+        };
+        if keys(port).any(|k| m.get(&k).is_some_and(|(_, r)| !(reuse && *r))) {
             return Err(Errno::EADDRINUSE);
         }
-        match m.get_mut(&(proto, port)) {
-            Some((n, r)) if reuse && *r => *n += 1,
-            Some(_) => return Err(Errno::EADDRINUSE),
-            None => {
-                m.insert((proto, port), (1, reuse));
+        for k in keys(port) {
+            m.entry(k).or_insert((0, reuse)).0 += 1;
+        }
+        Ok(Port { proto, port, of })
+    }
+}
+
+/// A bit for IPv4 (1) and one for IPv6 (2).
+type Families = u8;
+
+/// A reserved local port, free again when dropped.
+pub struct Port {
+    proto: u8,
+    pub port: u16,
+    of: Families,
+}
+
+impl Drop for Port {
+    fn drop(&mut self) {
+        let mut m = PORTS.map.lock();
+        for (bit, proto) in [(1, self.proto), (2, self.proto | 0x80)] {
+            let key = (proto, self.port);
+            if self.of & bit != 0
+                && let Some((n, _)) = m.get_mut(&key)
+            {
+                *n -= 1;
+                if *n == 0 {
+                    m.remove(&key);
+                }
             }
         }
-        Ok(port)
+    }
+}
+
+/// What a socket's family means for its addresses.
+pub struct Family {
+    pub v6: bool,
+    /// IPV6_V6ONLY.
+    only: AtomicBool,
+}
+
+const IPV6_V6ONLY: u32 = 26;
+
+impl Family {
+    pub fn new(v6: bool) -> Family {
+        Family {
+            v6,
+            only: AtomicBool::new(false),
+        }
     }
 
-    pub fn release(&self, proto: u8, port: u16) {
-        let mut m = self.map.lock();
-        if let Some((n, _)) = m.get_mut(&(proto, port)) {
-            *n -= 1;
-            if *n == 0 {
-                m.remove(&(proto, port));
-            }
+    pub fn number(&self) -> u16 {
+        if self.v6 { AF_INET6 } else { AF_INET }
+    }
+
+    /// The address that stands for all of this machine's.
+    pub fn any(&self) -> Ip {
+        match (self.v6, self.only.load(Ordering::Relaxed)) {
+            (false, _) => ip6::ANY4,
+            (true, false) => ip6::ANY,
+            (true, true) => ip6::ANY6,
         }
+    }
+
+    /// Whose ports a socket on `ip` takes.
+    pub fn families(&self, ip: Ip) -> Families {
+        match ip {
+            ip6::ANY => 3,
+            _ if ip6::as_v4(ip).is_some() => 1,
+            _ => 2,
+        }
+    }
+
+    /// An address to bind to.
+    pub fn local(&self, addr: &[u8]) -> KResult<(Ip, u16)> {
+        let (ip, port) = parse_sockaddr(addr, self.v6)?;
+        if ip6::is_link_local(ip) && ip6::scope(ip) == 0 {
+            return Err(Errno::EINVAL); // on which interface?
+        }
+        if ip == ip6::ANY {
+            return Ok((self.any(), port));
+        }
+        let mapped = self.v6 && ip6::as_v4(ip).is_some();
+        if mapped && self.only.load(Ordering::Relaxed) {
+            return Err(Errno::EINVAL);
+        }
+        Ok((ip, port))
+    }
+
+    /// An address to send to; none in particular is this machine.
+    pub fn remote(&self, addr: &[u8]) -> KResult<(Ip, u16)> {
+        let (ip, port) = parse_sockaddr(addr, self.v6)?;
+        if ip6::is_link_local(ip) && ip6::scope(ip) == 0 {
+            return Err(Errno::EINVAL); // on which interface?
+        }
+        let mapped = self.v6 && ip6::as_v4(ip).is_some();
+        if mapped && self.only.load(Ordering::Relaxed) {
+            return Err(Errno::ENETUNREACH);
+        }
+        let ip = match ip {
+            ip6::ANY => ip6::LOOPBACK,
+            ip6::ANY4 => ip6::v4(super::iface::LOOPBACK_IP),
+            ip => ip,
+        };
+        Ok((ip, port))
+    }
+
+    pub fn sockaddr(&self, (ip, port): (Ip, u16)) -> Vec<u8> {
+        sockaddr(self.v6, ip, port)
+    }
+
+    /// Options at the level of IPv6; None if it is another.
+    pub fn set_option(
+        &self,
+        level: u32,
+        name: u32,
+        value: &[u8],
+        fresh: bool,
+    ) -> Option<KResult<()>> {
+        if !self.v6 || (level, name) != (IPPROTO_IPV6, IPV6_V6ONLY) {
+            return None;
+        }
+        if !fresh {
+            return Some(Err(Errno::EINVAL));
+        }
+        Some(int_opt(value).map(|v| self.only.store(v != 0, Ordering::Relaxed)))
+    }
+
+    pub fn get_option(&self, level: u32, name: u32) -> Option<Vec<u8>> {
+        (self.v6 && (level, name) == (IPPROTO_IPV6, IPV6_V6ONLY))
+            .then(|| int(self.only.load(Ordering::Relaxed) as u32))
     }
 }
 
@@ -112,10 +236,14 @@ pub fn common_option(level: u32, name: u32, kind: (u16, u32)) -> KResult<Vec<u8>
         (SOL_SOCKET, SO_RCVTIMEO | SO_SNDTIMEO) => Ok(vec![0; 16]),
         (SOL_SOCKET, SO_PASSSEC | SO_PASSCRED) => Ok(int(0)),
         (SOL_SOCKET, SO_PEERGROUPS) => Ok(Vec::new()),
-        (IPPROTO_IP, 1) => Ok(int(0)),     // IP_TOS
-        (IPPROTO_IP, 2) => Ok(int(64)),    // IP_TTL
-        (IPPROTO_IP, 10) => Ok(int(0)),    // IP_MTU_DISCOVER
-        (IPPROTO_IP, 14) => Ok(int(1500)), // IP_MTU
+        (IPPROTO_IP, 1) => Ok(int(0)),       // IP_TOS
+        (IPPROTO_IP, 2) => Ok(int(64)),      // IP_TTL
+        (IPPROTO_IP, 10) => Ok(int(0)),      // IP_MTU_DISCOVER
+        (IPPROTO_IP, 14) => Ok(int(1500)),   // IP_MTU
+        (IPPROTO_IPV6, 16) => Ok(int(64)),   // IPV6_UNICAST_HOPS
+        (IPPROTO_IPV6, 18) => Ok(int(1)),    // IPV6_MULTICAST_HOPS
+        (IPPROTO_IPV6, 24) => Ok(int(1500)), // IPV6_MTU
+        (IPPROTO_IPV6, 23 | 49 | 51 | 66 | 67) => Ok(int(0)),
         (IPPROTO_TCP, TCP_NODELAY) => Ok(int(0)),
         (IPPROTO_TCP, TCP_MAXSEG) => Ok(int(1460)),
         _ => Err(Errno::ENOPROTOOPT),
@@ -124,27 +252,29 @@ pub fn common_option(level: u32, name: u32, kind: (u16, u32)) -> KResult<Vec<u8>
 
 enum TState {
     Fresh,
-    Bound((u32, u16)),
+    Bound((Ip, u16)),
     Conn { t: Arc<Tcb>, reported: bool },
     Listen(Arc<Tcb>),
 }
 
 pub struct TcpSocket {
+    family: Family,
     st: SpinLock<TState>,
     /// The local port this socket reserved (released on close).
-    port: SpinLock<Option<u16>>,
+    port: SpinLock<Option<Port>>,
     reuse: AtomicBool,
     opts: SpinLock<BTreeMap<(u32, u32), Vec<u8>>>,
 }
 
 impl TcpSocket {
     #[allow(clippy::new_ret_no_self)]
-    pub fn new() -> Arc<dyn Socket> {
-        Self::with(TState::Fresh)
+    pub fn new(v6: bool) -> Arc<dyn Socket> {
+        Self::with(TState::Fresh, v6)
     }
 
-    fn with(st: TState) -> Arc<dyn Socket> {
+    fn with(st: TState, v6: bool) -> Arc<dyn Socket> {
         Arc::new(TcpSocket {
+            family: Family::new(v6),
             st: SpinLock::new(st),
             port: SpinLock::new(None),
             reuse: AtomicBool::new(false),
@@ -159,29 +289,35 @@ impl TcpSocket {
         }
     }
 
+    /// Takes `port` (0: any) for a socket on `ip`.
+    fn take_port(&self, ip: Ip, port: u16, reuse: bool) -> KResult<u16> {
+        let of = self.family.families(ip);
+        let p = ports().bind(Ports::TCP, port, of, reuse)?;
+        let n = p.port;
+        *self.port.lock() = Some(p);
+        Ok(n)
+    }
+
     fn release_port(&self) {
-        if let Some(p) = self.port.lock().take() {
-            ports().release(Ports::TCP, p);
-        }
+        *self.port.lock() = None;
     }
 }
 
 impl Socket for TcpSocket {
     fn kind(&self) -> (u16, u32) {
-        (AF_INET, SOCK_STREAM)
+        (self.family.number(), SOCK_STREAM)
     }
 
     fn bind(&self, addr: &[u8]) -> KResult<()> {
-        let (ip, port) = parse_sockaddr(addr)?;
-        if ip != 0 && !iface::is_local(ip) {
+        let (ip, port) = self.family.local(addr)?;
+        if !ip6::is_any(ip) && !ip::is_local(ip) {
             return Err(Errno::EADDRNOTAVAIL);
         }
         let mut st = self.st.lock();
         if !matches!(*st, TState::Fresh) {
             return Err(Errno::EINVAL);
         }
-        let port = ports().bind(Ports::TCP, port, self.reuse.load(Ordering::Relaxed))?;
-        *self.port.lock() = Some(port);
+        let port = self.take_port(ip, port, self.reuse.load(Ordering::Relaxed))?;
         *st = TState::Bound((ip, port));
         Ok(())
     }
@@ -190,9 +326,8 @@ impl Socket for TcpSocket {
         let mut st = self.st.lock();
         let local = match &*st {
             TState::Fresh => {
-                let p = ports().bind(Ports::TCP, 0, false)?;
-                *self.port.lock() = Some(p);
-                (0, p)
+                let ip = self.family.any();
+                (ip, self.take_port(ip, 0, false)?)
             }
             TState::Bound(l) => *l,
             TState::Listen(t) => {
@@ -213,8 +348,8 @@ impl Socket for TcpSocket {
         let t = tcp::accept(&l, nonblock)?;
         let remote = t.c.lock().remote;
         Ok((
-            Self::with(TState::Conn { t, reported: true }),
-            iface::sockaddr_in(remote.0, remote.1),
+            Self::with(TState::Conn { t, reported: true }, self.family.v6),
+            self.family.sockaddr(remote),
         ))
     }
 
@@ -242,21 +377,19 @@ impl Socket for TcpSocket {
         if let Some(t) = existing {
             return tcp::wait_connected(&t);
         }
-        let (ip, port) = parse_sockaddr(addr)?;
-        let ip = if ip == 0 { iface::LOOPBACK_IP } else { ip };
-        let (_, _, src) = iface::route(ip)?;
+        let (ip, port) = self.family.remote(addr)?;
+        let src = ip::source(ip)?;
         let mut st = self.st.lock();
         let local = match &*st {
-            TState::Bound((lip, lport)) => (if *lip == 0 { src } else { *lip }, *lport),
+            TState::Bound((lip, lport)) => (if ip6::is_any(*lip) { src } else { *lip }, *lport),
             _ => {
                 let mut p;
                 loop {
-                    p = ports().bind(Ports::TCP, 0, false)?;
+                    p = self.take_port(src, 0, false)?;
                     if !tcp::in_use((src, p), (ip, port)) {
                         break;
                     }
                 }
-                *self.port.lock() = Some(p);
                 (src, p)
             }
         };
@@ -317,12 +450,12 @@ impl Socket for TcpSocket {
     }
 
     fn local_addr(&self) -> KResult<Vec<u8>> {
-        let (ip, port) = match &*self.st.lock() {
-            TState::Fresh => (0, 0),
+        let local = match &*self.st.lock() {
+            TState::Fresh => (self.family.any(), 0),
             TState::Bound(l) => *l,
             TState::Conn { t, .. } | TState::Listen(t) => t.c.lock().local,
         };
-        Ok(iface::sockaddr_in(ip, port))
+        Ok(self.family.sockaddr(local))
     }
 
     fn peer_addr(&self) -> KResult<Vec<u8>> {
@@ -331,10 +464,14 @@ impl Socket for TcpSocket {
         if matches!(c.state, State::SynSent | State::Closed) {
             return Err(Errno::ENOTCONN);
         }
-        Ok(iface::sockaddr_in(c.remote.0, c.remote.1))
+        Ok(self.family.sockaddr(c.remote))
     }
 
     fn set_option(&self, level: u32, name: u32, value: &[u8]) -> KResult<()> {
+        let fresh = matches!(*self.st.lock(), TState::Fresh);
+        if let Some(r) = self.family.set_option(level, name, value, fresh) {
+            return r;
+        }
         if level == SOL_SOCKET && (name == SO_REUSEADDR || name == SO_REUSEPORT) {
             self.reuse.store(int_opt(value)? != 0, Ordering::Relaxed);
         }
@@ -364,6 +501,9 @@ impl Socket for TcpSocket {
                 return Ok(info);
             }
             _ => {}
+        }
+        if let Some(v) = self.family.get_option(level, name) {
+            return Ok(v);
         }
         if let Some(v) = self.opts.lock().get(&(level, name)) {
             return Ok(v.clone());

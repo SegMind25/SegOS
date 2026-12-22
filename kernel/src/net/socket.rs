@@ -49,6 +49,7 @@ pub const SOL_SOCKET: u32 = 1;
 pub const IPPROTO_IP: u32 = 0;
 pub const IPPROTO_TCP: u32 = 6;
 pub const IPPROTO_UDP: u32 = 17;
+pub const IPPROTO_IPV6: u32 = 41;
 
 /// SOL_SOCKET option names (subset).
 pub const SO_PASSCRED: u32 = 16;

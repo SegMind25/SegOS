@@ -5,6 +5,7 @@
 //! protocols (uevents) can be opened and never report anything.
 
 use super::iface::{self, Iface};
+use super::ip6::{self, Ip};
 use super::socket::*;
 use crate::abi::{Errno, KResult};
 use crate::fs::File;
@@ -154,6 +155,96 @@ fn route(dst: u32, len: u8, gw: Option<u32>, src: Option<u32>, oif: u32) -> Vec<
     b
 }
 
+fn addr6(f: &Iface, a: ip6::Addr) -> Vec<u8> {
+    let scope = match a.ip {
+        ip6::LOOPBACK => 254,
+        x if ip6::is_link_local(x) => 253,
+        _ => 0,
+    };
+    let mut b = alloc::vec![10, a.prefix, 0x80, scope];
+    b.extend_from_slice(&f.index.to_le_bytes());
+    attr(&mut b, 1, &ip6::on_wire(a.ip).to_be_bytes()); // IFA_ADDRESS
+    attr(&mut b, 8, &0x80u32.to_le_bytes()); // IFA_FLAGS: permanent
+    b
+}
+
+fn route6(dst: Ip, len: u8, gw: Option<Ip>, oif: u32) -> Vec<u8> {
+    let proto = if gw.is_some() { 9 } else { 2 }; // from a router, kernel
+    let mut b = alloc::vec![10, len, 0, 0, 254, proto, 0, 1];
+    b.extend_from_slice(&0u32.to_le_bytes());
+    attr(&mut b, 15, &254u32.to_le_bytes()); // RTA_TABLE
+    if len > 0 {
+        attr(&mut b, 1, &ip6::on_wire(dst).to_be_bytes()); // RTA_DST
+    }
+    if let Some(g) = gw {
+        attr(&mut b, 5, &ip6::on_wire(g).to_be_bytes()); // RTA_GATEWAY
+    }
+    attr(&mut b, 4, &oif.to_le_bytes()); // RTA_OIF
+    b
+}
+
+fn ip6_attr(a: &[(u16, &[u8])], t: u16, index: u32) -> Option<Ip> {
+    a.iter()
+        .find(|(k, _)| *k == t)
+        .and_then(|(_, v)| v.get(..16))
+        .map(|v| ip6::with_scope(Ip::from_be_bytes(v.try_into().unwrap()), index))
+}
+
+/// Adds or removes an IPv6 address.
+fn change_addr6(add: bool, body: &[u8]) -> KResult<()> {
+    let word = body.get(4..8).ok_or(Errno::EINVAL)?;
+    let index = u32::from_le_bytes(word.try_into().unwrap());
+    let f = iface::by_index(index).ok_or(Errno::ENODEV)?;
+    let a = attrs(body, 8);
+    let ip = ip6_attr(&a, 2, index)
+        .or_else(|| ip6_attr(&a, 1, index))
+        .ok_or(Errno::EINVAL)?;
+    let prefix = body[1];
+    if prefix > 128 || ip6::is_any(ip) || ip6::is_multicast(ip) {
+        return Err(Errno::EINVAL);
+    }
+    let mut list = f.addrs6.lock();
+    let at = list.iter().position(|x| x.ip == ip);
+    match (add, at) {
+        (true, None) => list.push(ip6::Addr { ip, prefix }),
+        (true, Some(_)) => return Err(Errno::EEXIST),
+        (false, Some(i)) => {
+            list.remove(i);
+        }
+        (false, None) => return Err(Errno::EADDRNOTAVAIL),
+    }
+    Ok(())
+}
+
+/// Sets or removes the IPv6 default route.
+fn change_route6(add: bool, body: &[u8]) -> KResult<()> {
+    if body.get(1).copied().unwrap_or(0) != 0 {
+        return Err(Errno::EOPNOTSUPP);
+    }
+    let a = attrs(body, 12);
+    let oif = a
+        .iter()
+        .find(|(k, _)| *k == 4)
+        .and_then(|(_, v)| v.get(..4))
+        .map(|v| u32::from_le_bytes(v.try_into().unwrap()));
+    let gw = ip6_attr(&a, 5, oif.unwrap_or(0));
+    let f = match (oif, gw) {
+        (Some(i), _) => iface::by_index(i).ok_or(Errno::ENODEV)?,
+        (None, Some(g)) => ip6::route(g)?.0,
+        (None, None) => iface::all()
+            .into_iter()
+            .find(|f| f.gateway6.lock().is_some())
+            .ok_or(Errno::ESRCH)?,
+    };
+    let mut cur = f.gateway6.lock();
+    if add {
+        *cur = Some(gw.ok_or(Errno::EINVAL)?);
+    } else if cur.take().is_none() {
+        return Err(Errno::ESRCH);
+    }
+    Ok(())
+}
+
 /// The attributes after a fixed header of `skip` bytes: (type, data).
 fn attrs(body: &[u8], skip: usize) -> Vec<(u16, &[u8])> {
     let mut out = Vec::new();
@@ -244,10 +335,17 @@ impl NetlinkSocket {
                     result = Err(Errno::ENODEV);
                 }
             }
-            RTM_GETADDR if family == 0 || family == 2 => {
+            RTM_GETADDR if matches!(family, 0 | 2 | 10) => {
                 for f in iface::all() {
-                    if let Some((ip, p)) = *f.addr.lock() {
+                    if family != 10
+                        && let Some((ip, p)) = *f.addr.lock()
+                    {
                         out.push(msg(RTM_NEWADDR, NLM_F_MULTI, seq, pid, &addr(&f, ip, p)));
+                    }
+                    if family != 2 {
+                        for a in f.addrs6.lock().iter() {
+                            out.push(msg(RTM_NEWADDR, NLM_F_MULTI, seq, pid, &addr6(&f, *a)));
+                        }
                     }
                 }
             }
@@ -275,7 +373,26 @@ impl NetlinkSocket {
                     ));
                 }
             }
+            RTM_GETROUTE if family == 10 => {
+                for f in iface::all().into_iter().filter(|f| !f.is_loopback()) {
+                    let mut add =
+                        |b: Vec<u8>| out.push(msg(RTM_NEWROUTE, NLM_F_MULTI, seq, pid, &b));
+                    for a in f.addrs6.lock().iter() {
+                        let net = a.ip & ip6::mask(a.prefix);
+                        add(route6(net, a.prefix, None, f.index));
+                    }
+                    if let Some(gw) = *f.gateway6.lock() {
+                        add(route6(0, 0, Some(gw), f.index));
+                    }
+                }
+            }
             RTM_GETADDR | RTM_GETROUTE => {}
+            RTM_NEWADDR | RTM_DELADDR if family == 10 => {
+                result = change_addr6(ty == RTM_NEWADDR, body);
+            }
+            RTM_NEWROUTE | RTM_DELROUTE if family == 10 => {
+                result = change_route6(ty == RTM_NEWROUTE, body);
+            }
             RTM_NEWLINK | RTM_SETLINK => {
                 let idx = body
                     .get(4..8)

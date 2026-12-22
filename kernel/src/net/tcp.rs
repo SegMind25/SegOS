@@ -15,6 +15,7 @@
 //! timestamps, so one round trip per window is measured.
 
 use super::ip::{self, PROTO_TCP};
+use super::ip6::{self, Ip, as_v4};
 use crate::abi::{Errno, KResult};
 use crate::sync::SpinLock;
 use crate::task::wait::WaitQueue;
@@ -61,7 +62,7 @@ pub enum State {
     LastAck,
 }
 
-pub type Endpoint = (u32, u16);
+pub type Endpoint = (Ip, u16);
 
 pub struct Conn {
     pub state: State,
@@ -135,7 +136,7 @@ pub struct Tcb {
     pub wait: WaitQueue,
 }
 
-type Key = (u32, u16, u32, u16);
+type Key = (Ip, u16, Ip, u16);
 
 static CONNS: SpinLock<BTreeMap<Key, Arc<Tcb>>> = SpinLock::new(BTreeMap::new());
 static LISTENERS: SpinLock<Vec<Arc<Tcb>>> = SpinLock::new(Vec::new());
@@ -227,10 +228,18 @@ impl Conn {
         if self.scaling { RCV_SHIFT } else { 0 }
     }
 
+    /// What fits in a packet to the peer. (IPv6's header is 20 longer.)
+    fn our_mss(&self) -> u16 {
+        match as_v4(self.remote.0) {
+            Some(_) => OUR_MSS,
+            None => ip6::path_mtu(self.remote.0) as u16 - 60,
+        }
+    }
+
     /// Takes the terms from the peer's SYN.
     fn agree(&mut self, seg: &Seg) {
         self.rcv_nxt = seg.seq.wrapping_add(1);
-        self.mss = seg.mss.unwrap_or(536).clamp(64, OUR_MSS);
+        self.mss = seg.mss.unwrap_or(536).clamp(64, self.our_mss());
         self.cwnd = self.mss as u32 * INITIAL_SEGMENTS;
         self.scaling = seg.scale.is_some();
         self.snd_shift = seg.scale.unwrap_or(0).min(14) as u32;
@@ -243,7 +252,7 @@ impl Conn {
         let mut o = Vec::new();
         if flags & SYN != 0 {
             o.extend_from_slice(&[2, 4]);
-            o.extend_from_slice(&OUR_MSS.to_be_bytes());
+            o.extend_from_slice(&self.our_mss().to_be_bytes());
             if self.scaling {
                 o.extend_from_slice(&[1, 3, 3, RCV_SHIFT as u8]);
             }
@@ -665,6 +674,18 @@ fn remove(t: &Conn) {
         .remove(&(t.local.0, t.local.1, t.remote.0, t.remote.1));
 }
 
+/// Packets to `to` may only be `mtu` long: smaller segments from now on.
+/// What was lost to it is sent again so when the timer runs out.
+pub fn narrow_path(to: Ip, mtu: usize) {
+    let conns: Vec<Arc<Tcb>> = CONNS.lock().values().cloned().collect();
+    for t in conns {
+        let mut c = t.c.lock();
+        if c.remote.0 == to {
+            c.mss = c.mss.min(mtu as u16 - 60);
+        }
+    }
+}
+
 /// Whether a connection on (local, remote) exists (for port choice).
 pub fn in_use(local: Endpoint, remote: Endpoint) -> bool {
     CONNS
@@ -1052,7 +1073,7 @@ fn parse(body: &[u8]) -> Option<(u16, u16, Seg<'_>)> {
 }
 
 /// A TCP segment for this machine.
-pub fn input(src: u32, dst: u32, body: &[u8]) {
+pub fn input(src: Ip, dst: Ip, body: &[u8]) {
     if ip::checksum(body, ip::pseudo(src, dst, PROTO_TCP, body.len())) != 0 {
         return;
     }
@@ -1069,7 +1090,7 @@ pub fn input(src: u32, dst: u32, body: &[u8]) {
         .iter()
         .find(|l| {
             let c = l.c.lock();
-            c.local.1 == dport && (c.local.0 == 0 || c.local.0 == dst)
+            c.local.1 == dport && ip6::covers(c.local.0, dst)
         })
         .cloned();
     if let Some(l) = listener
@@ -1411,7 +1432,13 @@ pub fn tick(now_ns: u64) {
     for t in all {
         let mut c = t.c.lock();
         let mut wake = false;
-        if c.state == State::TimeWait && now >= c.time_wait_until {
+        // (In FIN_WAIT_2 the time is set only once nobody has the socket.)
+        let waits = match c.state {
+            State::TimeWait => true,
+            State::FinWait2 => c.time_wait_until != 0,
+            _ => false,
+        };
+        if waits && now >= c.time_wait_until {
             c.state = State::Closed;
             remove(&c);
             wake = true;
@@ -1426,7 +1453,6 @@ pub fn tick(now_ns: u64) {
         } else if c.orphan && c.state == State::FinWait2 && c.time_wait_until == 0 {
             // An orphan waiting for the peer's FIN gives up after a while.
             c.time_wait_until = now + 60_000;
-            c.state = State::TimeWait;
         }
         drop(c);
         if wake {
@@ -1435,12 +1461,23 @@ pub fn tick(now_ns: u64) {
     }
 }
 
-/// `/proc/net/tcp`.
-pub fn proc_tcp() -> alloc::string::String {
+/// `/proc/net/tcp`, or `tcp6`.
+pub fn proc_tcp(v6: bool) -> alloc::string::String {
     use alloc::format;
-    let mut s = alloc::string::String::from(
-        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n",
-    );
+    let mut s = alloc::string::String::from(if v6 {
+        "  sl  local_address                         remote_address                        st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+    } else {
+        "  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n"
+    });
+    // Words of the address as they are in memory.
+    let show = |a: Ip| -> alloc::string::String {
+        let bytes = ip6::on_wire(a).to_be_bytes();
+        let from = if v6 { 0 } else { 12 };
+        bytes[from..]
+            .chunks_exact(4)
+            .map(|w| format!("{:08X}", u32::from_le_bytes(w.try_into().unwrap())))
+            .collect()
+    };
     let st = |x: State| match x {
         State::Established => 1,
         State::SynSent => 2,
@@ -1456,14 +1493,15 @@ pub fn proc_tcp() -> alloc::string::String {
     };
     let mut list: Vec<Arc<Tcb>> = LISTENERS.lock().clone();
     list.extend(CONNS.lock().values().cloned());
+    list.retain(|t| as_v4(t.c.lock().local.0).is_none() == v6);
     for (i, t) in list.iter().enumerate() {
         let c = t.c.lock();
         s.push_str(&format!(
-            "{:4}: {:08X}:{:04X} {:08X}:{:04X} {:02X} {:08X}:{:08X} 00:00000000 00000000     0        0 0\n",
+            "{:4}: {}:{:04X} {}:{:04X} {:02X} {:08X}:{:08X} 00:00000000 00000000     0        0 0\n",
             i,
-            c.local.0.swap_bytes(),
+            show(c.local.0),
             c.local.1,
-            c.remote.0.swap_bytes(),
+            show(c.remote.0),
             c.remote.1,
             st(c.state),
             c.sndbuf.len(),
@@ -1487,7 +1525,8 @@ pub mod tests {
     pub static SACK: AtomicBool = AtomicBool::new(true);
     pub static TIMEOUTS: AtomicU64 = AtomicU64::new(0);
 
-    const HERE: u32 = 0x7f00_0001;
+    const V4: Ip = ip6::v4(0x7f00_0001);
+    const V6: Ip = ip6::LOOPBACK;
     const TOTAL: usize = 2 << 20;
 
     fn byte(i: usize) -> u8 {
@@ -1496,10 +1535,26 @@ pub mod tests {
 
     /// Sends TOTAL bytes over a connection to this machine and checks what
     /// arrives; returns how many timeouts it took.
-    fn transfer(port: u16) -> u64 {
-        let l = listen((HERE, port), 4);
+    /// One side closes, much later the other: its FIN is still answered.
+    pub fn half_close() {
+        let l = listen((V4, 5030), 4);
+        let a = connect((V4, 5031), (V4, 5030)).unwrap();
+        wait_connected(&a).unwrap();
+        let b = accept(&l, false).unwrap();
+        close(&b);
+        crate::time::sleep_ns(300 * MS);
+        assert!(b.c.lock().state == State::FinWait2);
+        close(&a);
+        crate::time::sleep_ns(300 * MS);
+        assert!(a.c.lock().state == State::Closed);
+        assert!(b.c.lock().state == State::TimeWait);
+        close(&l);
+    }
+
+    fn transfer(here: Ip, port: u16) -> u64 {
+        let l = listen((here, port), 4);
         let sender = crate::task::spawn_named("tcp-sender", move || {
-            let t = connect((HERE, port + 1), (HERE, port)).unwrap();
+            let t = connect((here, port + 1), (here, port)).unwrap();
             wait_connected(&t).unwrap();
             let data: Vec<u8> = (0..TOTAL).map(byte).collect();
             assert_eq!(send(&t, &data, false), Ok(TOTAL));
@@ -1528,7 +1583,8 @@ pub mod tests {
 
     /// A clean network needs no retransmission.
     pub fn clean() {
-        assert_eq!(transfer(5000), 0);
+        assert_eq!(transfer(V4, 5000), 0);
+        assert_eq!(transfer(V6, 5000), 0);
     }
 
     /// 3% lost, and as many out of order: everything arrives, nearly
@@ -1536,9 +1592,9 @@ pub mod tests {
     pub fn lossy() {
         LOSE.store(30, Ordering::Relaxed);
         DELAY.store(30, Ordering::Relaxed);
-        let with = transfer(5010);
+        let with = transfer(V4, 5010);
         SACK.store(false, Ordering::Relaxed);
-        let without = transfer(5020);
+        let without = transfer(V4, 5020);
         SACK.store(true, Ordering::Relaxed);
         calm();
         crate::console::print(format_args!(

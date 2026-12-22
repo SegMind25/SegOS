@@ -507,6 +507,13 @@ pub fn check_on_host(u: &Userland) -> Result<(), String> {
         let _ = std::os::unix::fs::symlink(&bb, bin.join(name));
     }
     for p in u.programs.iter().filter(|p| p.expected.is_some()) {
+        if p.path.ends_with("/inet6") && !Path::new("/proc/net/if_inet6").exists() {
+            println!(
+                "xtask: this Linux has no IPv6: {} is not compared with it",
+                p.path
+            );
+            continue;
+        }
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;

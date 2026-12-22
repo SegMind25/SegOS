@@ -1029,7 +1029,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ("echo SEGOS-$((6 * 7))-OK", "SEGOS-42-OK"),
         (
             "ls /tests | grep expected | wc -l | sed 's/^/COUNT=/'",
-            "COUNT=21",
+            "COUNT=22",
         ),
         ("hello | tr a-z A-Z", "HELLO, WORLD!"),
         ("cat /proc/self/comm | tr a-z A-Z", "CAT"),
@@ -1127,6 +1127,12 @@ fn shell_session(img: &Path) -> Result<(), String> {
     // (set-user-ID programs, capabilities across uid changes, sticky /tmp,
     // signals between users; see idtest.c).
     steps.push(("idtest | grep -v '^ok'", "IDTEST-PASSED"));
+    // IPv6: an address from the router's announcement, neighbour discovery
+    // and ICMPv6 with QEMU's network.
+    steps.push((
+        "ip -6 addr show dev eth0 | grep -o 'inet6 fec0:[0-9a-f:]*/64' | head -1 | cut -c1-12 | tr a-z A-Z; ping -6 -c 1 -W 5 fec0::2 | grep -c 'bytes from' | sed 's/^/PING6=/'",
+        "PING6=1",
+    ));
     // Phase 9: cgroup v2 at /sys/fs/cgroup: cgroups, moving processes,
     // the pids controller's limit, a cgroup namespace (see cgtest.c).
     steps.push(("cgtest | grep -v '^ok'", "CGTEST-PASSED"));

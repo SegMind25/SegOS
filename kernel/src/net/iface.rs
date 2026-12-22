@@ -11,7 +11,7 @@
 //! retransmission, ARP retries, DHCP). It sleeps on the card's receive
 //! interrupt; every wait also ends after 10 ms for the timers.
 
-use super::ip;
+use super::{ip, ip6};
 use crate::abi::{Errno, KResult};
 use crate::drivers::msi::Irq;
 use crate::sync::{Once, SpinLock};
@@ -37,6 +37,7 @@ pub trait NetDevice: Send + Sync {
 
 pub const ETH_IP: u16 = 0x0800;
 pub const ETH_ARP: u16 = 0x0806;
+pub const ETH_IP6: u16 = 0x86dd;
 pub const BROADCAST_MAC: [u8; 6] = [0xff; 6];
 pub const LOOPBACK_IP: u32 = 0x7f00_0001;
 
@@ -49,6 +50,9 @@ pub struct Iface {
     pub addr: SpinLock<Option<(u32, u8)>>,
     pub gateway: SpinLock<Option<u32>>,
     pub dns: SpinLock<Vec<u32>>,
+    pub addrs6: SpinLock<Vec<ip6::Addr>>,
+    pub gateway6: SpinLock<Option<ip6::Ip>>,
+    pub dns6: SpinLock<Vec<ip6::Ip>>,
     pub up: AtomicBool,
     pub rx_packets: AtomicU64,
     pub rx_bytes: AtomicU64,
@@ -76,7 +80,7 @@ static IFACES: SpinLock<Vec<Arc<Iface>>> = SpinLock::new(Vec::new());
 /// What wakes the network thread: the first card's interrupt, or a
 /// software one.
 static WAKE: Once<&'static Irq> = Once::new();
-/// IPv4 packets sent to this machine itself.
+/// Packets sent to this machine itself.
 static LOOPBACK: SpinLock<VecDeque<Vec<u8>>> = SpinLock::new(VecDeque::new());
 
 pub fn all() -> Vec<Arc<Iface>> {
@@ -101,6 +105,9 @@ fn new_iface(name: String, dev: Option<Arc<dyn NetDevice>>) -> Arc<Iface> {
         addr: SpinLock::new(None),
         gateway: SpinLock::new(None),
         dns: SpinLock::new(Vec::new()),
+        addrs6: SpinLock::new(Vec::new()),
+        gateway6: SpinLock::new(None),
+        dns6: SpinLock::new(Vec::new()),
         up: AtomicBool::new(false),
         rx_packets: AtomicU64::new(0),
         rx_bytes: AtomicU64::new(0),
@@ -118,6 +125,7 @@ fn ensure_lo() {
         let lo = new_iface("lo".into(), None);
         *lo.addr.lock() = Some((LOOPBACK_IP, 8));
         lo.up.store(true, Ordering::Relaxed);
+        ip6::start(&lo);
     }
 }
 
@@ -136,6 +144,7 @@ pub fn add_ethernet(dev: Arc<dyn NetDevice>) {
     }
     let f = new_iface(format!("eth{n}"), Some(dev.clone()));
     f.up.store(true, Ordering::Relaxed);
+    ip6::start(&f);
     crate::info!(
         "net: {} ({}), {:02x}:{:02x}:{:02x}:{:02x}:{:02x}:{:02x}",
         f.name,
@@ -229,7 +238,7 @@ struct Pending {
 static ARP: SpinLock<BTreeMap<u32, [u8; 6]>> = SpinLock::new(BTreeMap::new());
 static WAITING: SpinLock<Vec<Pending>> = SpinLock::new(Vec::new());
 
-fn eth_send(f: &Iface, dst: [u8; 6], ty: u16, payload: &[u8]) {
+pub(super) fn eth_send(f: &Iface, dst: [u8; 6], ty: u16, payload: &[u8]) {
     let Some(dev) = &f.dev else { return };
     let mut frame = Vec::with_capacity(14 + payload.len());
     frame.extend_from_slice(&dst);
@@ -318,11 +327,7 @@ fn arp_tick(now: u64) {
 pub fn send_ip(dst: u32, packet: Vec<u8>) -> KResult<()> {
     let (f, next_hop, _) = route(dst)?;
     if f.is_loopback() {
-        f.count_tx(packet.len());
-        f.rx_packets.fetch_add(1, Ordering::Relaxed);
-        f.rx_bytes.fetch_add(packet.len() as u64, Ordering::Relaxed);
-        LOOPBACK.lock().push_back(packet);
-        wake();
+        loop_back(&f, packet);
         return Ok(());
     }
     let broadcast = next_hop == u32::MAX
@@ -357,6 +362,16 @@ pub fn send_ip(dst: u32, packet: Vec<u8>) -> KResult<()> {
     Ok(())
 }
 
+/// Hands this machine its own packet back.
+pub(super) fn loop_back(lo: &Iface, packet: Vec<u8>) {
+    lo.count_tx(packet.len());
+    lo.rx_packets.fetch_add(1, Ordering::Relaxed);
+    lo.rx_bytes
+        .fetch_add(packet.len() as u64, Ordering::Relaxed);
+    LOOPBACK.lock().push_back(packet);
+    wake();
+}
+
 /// Sends a packet to everyone on `f`'s network, whatever the routes say.
 pub fn send_broadcast(f: &Iface, packet: &[u8]) {
     eth_send(f, BROADCAST_MAC, ETH_IP, packet);
@@ -375,6 +390,7 @@ fn eth_input(f: &Arc<Iface>, frame: &[u8]) {
     match u16::from_be_bytes([frame[12], frame[13]]) {
         ETH_ARP => arp_input(f, &frame[14..]),
         ETH_IP => ip::input(f, &frame[14..]),
+        ETH_IP6 => ip6::input(f, &frame[14..]),
         _ => {}
     }
 }
@@ -419,13 +435,17 @@ fn run() {
                     break;
                 };
                 if let Some(lo) = by_name("lo") {
-                    ip::input(&lo, &p);
+                    match p[0] >> 4 {
+                        6 => ip6::input(&lo, &p),
+                        _ => ip::input(&lo, &p),
+                    }
                 }
                 work = true;
             }
         }
         let now = crate::time::monotonic_ns();
         arp_tick(now);
+        ip6::tick(now);
         super::tcp::tick(now);
         super::dhcp::tick(now);
         wake.wait(
@@ -604,6 +624,16 @@ pub fn proc_pnp() -> String {
     for f in all() {
         for d in f.dns.lock().iter() {
             s.push_str(&format!("nameserver {}\n", fmt_ip(*d)));
+        }
+    }
+    for f in all() {
+        for d in f.dns6.lock().iter() {
+            let scope = if ip6::is_link_local(*d) {
+                format!("%{}", f.name)
+            } else {
+                String::new()
+            };
+            s.push_str(&format!("nameserver {}{scope}\n", ip6::fmt(*d)));
         }
     }
     s

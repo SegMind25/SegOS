@@ -141,8 +141,14 @@ const TESTS: &[(&str, fn())] = &[
         "landlock: rules beneath paths, layers",
         crate::proc::landlock::tests::rules,
     ),
+    ("tcp: half close", crate::net::tcp::tests::half_close),
     ("ip: fragments", crate::net::ip::tests::fragments),
-    ("tcp: 2 MiB over loopback", crate::net::tcp::tests::clean),
+    ("ip6: addresses", crate::net::ip6::tests::addresses),
+    ("ip6: fragments", crate::net::ip6::tests::fragments),
+    (
+        "tcp: 2 MiB over loopback, IPv4 and IPv6",
+        crate::net::tcp::tests::clean,
+    ),
     (
         "tcp: 2 MiB, twice, with 3% lost and 3% reordered",
         crate::net::tcp::tests::lossy,
