@@ -46,7 +46,7 @@ options:
   --kernel <ELF>   put this in the image instead of building segkernel
 
 environment:
-  OVMF      path to OVMF.fd (default /usr/share/ovmf/OVMF.fd)
+  OVMF      path to OVMF.fd (default: where Ubuntu or Arch puts it)
   MUSL_GCC  the musl C compiler (default musl-gcc)
   BUSYBOX   a statically linked x86-64 busybox (default: Ubuntu's
             busybox-static, downloaded with apt-get into target/busybox)
@@ -64,6 +64,12 @@ to a USB stick with e.g. `dd if=target/segos.img of=/dev/sdX bs=4M`.
 
 /// isa-debug-exit maps the kernel's success code 0x10 to (0x10 << 1) | 1.
 const QEMU_TEST_SUCCESS: i32 = 33;
+/// UEFI firmware in one file, as Ubuntu and as Arch package it.
+const OVMF_PATHS: [&str; 3] = [
+    "/usr/share/ovmf/OVMF.fd",
+    "/usr/share/edk2/x64/OVMF.4m.fd",
+    "/usr/share/edk2/x64/OVMF.fd",
+];
 const TEST_TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Disk layout: 1 MiB before the ESP (GPT, alignment), 64 MiB ESP, 1 MiB
@@ -416,7 +422,10 @@ fn iso(opts: &Opts) -> Result<PathBuf, String> {
 /// but the network card.
 fn qemu_base() -> Command {
     let mut cmd = Command::new("qemu-system-x86_64");
-    let ovmf = std::env::var("OVMF").unwrap_or_else(|_| "/usr/share/ovmf/OVMF.fd".into());
+    let ovmf = std::env::var("OVMF").unwrap_or_else(|_| {
+        let known = OVMF_PATHS.iter().find(|p| Path::new(p).exists());
+        known.unwrap_or(&OVMF_PATHS[0]).to_string()
+    });
     // No PS/2 controller (as on most new PCs): keys and the mouse come
     // through USB.
     cmd.args(["-M", "q35,i8042=off", "-m", "2G", "-smp", "4", "-no-reboot"])

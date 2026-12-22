@@ -76,7 +76,6 @@ jobs:
       # default seccomp and AppArmor profiles refuse.
       options: --privileged --device /dev/kvm
     env:
-      OVMF: /usr/share/edk2/x64/OVMF.fd
       # The glibc layer and its Firefox demo are Ubuntu packages.
       SEGOS_NO_GLIBC: "1"
     steps:

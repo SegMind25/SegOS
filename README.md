@@ -250,7 +250,6 @@ On Artix/Arch:
 
 ```bash
 sudo pacman -S rustup qemu-system-x86 edk2-ovmf musl e2fsprogs openssh python openssl git curl tar zstd
-export OVMF=/usr/share/edk2/x64/OVMF.fd
 ```
 
 The first image build also fetches Ubuntu's `busybox-static` package with
@@ -353,7 +352,7 @@ The other looks: [Ubuntu](docs/screenshots/20-theme-ubuntu.png),
 page, and Firefox on the desktop are in [docs/screenshots](docs/screenshots).
 
 Set `OVMF=/path/to/OVMF.fd` if your distribution keeps it elsewhere than
-`/usr/share/ovmf/OVMF.fd`, and `MUSL_GCC` if musl's compiler has another
+Ubuntu and Arch do, and `MUSL_GCC` if musl's compiler has another
 name.
 
 ### Testing against Linux
