@@ -73,10 +73,50 @@ ok   socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0
 ok   write(sv[0], "upper case", 10) == 10
 ok   read(sv[0], buf, sizeof buf) == 10 && memcmp(buf, "UPPER CASE", 10) == 0
 ok   waitpid(child, &st, 0) == child
+# shutdown, stream
+ok   woken_recv(sv[0], sv[0], SHUT_RD) == 0
+ok   recv(sv[0], &c, 1, 0) == 0
+ok   send(sv[1], "x", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE
+ok   send(sv[0], "x", 1, MSG_NOSIGNAL) == 1
+ok   polled(sv[0]) == (POLLIN | POLLOUT | POLLRDHUP)
+ok   polled(sv[1]) == (POLLIN | POLLOUT)
+ok   shutdown(sv[0], SHUT_WR) == 0
+ok   send(sv[0], "x", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE
+ok   polled(sv[0]) == (POLLIN | POLLOUT | POLLRDHUP | POLLHUP)
+ok   recv(sv[1], &c, 1, 0) == 1 && c == 'x'
+ok   woken_recv(sv[0], sv[1], SHUT_WR) == 0
+ok   polled(sv[0]) == (POLLIN | POLLOUT | POLLRDHUP)
+ok   polled(sv[1]) == POLLOUT
+# shutdown, seqpacket
+ok   woken_recv(sv[0], sv[0], SHUT_RD) == 0
+ok   recv(sv[0], &c, 1, 0) == 0
+ok   send(sv[1], "x", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE
+ok   send(sv[0], "x", 1, MSG_NOSIGNAL) == 1
+ok   polled(sv[0]) == (POLLIN | POLLOUT | POLLRDHUP)
+ok   polled(sv[1]) == (POLLIN | POLLOUT)
+ok   shutdown(sv[0], SHUT_WR) == 0
+ok   send(sv[0], "x", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE
+ok   polled(sv[0]) == (POLLIN | POLLOUT | POLLRDHUP | POLLHUP)
+ok   recv(sv[1], &c, 1, 0) == 1 && c == 'x'
+ok   woken_recv(sv[0], sv[1], SHUT_WR) == 0
+ok   polled(sv[0]) == (POLLIN | POLLOUT | POLLRDHUP)
+ok   polled(sv[1]) == POLLOUT
+# shutdown, datagram
+ok   woken_recv(sv[0], sv[0], SHUT_RD) == 0
+ok   recv(sv[0], &c, 1, 0) == 0
+ok   send(sv[1], "x", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE
+ok   send(sv[0], "x", 1, MSG_NOSIGNAL) == 1
+ok   polled(sv[0]) == (POLLIN | POLLOUT | POLLRDHUP)
+ok   polled(sv[1]) == (POLLIN | POLLOUT)
+ok   shutdown(sv[0], SHUT_WR) == 0
+ok   send(sv[0], "x", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE
+ok   polled(sv[0]) == (POLLIN | POLLOUT | POLLRDHUP | POLLHUP)
+ok   recv(sv[1], &c, 1, 0) == 1 && c == 'x'
 # errors
 ok   socket(AF_UNIX, 99, 0) == -1
 ok   listen(fd, 1) == -1 && errno == ENOTSOCK
 ok   listen(s, 1) == -1 && errno == EINVAL
 ok   send(s, "x", 1, MSG_NOSIGNAL) == -1 && errno == ENOTCONN
+ok   shutdown(socket(AF_UNIX, SOCK_STREAM, 0), SHUT_RDWR) == 0
 ok   connect(s, (struct sockaddr *)&a, len) == -1 && errno == ENOENT
 PASSED

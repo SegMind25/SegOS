@@ -197,6 +197,60 @@ static void across_fork(void)
 	close(sv[0]);
 }
 
+static int polled(int fd)
+{
+	struct pollfd p = { fd, POLLIN | POLLOUT | POLLRDHUP, 0 };
+	poll(&p, 1, 0);
+	return p.revents;
+}
+
+/* Receives on `fd` in a child that is asleep in recv by the time `how` is
+ * shut down on `by` here; returns the length it got (or -errno). */
+static int woken_recv(int fd, int by, int how)
+{
+	int st;
+	pid_t p = fork();
+	if (p == 0) {
+		char c;
+		alarm(10);
+		int n = recv(fd, &c, 1, 0);
+		_exit(n < 0 ? 100 + errno : n);
+	}
+	usleep(50000);
+	shutdown(by, how);
+	waitpid(p, &st, 0);
+	return WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st);
+}
+
+static void shutdowns(int type, const char *name)
+{
+	int sv[2];
+	char c;
+
+	printf("# shutdown, %s\n", name);
+	socketpair(AF_UNIX, type, 0, sv);
+	CHECK(woken_recv(sv[0], sv[0], SHUT_RD) == 0);
+	CHECK(recv(sv[0], &c, 1, 0) == 0);
+	CHECK(send(sv[1], "x", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE);
+	CHECK(send(sv[0], "x", 1, MSG_NOSIGNAL) == 1);
+	CHECK(polled(sv[0]) == (POLLIN | POLLOUT | POLLRDHUP));
+	CHECK(polled(sv[1]) == (POLLIN | POLLOUT));
+	CHECK(shutdown(sv[0], SHUT_WR) == 0);
+	CHECK(send(sv[0], "x", 1, MSG_NOSIGNAL) == -1 && errno == EPIPE);
+	CHECK(polled(sv[0]) == (POLLIN | POLLOUT | POLLRDHUP | POLLHUP));
+	CHECK(recv(sv[1], &c, 1, 0) == 1 && c == 'x');
+	close(sv[0]);
+	close(sv[1]);
+	if (type == SOCK_DGRAM)
+		return;
+	socketpair(AF_UNIX, type, 0, sv);
+	CHECK(woken_recv(sv[0], sv[1], SHUT_WR) == 0);
+	CHECK(polled(sv[0]) == (POLLIN | POLLOUT | POLLRDHUP));
+	CHECK(polled(sv[1]) == POLLOUT);
+	close(sv[0]);
+	close(sv[1]);
+}
+
 static void errors(void)
 {
 	printf("# errors\n");
@@ -207,6 +261,7 @@ static void errors(void)
 	int s = socket(AF_UNIX, SOCK_STREAM, 0);
 	CHECK(listen(s, 1) == -1 && errno == EINVAL); /* not bound */
 	CHECK(send(s, "x", 1, MSG_NOSIGNAL) == -1 && errno == ENOTCONN);
+	CHECK(shutdown(socket(AF_UNIX, SOCK_STREAM, 0), SHUT_RDWR) == 0);
 	struct sockaddr_un a;
 	socklen_t len = addr(&a, "/tmp/segos-test-missing.sock", 0);
 	CHECK(connect(s, (struct sockaddr *)&a, len) == -1 && errno == ENOENT);
@@ -221,6 +276,9 @@ int main(void)
 	named(1);
 	rights();
 	across_fork();
+	shutdowns(SOCK_STREAM, "stream");
+	shutdowns(SOCK_SEQPACKET, "seqpacket");
+	shutdowns(SOCK_DGRAM, "datagram");
 	errors();
 	printf("%s\n", failures ? "FAILED" : "PASSED");
 	return failures != 0;

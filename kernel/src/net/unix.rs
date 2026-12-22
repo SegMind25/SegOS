@@ -453,8 +453,9 @@ impl Socket for UnixSocket {
             return Err(Errno::EPIPE);
         }
         let from = self.name.lock().as_deref().map(|n| sockaddr(Some(n)));
+        let mut target = None;
         let q = if self.ty == SOCK_DGRAM {
-            let target = match to {
+            let t = match to {
                 Some(a) => lookup(&parse_name(a)?)?,
                 None => match &*self.state.lock() {
                     State::Datagram { peer: Some(p), .. } => {
@@ -463,7 +464,7 @@ impl Socket for UnixSocket {
                     _ => return Err(Errno::ENOTCONN),
                 },
             };
-            target.inbox().ok_or(Errno::ECONNREFUSED)?
+            target.insert(t).inbox().ok_or(Errno::ECONNREFUSED)?
         } else {
             if to.is_some() && self.queues().is_some() {
                 return Err(Errno::EISCONN);
@@ -473,8 +474,19 @@ impl Socket for UnixSocket {
         if self.boundaries() && data.len() > CAPACITY {
             return Err(Errno::EMSGSIZE);
         }
-        q.wait
-            .wait_interruptible(|| q.room() || q.gone.load(Ordering::Acquire) || nonblock)?;
+        // `shutdown`, here or by a datagram's receiver.
+        let shut = || {
+            self.shut_wr.load(Ordering::Acquire)
+                || target
+                    .as_ref()
+                    .is_some_and(|t| t.shut_rd.load(Ordering::Acquire))
+        };
+        q.wait.wait_interruptible(|| {
+            q.room() || q.gone.load(Ordering::Acquire) || shut() || nonblock
+        })?;
+        if shut() {
+            return Err(Errno::EPIPE);
+        }
         if q.gone.load(Ordering::Acquire) {
             return Err(if self.ty == SOCK_DGRAM {
                 Errno::ECONNREFUSED
@@ -585,8 +597,11 @@ impl Socket for UnixSocket {
             if nonblock {
                 return Err(Errno::EAGAIN);
             }
-            q.wait
-                .wait_interruptible(|| q.readable() || q.eof.load(Ordering::Acquire))?;
+            q.wait.wait_interruptible(|| {
+                q.readable()
+                    || q.eof.load(Ordering::Acquire)
+                    || self.shut_rd.load(Ordering::Acquire)
+            })?;
         }
     }
 
@@ -594,22 +609,24 @@ impl Socket for UnixSocket {
         if how > 2 {
             return Err(Errno::EINVAL);
         }
-        let Some((rx, tx)) = self.queues() else {
-            return if self.ty == SOCK_DGRAM {
-                Ok(())
-            } else {
-                Err(Errno::ENOTCONN)
-            };
-        };
+        // The flags first: whoever sleeps in `recv` or `send` here looks
+        // at them when woken. A connection's other end sees its half.
+        let queues = self.queues();
         if how != 1 {
             self.shut_rd.store(true, Ordering::Release);
-            rx.gone.store(true, Ordering::Release);
-            rx.changed();
+            if let Some((rx, _)) = &queues {
+                rx.gone.store(true, Ordering::Release);
+            }
+            if let Some(q) = self.inbox() {
+                q.changed();
+            }
         }
         if how != 0 {
             self.shut_wr.store(true, Ordering::Release);
-            tx.eof.store(true, Ordering::Release);
-            tx.changed();
+            if let Some((_, tx)) = &queues {
+                tx.eof.store(true, Ordering::Release);
+                tx.changed();
+            }
         }
         Ok(())
     }
@@ -679,6 +696,12 @@ impl Socket for UnixSocket {
     fn poll(&self) -> u16 {
         use crate::fs::poll::*;
         const POLLRDHUP: u16 = 0x2000;
+        // What `shutdown`, on either end, leaves of each direction.
+        let shut = |rd: bool, wr: bool| {
+            let rd = rd || self.shut_rd.load(Ordering::Acquire);
+            let wr = wr || self.shut_wr.load(Ordering::Acquire);
+            (if rd { POLLIN | POLLRDHUP } else { 0 }) | (if rd && wr { POLLHUP } else { 0 })
+        };
         match &*self.state.lock() {
             State::Listening { pending, .. } => {
                 if pending.is_empty() {
@@ -688,22 +711,16 @@ impl Socket for UnixSocket {
                 }
             }
             State::Connected { rx, tx, .. } => {
-                let mut r = 0;
-                if rx.readable() || rx.eof.load(Ordering::Acquire) {
-                    r |= POLLIN;
-                }
-                if rx.eof.load(Ordering::Acquire) {
-                    r |= POLLRDHUP;
-                }
-                if tx.room() && !tx.gone.load(Ordering::Acquire) {
-                    r |= POLLOUT;
-                }
-                if rx.eof.load(Ordering::Acquire) && tx.gone.load(Ordering::Acquire) {
-                    r |= POLLHUP;
-                }
-                r
+                (if rx.readable() { POLLIN } else { 0 })
+                    | (if tx.room() { POLLOUT } else { 0 })
+                    | shut(
+                        rx.eof.load(Ordering::Acquire),
+                        tx.gone.load(Ordering::Acquire),
+                    )
             }
-            State::Datagram { inbox, .. } => (if inbox.readable() { POLLIN } else { 0 }) | POLLOUT,
+            State::Datagram { inbox, .. } => {
+                (if inbox.readable() { POLLIN } else { 0 }) | POLLOUT | shut(false, false)
+            }
             State::Unbound => POLLOUT,
             State::Closed => POLLHUP,
         }
