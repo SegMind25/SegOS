@@ -784,10 +784,11 @@ pub fn steps(a: &Arch) -> Vec<(String, String, u64)> {
             "USER-1000".into(),
             120,
         ));
-        // As users install yay: clone it from the AUR, makepkg -si.
+        // As users install yay: clone it from the AUR, makepkg -si. (As
+        // root yay warns about that before it says its version.)
         s.push((
             format!(
-                "{} >/tmp/yaybin.log 2>&1; {} | head -1 | cut -c1-14; tail -5 /tmp/yaybin.log",
+                "{} >/tmp/yaybin.log 2>&1; {} | grep -o '^yay v[0-9.]*'; tail -5 /tmp/yaybin.log",
                 ch(&format!(
                     "su - builder -c 'git clone {aur}/yay-bin.git && cd yay-bin && makepkg -si --noconfirm'"
                 )),
