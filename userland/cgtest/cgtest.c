@@ -171,9 +171,8 @@ static pid_t inside(const char *dir, void (*f)(void))
 
 static void spin(void)
 {
-	static volatile unsigned long turns;
 	for (;;)
-		turns++;
+		__asm__ volatile("");
 }
 
 static volatile unsigned long *counter;
