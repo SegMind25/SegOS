@@ -160,6 +160,30 @@ impl Inode for Master {
     }
 }
 
+/// Owner and mode, the same through every file of the slave (`chown` of
+/// the open file, as `login` and `sshd` do, counts for the name).
+macro_rules! slave_meta {
+    () => {
+        fn perm(&self) -> u32 {
+            state(&self.tty).perm.load(Ordering::Relaxed)
+        }
+        fn set_perm(&self, perm: u32) -> KResult<()> {
+            let p = &state(&self.tty).perm;
+            p.store(perm & 0o7777, Ordering::Relaxed);
+            Ok(())
+        }
+        fn owner(&self) -> (u32, u32) {
+            let o = state(&self.tty).owner.load(Ordering::Relaxed);
+            ((o >> 32) as u32, o as u32)
+        }
+        fn set_owner(&self, uid: u32, gid: u32) -> KResult<()> {
+            let owner = (uid as u64) << 32 | gid as u64;
+            state(&self.tty).owner.store(owner, Ordering::Relaxed);
+            Ok(())
+        }
+    };
+}
+
 /// `/dev/pts/N`.
 pub struct SlaveNode {
     ino: u64,
@@ -173,9 +197,7 @@ impl Inode for SlaveNode {
     fn ino(&self) -> u64 {
         self.ino
     }
-    fn perm(&self) -> u32 {
-        0o620
-    }
+    slave_meta!();
     fn rdev(&self) -> u64 {
         self.tty.rdev()
     }
@@ -219,9 +241,7 @@ impl Inode for Slave {
     fn ino(&self) -> u64 {
         self.ino
     }
-    fn perm(&self) -> u32 {
-        0o620
-    }
+    slave_meta!();
     fn rdev(&self) -> u64 {
         self.tty.rdev()
     }

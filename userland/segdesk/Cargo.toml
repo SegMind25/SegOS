@@ -10,3 +10,4 @@ repository.workspace = true
 # No third-party crates: the Wayland protocol, the font rasteriser and the
 # drawing are all here, over std and the C library's system call wrappers.
 [dependencies]
+segauth = { path = "../segauth" }

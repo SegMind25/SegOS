@@ -24,6 +24,7 @@ pub fn set(on: bool) {
         crate::hal::apic::HZ
     };
     crate::hal::apic::set_tick_hz(hz);
+    crate::cpufreq::refresh();
     crate::info!(
         "gaming mode {}: {} Hz timer",
         if on { "on" } else { "off" },

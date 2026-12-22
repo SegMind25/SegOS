@@ -1123,7 +1123,37 @@ fn shell_session(img: &Path) -> Result<(), String> {
         // GNU coreutils (BusyBox's applets would answer to bare names).
         steps.push(("/usr/bin/seq -s: 1 3", "1:2:3"));
     }
+    // What is mounted in a second place keeps its first path, and leaves
+    // upwards from there (weston finds the display through /sys).
+    steps.push((
+        "mkdir -p /tmp/b/s; mount --bind /sys /tmp/b/s; (cd /sys/class; echo \"BIND-$(/bin/pwd -P)\"; cd /sys/..; echo \"UP-$(/bin/pwd -P)\") | tr '\\n' ' '; stat -f -c %T /tmp/b/s /dev | tr '\\n' ' '; umount /tmp/b/s",
+        "BIND-/sys/class UP-/ sysfs tmpfs ",
+    ));
+    // SegOS's accounts: a new administrator is a normal user (the
+    // password hashes are out of reach) whom sudo makes root after the
+    // right password only; a changed password counts at once.
+    if rootfs.join("segauth").exists() {
+        steps.push((
+            "printf 'engine\\nengine\\n' | adduser -a ada Ada Lovelace > /tmp/a 2>&1; /usr/bin/su ada -c 'cat /etc/shadow; echo wrong | sudo id -u; echo engine | sudo id -u; id -u' > /tmp/a 2> /dev/null; echo \"ACCOUNT-$(tr '\\n' - < /tmp/a)\"",
+            "ACCOUNT-0-1000-",
+        ));
+        steps.push((
+            "/usr/bin/su ada -c \"printf 'engine\\nanalytic\\nanalytic\\n' | /usr/bin/passwd; echo engine | sudo id -u; echo analytic | sudo -u ada id -un; echo analytic | segauth check && echo yes\" 2> /dev/null | tail -n 2 | tr '\\n' - | sed 's/^/PASSWD-/'; deluser ada; grep -c ada /etc/passwd /etc/shadow /etc/group | tr '\\n' ' '",
+            "PASSWD-ada-yes-",
+        ));
+        // Suspend, until the alarm two or three seconds later: the time
+        // asleep is in the wall clock and not in the monotonic one.
+        steps.push((
+            "sleep 1; echo +3 > /sys/class/rtc/rtc0/wakealarm; a=$(date +%s); segauth suspend; echo \"SUSPEND-$?-$(( $(date +%s) - a >= 2 ))-[$(cat /sys/class/rtc/rtc0/wakealarm)]\"",
+            "SUSPEND-0-1-[]",
+        ));
+    }
     if rootfs.join("python3").exists() {
+        // A user's pseudo-terminals are the user's (one opens as they do).
+        steps.push((
+            "python3 -c 'import os,pty; os.setuid(1000); m,s=pty.openpty(); t=os.fstat(s); print(\"PTY\", t.st_uid, oct(t.st_mode & 0o777))'",
+            "PTY 1000 0o620",
+        ));
         steps.push((
             "python3 -c 'import json; print(\"PY-\" + json.dumps(sorted({3: 1, 1: 2})))'",
             "PY-[1, 3]",

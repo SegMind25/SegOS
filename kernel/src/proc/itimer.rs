@@ -149,6 +149,11 @@ fn posix_start() {
     });
 }
 
+/// After a suspend: timers on the wall clock may be due.
+pub fn after_sleep() {
+    posix_wake();
+}
+
 fn posix_wake() {
     PCHANGED.fetch_add(1, Ordering::Release);
     PWAKE.wake_all();

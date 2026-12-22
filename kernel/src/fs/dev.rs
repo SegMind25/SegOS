@@ -4,6 +4,7 @@ use super::{FileType, Inode, new_ino};
 use crate::abi::{Errno, KResult};
 use crate::mm::vm::AddressSpace;
 use alloc::sync::Arc;
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Kind {
@@ -24,6 +25,9 @@ pub struct Device {
     /// (major, minor) as Linux numbers them (Documentation/admin-guide/devices.txt).
     major: u32,
     minor: u32,
+    perm: AtomicU32,
+    /// uid << 32 | gid: login gives the terminal to who logs in.
+    owner: AtomicU64,
 }
 
 /// Linux's `makedev` encoding of a device number.
@@ -78,6 +82,8 @@ pub fn populate(dir: &Arc<dyn Inode>) {
                 kind,
                 major,
                 minor,
+                perm: AtomicU32::new(if kind == Kind::Console { 0o620 } else { 0o666 }),
+                owner: AtomicU64::new(0),
             }),
         )
         .unwrap();
@@ -98,11 +104,20 @@ impl Inode for Device {
         self.ino
     }
     fn perm(&self) -> u32 {
-        if self.is_terminal() && self.kind != Kind::Tty {
-            0o620
-        } else {
-            0o666
-        }
+        self.perm.load(Ordering::Relaxed)
+    }
+    fn set_perm(&self, perm: u32) -> KResult<()> {
+        self.perm.store(perm & 0o7777, Ordering::Relaxed);
+        Ok(())
+    }
+    fn owner(&self) -> (u32, u32) {
+        let o = self.owner.load(Ordering::Relaxed);
+        ((o >> 32) as u32, o as u32)
+    }
+    fn set_owner(&self, uid: u32, gid: u32) -> KResult<()> {
+        self.owner
+            .store((uid as u64) << 32 | gid as u64, Ordering::Relaxed);
+        Ok(())
     }
     fn rdev(&self) -> u64 {
         makedev(self.major, self.minor)

@@ -1,0 +1,11 @@
+[package]
+name = "segauth"
+description = "SegOS's accounts: the password files, and login, su, sudo, passwd, adduser and deluser"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No third-party crates: SHA-512 and its crypt are here.
+[dependencies]

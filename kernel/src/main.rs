@@ -15,6 +15,7 @@ mod abi;
 mod block;
 #[macro_use]
 mod console;
+mod cpufreq;
 mod drivers;
 mod drm;
 mod font;
@@ -31,6 +32,7 @@ mod ktest;
 mod ktest_hooks;
 mod mm;
 mod net;
+mod power;
 mod proc;
 mod pty;
 mod random;
@@ -86,9 +88,11 @@ extern "sysv64" fn kmain(boot: &'static BootInfo) -> ! {
     hal::percpu::init(0, hal::apic::id(), hal::gdt::bsp_tss());
     task::sched::init_cpu();
     hal::smp::start_aps(boot.rsdp);
+    cpufreq::init();
     // The AP trampoline was the last user of segboot's identity map.
     mm::paging::remove_identity_map();
     hal::acpi::set_rsdp(boot.rsdp);
+    hal::acpi::init_power_button();
     // Keyboard and serial input, through the I/O APIC to this CPU.
     drivers::init(boot.rsdp);
 

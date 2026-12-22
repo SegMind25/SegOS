@@ -369,6 +369,11 @@ impl Gpu {
         q.command(&flush(id, w, h))
     }
 
+    /// Shows nothing (the display goes dark or to sleep).
+    pub(crate) fn blank(&self) -> KResult<()> {
+        self.ctrl.lock().command(&set_scanout(0, 0, 0))
+    }
+
     /// Sends what the console drew since.
     pub(crate) fn refresh_console(&self) -> KResult<()> {
         let Some((id, w, h)) = *self.console.lock() else {

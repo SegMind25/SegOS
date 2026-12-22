@@ -6,7 +6,10 @@
 //! compositors find `/dev/dri/card0` and `/dev/input/event*`.
 
 use super::{FileType, Inode};
+use crate::abi::{Errno, KResult};
+use alloc::boxed::Box;
 use alloc::format;
+use alloc::string::String;
 use alloc::sync::Arc;
 
 /// Builds the tree (read-only files on a tmpfs).
@@ -29,13 +32,104 @@ pub fn create() -> Arc<dyn Inode> {
     for i in 0..cpus {
         let _ = dir.create(&format!("cpu{i}"), FileType::Directory, 0o755);
     }
+    if crate::cpufreq::available() {
+        for i in 0..cpus {
+            for file in crate::cpufreq::FILES {
+                attr(
+                    &root,
+                    &format!("devices/system/cpu/cpu{i}/cpufreq/{file}"),
+                    move || crate::cpufreq::show(i, file),
+                    move |t| crate::cpufreq::store(file, t),
+                );
+            }
+        }
+    }
     for part in ["kernel", "fs", "block", "class", "bus", "dev"] {
         let _ = root.create(part, FileType::Directory, 0o755);
     }
     // Where cgroup2 is mounted.
     mkdir(&root, "fs/cgroup");
     devices(&root);
+    power(&root);
     root
+}
+
+type Store = Box<dyn Fn(&str) -> KResult<()> + Send + Sync>;
+
+/// A file made when it is read and acted on when it is written.
+struct Attr {
+    ino: u64,
+    show: Box<dyn Fn() -> String + Send + Sync>,
+    store: Store,
+}
+
+impl Inode for Attr {
+    fn file_type(&self) -> FileType {
+        FileType::Regular
+    }
+    fn ino(&self) -> u64 {
+        self.ino
+    }
+    fn perm(&self) -> u32 {
+        0o644
+    }
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> KResult<usize> {
+        let text = (self.show)();
+        let rest = text.as_bytes().get(off as usize..).unwrap_or(&[]);
+        let n = rest.len().min(buf.len());
+        buf[..n].copy_from_slice(&rest[..n]);
+        Ok(n)
+    }
+    fn write_at(&self, off: u64, data: &[u8]) -> KResult<usize> {
+        if off == 0 {
+            let text = core::str::from_utf8(data).map_err(|_| Errno::EINVAL)?;
+            (self.store)(text.trim())?;
+        }
+        Ok(data.len())
+    }
+    fn truncate(&self, _len: u64) -> KResult<()> {
+        Ok(())
+    }
+}
+
+fn attr(
+    root: &Arc<dyn Inode>,
+    path: &str,
+    show: impl Fn() -> String + Send + Sync + 'static,
+    store: impl Fn(&str) -> KResult<()> + Send + Sync + 'static,
+) {
+    let (show, store) = (Box::new(show), Box::new(store));
+    let (dir, name) = path.rsplit_once('/').unwrap();
+    let ino = super::new_ino();
+    let _ = mkdir(root, dir).insert(name, Arc::new(Attr { ino, show, store }));
+}
+
+/// Suspend and its alarm (see power.rs).
+fn power(root: &Arc<dyn Inode>) {
+    use crate::power;
+    attr(root, "power/state", power::states, power::set_state);
+    // The only kind of `mem` there is.
+    attr(
+        root,
+        "power/mem_sleep",
+        || "[s2idle]\n".into(),
+        |t| {
+            if t == "s2idle" {
+                Ok(())
+            } else {
+                Err(Errno::EINVAL)
+            }
+        },
+    );
+    let rtc = "platform/rtc_cmos/rtc/rtc0";
+    device(root, rtc, "rtc", None, "");
+    put(root, &format!("devices/{rtc}/name"), "rtc_cmos\n");
+    attr(
+        root,
+        &format!("devices/{rtc}/wakealarm"),
+        power::alarm,
+        power::set_alarm,
+    );
 }
 
 fn mkdir(root: &Arc<dyn Inode>, path: &str) -> Arc<dyn Inode> {

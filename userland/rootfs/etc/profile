@@ -1,5 +1,11 @@
 # Read by login shells.
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
-export HOME=/root
+export HOME="${HOME:-/root}"
 export PS1='\u@\h:\w\$ '
 alias ll='ls -l'
+# BusyBox's shell has these built in, but only SegOS's may read and change
+# the passwords.
+if [ -x /usr/bin/segauth ]; then
+	alias su=/usr/bin/su
+	alias passwd=/usr/bin/passwd
+fi

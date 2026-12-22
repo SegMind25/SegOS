@@ -208,6 +208,8 @@ impl TimerState {
 pub struct TimerFd {
     ino: u64,
     realtime: bool,
+    /// Its clock goes on while the machine is suspended.
+    sleeps: bool,
     state: SpinLock<TimerState>,
     wait: WaitQueue,
     generation: AtomicU64,
@@ -254,6 +256,20 @@ fn timer_daemon() {
     }
 }
 
+/// After `slept` ns of suspend, which the monotonic clock leaves out: the
+/// timers on the other clocks are that much closer.
+pub fn after_sleep(slept: u64) {
+    for t in TIMERS.lock().iter().filter_map(|w| w.upgrade()) {
+        if t.sleeps
+            && let Some(d) = &mut t.state.lock().next
+        {
+            *d = d.saturating_sub(slept);
+        }
+    }
+    TIMERS_CHANGED.fetch_add(1, Ordering::Release);
+    DAEMON_WAIT.wake_all();
+}
+
 /// (it_interval, it_value) in ns.
 pub type ITimerSpec = (u64, u64);
 
@@ -268,6 +284,7 @@ impl TimerFd {
         let t = Arc::new(Self {
             ino: new_ino(),
             realtime: clock == CLOCK_REALTIME,
+            sleeps: clock != CLOCK_MONOTONIC,
             state: SpinLock::new(TimerState::default()),
             wait: WaitQueue::new(),
             generation: AtomicU64::new(0),
@@ -305,9 +322,13 @@ impl TimerFd {
                 None
             } else if flags & TFD_TIMER_ABSTIME == 0 {
                 Some(now.saturating_add(value))
-            } else if self.realtime {
-                let offset = time::realtime_ns().saturating_sub(now);
-                Some(value.saturating_sub(offset))
+            } else if self.sleeps {
+                let clock = if self.realtime {
+                    time::realtime_ns()
+                } else {
+                    time::boot_ns()
+                };
+                Some(value.saturating_sub(clock.saturating_sub(now)))
             } else {
                 Some(value)
             };

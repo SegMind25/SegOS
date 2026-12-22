@@ -11,6 +11,8 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 pub const TIMER_VECTOR: u8 = 0x20;
 /// Another CPU changed page tables loaded here (see `tlb`).
 pub const TLB_VECTOR: u8 = 0xf0;
+/// Nothing but a reason to stop idling.
+pub const WAKE_VECTOR: u8 = 0xf1;
 pub const SPURIOUS_VECTOR: u8 = 0xff;
 /// Timer interrupts per second, per CPU, at boot; also the clock tick
 /// programs see (`AT_CLKTCK`, `times`), which never changes.
@@ -61,6 +63,41 @@ pub fn set_tick_hz(hz: u64) {
     }
     COUNTS_PER_TICK.store((per * 100 / hz).max(1) as u32, Ordering::Relaxed);
     TICK_HZ.store(hz, Ordering::Relaxed);
+}
+
+/// While the machine is suspended: ten ticks a second, on the bootstrap
+/// CPU alone (the others stop their timers when they idle). False: as
+/// before.
+pub fn slow_tick(on: bool) {
+    let hz = tick_hz();
+    let per = PER_10MS.load(Ordering::Relaxed) as u64;
+    let hz = if on { 10 } else { hz };
+    COUNTS_PER_TICK.store(
+        (per * 100 / hz).clamp(1, u32::MAX as u64) as u32,
+        Ordering::Relaxed,
+    );
+}
+
+/// Stops this CPU's timer. Interrupts are off.
+pub fn stop_timer() {
+    write(REG_LVT_TIMER, LVT_MASKED);
+}
+
+/// Starts it again, at the rate of now.
+pub fn restart_timer() {
+    start_timer(super::percpu::this_cpu().index as usize);
+}
+
+/// Has every other CPU look for work.
+pub fn wake_others() {
+    x86::without_interrupts(|| {
+        let me = super::percpu::this_cpu().index;
+        super::percpu::for_each(|c| {
+            if c.index != me {
+                send_ipi(c.lapic_id, WAKE_VECTOR);
+            }
+        });
+    });
 }
 
 /// Called on each timer interrupt: reprograms this CPU's timer if the

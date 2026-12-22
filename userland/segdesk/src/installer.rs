@@ -13,7 +13,9 @@
 //!
 //!     seginstall                     the installer, in the desktop
 //!     seginstall --list              the disks it would offer
-//!     seginstall --auto DISK [NAME]  install without asking (tests)
+//!     seginstall --auto DISK [NAME]  install without asking: a user "user"
+//!                                    with the password in the
+//!                                    environment's SEGINSTALL_PASSWORD
 
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect};
@@ -56,6 +58,9 @@ const LOOK: usize = 4;
 const SUMMARY: usize = 5;
 const INSTALLING: usize = 6;
 const FINISHED: usize = 7;
+/// The password's place in the account page's boxes; its repetition
+/// follows.
+const PASSWORD: usize = 3;
 
 unsafe extern "C" {
     fn mount(
@@ -259,6 +264,7 @@ pub struct Choices {
     pub disk: Disk,
     pub full_name: String,
     pub user: String,
+    pub password: String,
     pub hostname: String,
     pub gaming: bool,
     /// The desktop theme's id.
@@ -454,37 +460,11 @@ fn configure(t: &str, ch: &Choices) -> io::Result<()> {
             format!("{hosts}127.0.1.1\t{}\n", ch.hostname),
         )?;
     }
-    // The user: the next free uid from 1000, a home, a group.
-    if !ch.user.is_empty() {
-        let passwd = std::fs::read_to_string(format!("{etc}/passwd")).unwrap_or_default();
-        let group = std::fs::read_to_string(format!("{etc}/group")).unwrap_or_default();
-        if !passwd
-            .lines()
-            .any(|l| l.split(':').next() == Some(&ch.user))
-        {
-            let uid = (1000..)
-                .find(|u| {
-                    !passwd
-                        .lines()
-                        .any(|l| l.split(':').nth(2) == Some(&u.to_string()))
-                })
-                .unwrap();
-            std::fs::write(
-                format!("{etc}/passwd"),
-                format!(
-                    "{passwd}{}:x:{uid}:{uid}:{}:/home/{}:/bin/sh\n",
-                    ch.user, ch.full_name, ch.user
-                ),
-            )?;
-            std::fs::write(
-                format!("{etc}/group"),
-                format!("{group}{}:x:{uid}:\n", ch.user),
-            )?;
-            let home = format!("{t}/home/{}", ch.user);
-            std::fs::create_dir_all(&home)?;
-            let _ = std::os::unix::fs::chown(&home, Some(uid), Some(uid));
-        }
-    }
+    // Root has no password: the user, an administrator, has sudo.
+    segauth::lock(t, "root")?;
+    segauth::add_user(t, &ch.user, &ch.full_name, Some(&ch.password), true)?;
+    let private = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+    std::fs::set_permissions(format!("{t}/root"), private)?;
     // Not a live disc any more: the desktop at start, no installer.
     let _ = std::fs::remove_file(format!("{etc}/segos-live"));
     std::fs::write(
@@ -559,8 +539,8 @@ struct App {
     page: usize,
     disks: Vec<Disk>,
     disk: usize,
-    /// Your name, computer name, user name.
-    fields: [String; 3],
+    /// Your name, computer name, user name, password, and that again.
+    fields: [String; 5],
     field: usize,
     user_edited: bool,
     gaming: bool,
@@ -586,7 +566,13 @@ pub fn main(args: &[String]) {
             eprintln!("seginstall: no such disk (see seginstall --list)");
             std::process::exit(1);
         };
+        let password = std::env::var("SEGINSTALL_PASSWORD").unwrap_or_default();
+        if password.is_empty() {
+            eprintln!("seginstall: --auto needs the user's password in SEGINSTALL_PASSWORD");
+            std::process::exit(1);
+        }
         let ch = Choices {
+            password,
             disk,
             full_name: "SegOS User".into(),
             user: "user".into(),
@@ -629,7 +615,13 @@ fn run() -> io::Result<()> {
         page: 0,
         disks: disks(),
         disk: 0,
-        fields: [String::new(), "segos-pc".into(), String::new()],
+        fields: [
+            String::new(),
+            "segos-pc".into(),
+            String::new(),
+            String::new(),
+            String::new(),
+        ],
         field: 0,
         user_edited: false,
         gaming: true,
@@ -821,9 +813,27 @@ impl App {
     fn can_go_on(&self) -> bool {
         match self.page {
             1 => !self.disks.is_empty(),
-            2 => !self.fields[1].is_empty() && !self.fields[2].is_empty(),
+            2 => self.account_problem().is_none(),
             INSTALLING => false,
             _ => true,
+        }
+    }
+
+    /// What keeps the account page from being complete.
+    fn account_problem(&self) -> Option<&'static str> {
+        let [_, host, user, password, again] = &self.fields;
+        if host.is_empty() || host.starts_with('-') {
+            Some("The computer needs a name that starts with a letter or digit.")
+        } else if !segauth::valid_name(user) {
+            Some("The user name starts with a letter.")
+        } else if segauth::by_name("", user).is_some() {
+            Some("SegOS itself uses that user name: choose another.")
+        } else if password.chars().count() < segauth::MIN_PASSWORD {
+            Some("Choose a password of at least 6 characters.")
+        } else if password != again {
+            Some("Type the same password in both boxes.")
+        } else {
+            None
         }
     }
 
@@ -853,6 +863,7 @@ impl App {
             disk: self.disks[self.disk].clone(),
             full_name: self.fields[0].clone(),
             user: self.fields[2].clone(),
+            password: self.fields[PASSWORD].clone(),
             hostname: self.fields[1].clone(),
             gaming: self.gaming,
             theme: crate::theme::THEMES[self.theme].id,
@@ -889,8 +900,8 @@ impl App {
                 _ => {}
             },
             2 => match key {
-                TAB | DOWN => self.field = (self.field + 1) % 3,
-                UP => self.field = (self.field + 2) % 3,
+                TAB | DOWN => self.field = (self.field + 1) % self.fields.len(),
+                UP => self.field = (self.field + self.fields.len() - 1) % self.fields.len(),
                 BACKSPACE => {
                     self.fields[self.field].pop();
                     if self.field == 2 {
@@ -905,11 +916,12 @@ impl App {
                     {
                         let ch = b as char;
                         let ok = match self.field {
-                            0 => true,
+                            0 | PASSWORD.. => true,
                             _ => ch.is_ascii_alphanumeric() || ch == '-',
                         };
-                        if ok && self.fields[self.field].len() < 32 {
-                            let ch = if self.field == 0 {
+                        let most = if self.field >= PASSWORD { 128 } else { 32 };
+                        if ok && self.fields[self.field].len() < most {
+                            let ch = if matches!(self.field, 0 | PASSWORD..) {
                                 ch
                             } else {
                                 ch.to_ascii_lowercase()
@@ -1022,6 +1034,7 @@ impl App {
 
     /// Text in `px` pixels at (`x`, `y`) (the baseline), in the regular or
     /// bold face.
+    #[allow(clippy::too_many_arguments)]
     fn t(
         &mut self,
         c: &mut Canvas,
@@ -1323,6 +1336,7 @@ impl App {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn field(
         &mut self,
         c: &mut Canvas,
@@ -1338,7 +1352,13 @@ impl App {
         let focus = i == self.field;
         c.round_rect(r, 6, if focus { ACCENT } else { 0xc8ccd2 } | 0xff00_0000);
         c.round_rect(r.grow(if focus { -2 } else { -1 }), 5, 0xffff_ffff);
-        let text = self.fields[i].clone();
+        let mut text = self.fields[i].clone();
+        if i >= PASSWORD {
+            // As many dots as fit.
+            let one = self.font.width("•", 15).max(1);
+            let most = ((r.w - 30) / one) as usize;
+            text = "•".repeat(text.chars().count().min(most));
+        }
         let end = if text.is_empty() && !focus {
             self.t(c, false, 15, r.x + 12, r.y + 25, hint, 0xa0a6ad)
         } else {
@@ -1360,15 +1380,32 @@ impl App {
         self.field(c, x, 160, width, 0, "Your name", "e.g. Ada Lovelace");
         self.field(c, x, 240, width, 1, "Computer name", "segos-pc");
         self.field(c, x, 320, width, 2, "User name", "ada");
-        self.para(
+        let half = (width - 16) / 2;
+        self.field(
             c,
-            13,
             x,
-            410,
-            width,
-            "Tab moves between the boxes. The computer and user names take lower-case letters, digits and dashes.",
-            MUTED,
+            400,
+            half,
+            PASSWORD,
+            "Password",
+            "6 characters or more",
         );
+        self.field(
+            c,
+            x + half + 16,
+            400,
+            half,
+            PASSWORD + 1,
+            "The same again",
+            "",
+        );
+        let note = match self.account_problem() {
+            Some(p) if !self.fields[2].is_empty() => p,
+            _ => {
+                "Tab moves between the boxes. You log in with the user name and password; sudo asks for it too."
+            }
+        };
+        self.para(c, 13, x, 478, width, note, MUTED);
     }
 
     fn gaming_page(&mut self, c: &mut Canvas, x: i32, width: i32) {
@@ -1647,7 +1684,7 @@ impl App {
             x + 96,
             200,
             width - 96,
-            &format!("Remove the installation disc, then restart: {host} starts SegOS's desktop."),
+            &format!("Remove the installation disc, then restart: {host} asks for your password and starts the desktop."),
             INK,
         );
     }

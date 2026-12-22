@@ -195,10 +195,22 @@ pub fn init_cpu() {
 /// Runs the idle loop forever: sleep until an interrupt, then look for work.
 /// With work queued that `schedule` could not take yet, do not sleep.
 pub fn idle_loop() -> ! {
+    // While the machine is suspended only the bootstrap CPU's timer runs.
+    let mut stopped = false;
+    let first = this_cpu().index == 0;
     loop {
         x86::disable_interrupts();
+        let asleep = crate::power::asleep();
+        if !first && asleep != stopped {
+            if asleep {
+                crate::hal::apic::stop_timer();
+            } else {
+                crate::hal::apic::restart_timer();
+            }
+            stopped = asleep;
+        }
         if RUN_QUEUE.lock().is_empty() {
-            x86::enable_interrupts_and_halt();
+            crate::hal::idle::wait(asleep);
         } else {
             x86::enable_interrupts();
             core::hint::spin_loop();

@@ -1,8 +1,11 @@
 //! SegOS's desktop on the root disk: `segdesk` (userland/segdesk), the
 //! Wayland compositor and shell in Rust, built statically linked so it
 //! needs nothing else on the disk (also `segterm`, its terminal: the same
-//! program under another name), and its launcher's list of programs.
+//! program under another name), and its launcher's list of programs; and
+//! the account programs (userland/segauth): login, su, sudo, passwd,
+//! adduser and deluser, one set-user-ID binary.
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::process::Command;
 
@@ -22,7 +25,7 @@ pub fn add(tree: &Path) -> Result<(), String> {
     let target_dir = root.join("target/segdesk");
     let ok = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .current_dir(&root)
-        .args(["build", "-q", "-p", "segdesk", "--release"])
+        .args(["build", "-q", "-p", "segdesk", "-p", "segauth", "--release"])
         .args(["--target", "x86_64-unknown-linux-gnu", "--target-dir"])
         .arg(&target_dir)
         .env("RUSTFLAGS", "-C target-feature=+crt-static")
@@ -30,7 +33,7 @@ pub fn add(tree: &Path) -> Result<(), String> {
         .map_err(|e| format!("cannot run cargo: {e}"))?
         .success();
     if !ok {
-        return Err("building segdesk failed".into());
+        return Err("building segdesk and segauth failed".into());
     }
     let bin = target_dir.join("x86_64-unknown-linux-gnu/release/segdesk");
     let dest = tree.join("usr/bin");
@@ -42,6 +45,19 @@ pub fn add(tree: &Path) -> Result<(), String> {
         let link = dest.join(name);
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink("segdesk", &link).map_err(|e| e.to_string())?;
+    }
+    let bin = bin.with_file_name("segauth");
+    let auth = dest.join("segauth");
+    std::fs::copy(&bin, &auth).map_err(|e| format!("{}: {e}", bin.display()))?;
+    std::fs::set_permissions(&auth, PermissionsExt::from_mode(0o4755))
+        .map_err(|e| e.to_string())?;
+    // In place of BusyBox's, which it would need that bit for.
+    for name in ["login", "su", "sudo", "passwd", "adduser", "deluser"] {
+        for (dir, target) in [("bin", "/usr/bin/segauth"), ("usr/bin", "segauth")] {
+            let link = tree.join(dir).join(name);
+            let _ = std::fs::remove_file(&link);
+            std::os::unix::fs::symlink(target, &link).map_err(|e| e.to_string())?;
+        }
     }
     let etc = tree.join("etc/segdesk");
     std::fs::create_dir_all(&etc).map_err(|e| e.to_string())?;

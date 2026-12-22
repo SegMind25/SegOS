@@ -272,20 +272,30 @@ pub fn by_id(id: &str) -> Option<&'static Theme> {
     THEMES.iter().find(|t| t.id.eq_ignore_ascii_case(id.trim()))
 }
 
+/// The user's own choice, which wins over the system's in [`FILE`].
+fn own_file() -> Option<std::path::PathBuf> {
+    let home = std::env::var_os("HOME")?;
+    Some(std::path::Path::new(&home).join(".config/segdesk/theme"))
+}
+
 /// The saved choice, or Pixel.
 pub fn saved() -> &'static Theme {
     std::env::var("SEGDESK_THEME")
         .ok()
+        .or_else(|| std::fs::read_to_string(own_file()?).ok())
         .or_else(|| std::fs::read_to_string(FILE).ok())
         .and_then(|s| by_id(&s))
         .unwrap_or(&THEMES[0])
 }
 
+/// Saves the choice: root's is the system's, a user's their own.
 pub fn save(t: &Theme) -> std::io::Result<()> {
-    if let Some(dir) = std::path::Path::new(FILE).parent() {
+    let own = own_file().filter(|_| segauth::caller() != 0);
+    let file = own.unwrap_or_else(|| FILE.into());
+    if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(FILE, format!("{}\n", t.id))
+    std::fs::write(file, format!("{}\n", t.id))
 }
 
 /// The theme after `t`, for the launcher's button.
@@ -294,9 +304,11 @@ pub fn next(t: &Theme) -> &'static Theme {
     &THEMES[(i + 1) % THEMES.len()]
 }
 
-/// When the saved choice last changed.
-pub fn stamp() -> Option<std::time::SystemTime> {
-    std::fs::metadata(FILE).ok()?.modified().ok()
+/// When the saved choices (the user's, the system's) last changed.
+pub type Stamp = [Option<std::time::SystemTime>; 2];
+
+pub fn stamp() -> Stamp {
+    [own_file(), Some(FILE.into())].map(|f| std::fs::metadata(f?).ok()?.modified().ok())
 }
 
 pub fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
@@ -589,7 +601,7 @@ pub fn main(args: &[String]) {
                 std::process::exit(2);
             };
             if let Err(e) = save(t) {
-                eprintln!("segos-theme: {}: {e}", FILE);
+                eprintln!("segos-theme: cannot save it: {e}");
                 std::process::exit(1);
             }
             println!("theme: {}", t.name);

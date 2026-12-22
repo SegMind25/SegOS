@@ -20,9 +20,10 @@ Ubuntu's unmodified Wayland compositor, **weston**, runs on SegOS's own
 DRM/KMS device with keyboard and mouse through evdev and libinput, and
 shows Wayland clients. SegOS also has **its own desktop in Rust**,
 `segdesk`: a light, Plasma-style Wayland compositor and shell (panel,
-launcher, task buttons, clock, window title bars), with `segterm`, its
-terminal, running on SegOS's pseudo-terminals. Phase 8 (desktop
-applications, and Arch Linux's pacman and yay) is in progress.
+launcher, task buttons, clock, window title bars, login and lock
+screens), with `segterm`, its terminal, running on SegOS's
+pseudo-terminals. Phase 8 (desktop applications, and Arch Linux's pacman
+and yay) is in progress.
 
 The operating system itself is all in this repository: the bootloader, the
 kernel and the build tool use no third-party crates, only Rust's `core`,

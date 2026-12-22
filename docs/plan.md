@@ -6,7 +6,7 @@ bootloader, segboot, mounts a read-write ext4 root from disk, and runs
 **unmodified, dynamically linked Linux programs**: Ubuntu's bash, Python,
 gcc, curl, ssh, weston, Firefox and LibreOffice, and Arch Linux's pacman in
 a chroot. It has its own desktop and an install disc. Twenty-two conformance
-tests print byte for byte what they print on Linux; 52 kernel tests pass
+tests print byte for byte what they print on Linux; 54 kernel tests pass
 in QEMU on 4 CPUs (debug and release); CI types commands into the shell
 over the serial port and installs from the disc. No third-party crates.
 
@@ -133,7 +133,7 @@ Each phase ends with a demo that must work in QEMU and in CI.
 | 7. Graphics and input | DRM/KMS on virtio-gpu (then simple-framebuffer, then AMD/Intel), evdev, xHCI + USB HID, `memfd`, dma-buf | SegLinux's Rust compositor and shell run unchanged on SegOS | 4–6 months |
 | 8. Desktop apps | Sound (virtio-snd, Intel HDA → ALSA interface), `inotify`, `fanotify`, seccomp, namespaces (for Flatpak/Chromium sandbox), `io_uring` subset | Firefox, Chromium, LibreOffice, Discord run | 6+ months |
 | 9. Games | Mesa radv/iris on real AMD/Intel GPUs (amdgpu-compatible DRM is the largest single task), `ptrace`, cgroups v2 subset, Wine/Proton | Steam installs; a Proton game runs | 1 year+ |
-| 10. Release | Installer (reuse SegLinux Setup's design), updates, real-hardware testing, power management (ACPI S3, cpufreq) | Installable ISO | ongoing |
+| 10. Release | Installer (reuse SegLinux Setup's design), updates, real-hardware testing, power management | Installable ISO | ongoing |
 
 \* For one or two experienced developers. Honest expectation: a shell in
 3–6 months, a desktop with a browser in 2–3 years, Steam games longer. GPU
@@ -728,7 +728,7 @@ The demo: Firefox and Chromium run on the Wayland desktop.
 3. **The installer** (`userland/segdesk/src/installer.rs`, done):
    `seginstall`, a Wayland client in segdesk that /init starts on the
    live disc. Pages: welcome, disk (from `/proc/partitions`, not the
-   disc), your name and the computer's, gaming mode, appearance (the
+   disc), your name and password and the computer's name, gaming mode, appearance (the
    desktop theme), summary, progress,
    finish (restart). The work: a new GPT (EFI system partition and a root
    partition over the rest of the disk), both of the disc's partitions
@@ -741,7 +741,8 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    gained BLKGETSIZE64, BLKSSZGET, BLKRRPART and BLKFLSBUF on block
    devices, and `/proc/partitions`.
 4. **Desktop themes** (`userland/segdesk/src/theme.rs`, `look.rs`, done):
-   segdesk draws in the theme kept in `/etc/segdesk/theme` and redraws
+   segdesk draws in the theme kept in `/etc/segdesk/theme` (or the user's
+   own choice, `~/.config/segdesk/theme`) and redraws
    when it changes (`segos-theme NAME`, the launcher's Theme button, the
    installer's Appearance page). The default, Pixel, is pixel art: the
    Sweetie 16 palette, a procedurally drawn sunset scene at a quarter of
@@ -750,6 +751,33 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    kernel console's 8x16 font (shared with `kernel/src/font.rs`). The
    others (SegOS, Ubuntu, Fedora, Mint, Arch, Debian) are smooth, in those
    desktops' colours. segterm uses the pixel font in the pixel theme.
-5. **Not yet**: a login and passwords (the console and the desktop run as
-   root), updates, power management (ACPI S3, cpufreq),
-   Secure Boot.
+5. **Accounts** (`userland/segauth`, done): an installed SegOS asks who you
+   are, on the console and on the desktop's login screen, and programs run
+   as you, not as root. `segauth` is one set-user-ID program that is
+   `login`, `su`, `sudo`, `passwd`, `adduser` and `deluser`, on the usual
+   files (`/etc/passwd`, `/etc/shadow` with SHA-512 crypt hashes,
+   `/etc/group`); members of `wheel`, such as the user the installer
+   makes, may use `sudo`, and root's own account is locked. The display
+   manager is `segdesk --greeter`: root's, it shows the login screen, runs
+   the desktop as whoever logs in, and hands it the keyboard and mouse as
+   open files that it takes back at log-out (EVIOCREVOKE), so nothing left
+   running reads the next user's keys. Super+L locks the desktop. The live
+   disc stays root's, without a password.
+6. **Power** (`kernel/src/power.rs`, `cpufreq.rs`, `hal/idle.rs`, done):
+   suspend is Linux's "s2idle" (`mem` or `freeze` in `/sys/power/state`):
+   programs stop where they would return to user mode, the screen goes
+   dark, the monotonic clock stands still (CLOCK_BOOTTIME goes on), and
+   the CPUs sleep, one waking ten times a second to look at the keyboard,
+   until a key, a mouse button, the power button or the alarm
+   (`/sys/class/rtc/rtc0/wakealarm`). The desktop suspends from its
+   launcher, its login screen and the power button, and locks first.
+   Idle CPUs use the deep states MWAIT reaches where the timer keeps
+   running in them. CPUs that choose their own frequency (Intel's HWP,
+   AMD's CPPC) are told how through
+   `/sys/devices/system/cpu/cpu*/cpufreq` (governors `performance` and
+   `powersave`, limits); gaming mode asks for full speed. QEMU has neither
+   MWAIT states nor these frequency registers, so that part is checked
+   only as far as the register values go, not on a real CPU. Not there:
+   ACPI's S3, after which a PC's screen stays black without a driver for
+   its GPU, and frequency control on CPUs older than HWP and CPPC.
+7. **Not yet**: updates, Secure Boot.

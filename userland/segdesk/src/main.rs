@@ -3,6 +3,7 @@
 //! buttons, clock); programs run as ordinary Wayland clients.
 //!
 //!     segdesk [--socket NAME] [--log] [--run CMD]...
+//!     segdesk --greeter   (as root: the login screen, then the session)
 //!     segdesk --snapshot FILE.png [WxH]   (draw the shell, no screen)
 //!     segterm [-e COMMAND...]   (or segdesk --term: the terminal)
 //!     seginstall [--list | --auto DISK [NAME]]   (the installer)
@@ -15,8 +16,10 @@ mod drm;
 mod font;
 mod gamemode;
 mod gfx;
+mod greeter;
 mod input;
 mod installer;
+mod lock;
 mod look;
 #[path = "../../../kernel/src/font.rs"]
 mod pixfont;
@@ -32,6 +35,7 @@ mod wire;
 use desk::{Client, Desk};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
+use std::process::Command;
 use std::time::{Duration, Instant};
 use sys::{POLLERR, POLLHUP, POLLIN, PollFd};
 
@@ -71,23 +75,37 @@ fn main() {
             .position(|a| a == "--theme")
             .and_then(|i| args.get(i + 1))
             .and_then(|n| theme::by_id(n));
-        snapshot(&out, w, h, args.iter().any(|a| a == "--menu"), theme);
+        let has = |o: &str| args.iter().any(|a| a == o);
+        snapshot(&out, w, h, has("--menu"), has("--login"), theme);
         return;
     }
-    if let Err(e) = run(&args) {
+    let r = if args.iter().any(|a| a == "--greeter") {
+        greeter::main()
+    } else {
+        run(&args)
+    };
+    if let Err(e) = r {
         eprintln!("segdesk: {e}");
         std::process::exit(1);
     }
 }
 
-/// Draws the desktop with the menu open or not, to a PNG.
-fn snapshot(out: &str, w: i32, h: i32, menu: bool, theme: Option<&'static theme::Theme>) {
+/// Draws the desktop (with the menu open), or the login screen, to a PNG.
+fn snapshot(
+    out: &str,
+    w: i32,
+    h: i32,
+    menu: bool,
+    login: bool,
+    theme: Option<&'static theme::Theme>,
+) {
     let mut d = Desk::new(w, h);
     if let Some(t) = theme {
         d.set_theme(t);
     }
     d.menu = menu.then_some(0);
     d.menu_open = menu;
+    d.lock = login.then(|| lock::Lock::greeter(None));
     d.compose();
     std::fs::write(out, png::encode(w as u32, h as u32, &d.frame)).expect("write");
 }
@@ -99,7 +117,8 @@ fn run(args: &[String]) -> std::io::Result<()> {
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
-    let runtime = std::env::var("XDG_RUNTIME_DIR").unwrap_or_else(|_| "/run/user/0".into());
+    let runtime = std::env::var("XDG_RUNTIME_DIR")
+        .unwrap_or_else(|_| format!("/run/user/{}", segauth::caller()));
     std::fs::create_dir_all(&runtime)?;
     let socket = opt("--socket").unwrap_or_else(|| "wayland-1".into());
     let path = format!("{runtime}/{socket}");
@@ -108,7 +127,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
     listener.set_nonblocking(true)?;
 
     let mut screen = drm::Screen::open("/dev/dri/card0")?;
-    let mut devices = input::Devices::open();
+    let mut devices = input::Devices::from_session().unwrap_or_else(input::Devices::open);
     let mut d = Desk::new(screen.w, screen.h);
     d.socket = socket.clone();
     d.runtime_dir = runtime.clone();
@@ -124,9 +143,25 @@ fn run(args: &[String]) -> std::io::Result<()> {
     }
     println!("segdesk: {}x{} on {path}", screen.w, screen.h);
 
+    let r = serve(&mut d, &mut screen, &mut devices, Some(&listener));
+    let _ = std::fs::remove_file(&path);
+    r
+}
+
+/// Draws the desktop and answers its input and clients until it quits.
+fn serve(
+    d: &mut Desk,
+    screen: &mut drm::Screen,
+    devices: &mut input::Devices,
+    listener: Option<&UnixListener>,
+) -> std::io::Result<()> {
     let mut last_frame = Instant::now() - FRAME;
     let mut last_minute = u64::MAX;
     while !d.quit {
+        let waiting = d.check_lock();
+        if d.quit {
+            break;
+        }
         // Redraw when something changed, at most once per FRAME; and once
         // a minute for the clock.
         let minute = std::time::SystemTime::now()
@@ -147,16 +182,25 @@ fn run(args: &[String]) -> std::io::Result<()> {
             screen.present(&d.frame, 0, d.h);
             d.frame_done();
             last_frame = Instant::now();
+            if std::mem::take(&mut d.sleep) {
+                // It returns when the machine is awake again. The user's
+                // desktop may not write to /sys itself.
+                let _ = Command::new("/usr/bin/segauth").arg("suspend").status();
+                d.dirty = true;
+            }
         }
-        flush_all(&mut d);
+        flush_all(d);
         let timeout = if d.dirty {
             FRAME.saturating_sub(last_frame.elapsed()).as_millis() as i32
+        } else if waiting {
+            50
         } else {
             1000
         };
 
+        // Without a socket (the login screen): a descriptor poll skips.
         let mut fds = vec![PollFd {
-            fd: listener.as_raw_fd(),
+            fd: listener.map_or(-1, |l| l.as_raw_fd()),
             events: POLLIN,
             revents: 0,
         }];
@@ -178,7 +222,9 @@ fn run(args: &[String]) -> std::io::Result<()> {
         }
         sys::wait(&mut fds, timeout)?;
 
-        if fds[0].revents & POLLIN != 0 {
+        if fds[0].revents & POLLIN != 0
+            && let Some(listener) = listener
+        {
             while let Ok((stream, _)) = listener.accept() {
                 let _ = stream.set_nonblocking(true);
                 let id = d.next_cid;
@@ -207,8 +253,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
         }
         d.reap();
     }
-    flush_all(&mut d);
-    let _ = std::fs::remove_file(&path);
+    flush_all(d);
     Ok(())
 }
 

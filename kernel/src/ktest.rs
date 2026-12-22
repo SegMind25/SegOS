@@ -29,6 +29,14 @@ const TESTS: &[(&str, fn())] = &[
         heap_classes,
     ),
     ("timer: uptime advances while sleeping", timer_advances),
+    (
+        "power: suspend ends at the alarm, the clock left out",
+        suspends,
+    ),
+    (
+        "power: idle states and frequency registers",
+        power_registers,
+    ),
     ("smp: every CPU is online and ticking", smp_online),
     ("sched: threads run on several CPUs", threads_spread),
     (
@@ -276,6 +284,28 @@ fn timer_advances() {
     time::sleep_ms(100);
     let elapsed = time::uptime_ms() - start;
     assert!(elapsed >= 100, "slept {elapsed} ms");
+}
+
+fn suspends() {
+    let (mono, boot) = (time::monotonic_ns(), time::boot_ns());
+    let at = time::realtime_ns() / time::NS_PER_SEC + 2;
+    crate::power::set_alarm(&alloc::format!("{at}")).unwrap();
+    crate::power::set_state("mem").unwrap();
+    let asleep = time::boot_ns() - boot;
+    let awake = time::monotonic_ns() - mono;
+    assert!(asleep >= time::NS_PER_SEC, "back after {asleep} ns");
+    assert!(awake < asleep / 2, "{awake} ns of {asleep} counted");
+    // Every CPU ticks again.
+    let before = percpu::ticks();
+    time::sleep_ms(200);
+    for (a, b) in before.iter().zip(percpu::ticks()) {
+        assert!(b.1 > a.1, "cpu {} does not tick", a.0);
+    }
+}
+
+fn power_registers() {
+    crate::hal::idle::check_hints();
+    crate::cpufreq::check_registers();
 }
 
 fn smp_online() {

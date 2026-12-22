@@ -56,6 +56,11 @@ unsafe extern "C" {
     fn recvmsg(fd: c_int, msg: *mut MsgHdr, flags: c_int) -> isize;
     fn memfd_create(name: *const u8, flags: u32) -> c_int;
     fn close(fd: c_int) -> c_int;
+    fn fcntl(fd: c_int, cmd: c_int, arg: c_int) -> c_int;
+    fn setsid() -> c_int;
+    fn kill(pid: c_int, sig: c_int) -> c_int;
+    fn sync();
+    fn reboot(cmd: c_int) -> c_int;
 }
 
 fn check(r: isize) -> io::Result<usize> {
@@ -220,4 +225,25 @@ pub fn memfd_with(data: &[u8]) -> io::Result<c_int> {
 
 pub fn close_fd(fd: c_int) {
     unsafe { close(fd) };
+}
+
+/// Whether programs started from here do without `fd`.
+pub fn set_cloexec(fd: c_int, on: bool) -> io::Result<()> {
+    check(unsafe { fcntl(fd, 2, on as c_int) } as isize).map(|_| ())
+}
+
+/// Starts a new session, without a terminal.
+pub fn new_session() -> io::Result<()> {
+    check(unsafe { setsid() } as isize).map(|_| ())
+}
+
+/// Turns the machine off, or restarts it: asks every program to end,
+/// waits a little and writes everything to the disk first.
+pub fn halt(restart: bool) {
+    unsafe {
+        kill(-1, 15);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        sync();
+        reboot(if restart { 0x0123_4567 } else { 0x4321_fedc });
+    }
 }

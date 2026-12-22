@@ -1,7 +1,8 @@
 //! `cargo xtask test-install`: the install disc, end to end. QEMU boots
 //! `target/segos.iso` from a CD drive next to an empty disk, `seginstall
 //! --auto` installs on it, Linux's e2fsck checks the new root file
-//! system, and the disk then boots on its own.
+//! system, and the disk then boots on its own: its user logs in on the
+//! console, and on the login screen, which starts their desktop.
 
 use crate::{gpt, qemu_base, root, status};
 use std::fs::File;
@@ -14,6 +15,7 @@ use std::time::{Duration, Instant};
 /// Much larger than the disc's root file system, which must grow into it.
 const DISK_BYTES: u64 = 8 << 30;
 const HOSTNAME: &str = "segos-box";
+const PASSWORD: &str = "correct horse";
 
 /// A running machine, with its serial port's shell.
 struct Machine {
@@ -36,6 +38,15 @@ impl Machine {
         let mut child = qemu_base()
             .args(args)
             .args(["-display", "none"])
+            .args(["-device", "qemu-xhci,id=xhci"])
+            .args(["-device", "usb-kbd,bus=xhci.0"])
+            .args(["-device", "usb-mouse,bus=xhci.0"])
+            // For the keyboard and the screen (see qmp in main.rs).
+            .arg("-qmp")
+            .arg(format!(
+                "unix:{},server,nowait",
+                crate::qmp_socket().display()
+            ))
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .spawn()
@@ -100,8 +111,16 @@ impl Machine {
         Ok(got)
     }
 
-    fn power_off(mut self) -> Result<(), String> {
-        let _ = self.stdin.write_all(b"poweroff -f\n");
+    /// Types a line, and nothing more.
+    fn send(&mut self, line: &str) -> Result<(), String> {
+        self.stdin
+            .write_all(format!("{line}\n").as_bytes())
+            .and_then(|()| self.stdin.flush())
+            .map_err(|e| e.to_string())
+    }
+
+    fn power_off(mut self, how: &str) -> Result<(), String> {
+        let _ = self.stdin.write_all(format!("{how}\n").as_bytes());
         let _ = self.stdin.flush();
         let start = Instant::now();
         while start.elapsed() < Duration::from_secs(60) {
@@ -129,6 +148,70 @@ fn root_partition(disk: &Path) -> Result<(u64, u64), String> {
     Ok((lba(32), lba(40)))
 }
 
+/// Types the password on the login screen, first a wrong one, and waits
+/// for the user's own desktop. Then logs out, which must bring the login
+/// screen back.
+fn graphical_login(m: &mut Machine) -> Result<(), String> {
+    let count = |m: &mut Machine, what: &str, want: &str, secs: u64| {
+        m.run(
+            &format!(
+                "for i in $(seq {secs}); do n=$({what}); [ \"$n\" = {want} ] && break; sleep 1; done; echo \"COUNT=$n=\""
+            ),
+            &format!("\nCOUNT={want}="),
+            secs * 2 + 30,
+        )
+        .map(|_| ())
+    };
+    let screens = "grep -c 'the login screen' /run/segdesk.log";
+    count(m, screens, "1", 60)?;
+    // The user's desktop: a segdesk that is not root's, with its socket.
+    let desktop = "ps -o user,args | grep '^user .*segdesk$' | wc -l";
+    std::thread::sleep(Duration::from_secs(2));
+    crate::type_usb("wrong horse\n")?;
+    std::thread::sleep(Duration::from_secs(5));
+    count(m, desktop, "0", 5)?;
+    crate::type_usb(&format!("{PASSWORD}\n"))?;
+    count(m, desktop, "1", 60)?;
+    count(m, "ls /run/user/1000 | grep -c 'wayland-1$'", "1", 30)?;
+    println!("xtask: install: the login screen starts the user's desktop");
+    // The user's terminal, from the launcher (Terminal comes first).
+    crate::send_key("meta_l")?;
+    std::thread::sleep(Duration::from_secs(1));
+    crate::type_usb("\n")?;
+    std::thread::sleep(Duration::from_secs(3));
+    crate::type_usb("ls -l $(tty) > /tmp/term.txt\n")?;
+    let owned = "grep -c '^crw--w---- .* user .*/dev/pts/0$' /tmp/term.txt";
+    count(m, owned, "1", 30)?;
+    println!("xtask: install: a terminal opens, the user's own");
+    // Locked, and open again with the right password only.
+    let log = "/run/user/1000/segdesk.log";
+    let locks = format!("grep -c 'segdesk: locked' {log}");
+    let opens = format!("grep -c 'segdesk: unlocked' {log}");
+    crate::send_keys(&["meta_l", "l"])?;
+    count(m, &locks, "1", 30)?;
+    crate::type_usb("wrong horse\n")?;
+    std::thread::sleep(Duration::from_secs(5));
+    count(m, &opens, "0", 1)?;
+    crate::type_usb(&format!("{PASSWORD}\n"))?;
+    count(m, &opens, "1", 30)?;
+    println!("xtask: install: Super+L locks the desktop until the password is typed");
+    // The power button suspends, locked; a key wakes the machine.
+    crate::qmp("{\"execute\":\"system_powerdown\"}")?;
+    m.wait("power: suspending", 30)?;
+    std::thread::sleep(Duration::from_secs(3));
+    crate::send_key("esc")?;
+    m.wait("(key)", 30)?;
+    count(m, &locks, "2", 30)?;
+    crate::type_usb(&format!("{PASSWORD}\n"))?;
+    count(m, &opens, "2", 30)?;
+    println!("xtask: install: the power button suspends, a key wakes and the desktop is locked");
+    crate::send_keys(&["ctrl", "alt", "backspace"])?;
+    count(m, screens, "2", 60)?;
+    count(m, desktop, "0", 5)?;
+    println!("xtask: install: logging out brings the login screen back");
+    Ok(())
+}
+
 pub fn test(iso: &Path) -> Result<(), String> {
     let disk = root().join("target/install.img");
     File::create(&disk)
@@ -148,7 +231,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
     println!("xtask: install: the disc boots to a shell");
     let log = m.run(
         &format!(
-            "seginstall --auto \"$(seginstall --list | cut -f1)\" {HOSTNAME}; echo \"INSTALL=$?\""
+            "SEGINSTALL_PASSWORD='{PASSWORD}' seginstall --auto \"$(seginstall --list | cut -f1)\" {HOSTNAME}; echo \"INSTALL=$?\""
         ),
         "\nINSTALL=",
         1200,
@@ -156,7 +239,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
     if !log.contains("SEGINSTALL-OK") {
         return Err(format!("seginstall failed:\n{log}"));
     }
-    m.power_off()?;
+    m.power_off("poweroff -f")?;
 
     // Linux's opinion of the file system SegOS copied, grew and set up.
     let (first, last) = root_partition(&disk)?;
@@ -178,8 +261,29 @@ pub fn test(iso: &Path) -> Result<(), String> {
     println!("xtask: install: e2fsck finds the installed root file system clean");
 
     let mut m = Machine::start(&["-drive".into(), drive])?;
-    m.wait(&format!("root@{HOSTNAME}:~# "), 300)?;
+    m.wait(&format!("{HOSTNAME} login: "), 300)?;
     println!("xtask: install: the installed disk boots on its own");
+    // Root's account is locked, and a wrong password is one.
+    for (name, password) in [("root", ""), ("user", "wrong horse")] {
+        m.send(name)?;
+        m.wait("Password: ", 30)?;
+        m.send(password)?;
+        m.wait("Login incorrect", 30)?;
+        m.wait(" login: ", 30)?;
+    }
+    m.send("user")?;
+    m.wait("Password: ", 30)?;
+    m.send(PASSWORD)?;
+    m.wait(&format!("user@{HOSTNAME}:~$ "), 30)?;
+    println!("xtask: install: the user logs in on the console, with the right password only");
+    m.run(
+        &format!(
+            "echo \"IDS=$(id -u)-$(echo '{PASSWORD}' | sudo id -u 2>/dev/null)-$(cat /etc/shadow 2>/dev/null | wc -c)-$(stat -c %a ~)\""
+        ),
+        "\nIDS=1000-0-0-700",
+        60,
+    )?;
+    graphical_login(&mut m)?;
     m.run(
         "grep -c '^user:' /etc/passwd | sed 's/^/USERS=/'",
         "USERS=1",
@@ -207,7 +311,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
         "xtask: install: the root file system has {kb} KB of its {} KB partition",
         part_bytes / 1024
     );
-    m.power_off()?;
+    m.power_off(&format!("echo '{PASSWORD}' | sudo poweroff -f"))?;
     let _ = std::fs::remove_file(&disk);
     Ok(())
 }

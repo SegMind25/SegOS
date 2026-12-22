@@ -104,6 +104,7 @@ impl EvDev {
             (Kind::Mouse, 0) => [EV_SYN, EV_KEY, EV_REL].iter().for_each(|&e| set(e)),
             (Kind::Keyboard, 1) => {
                 (1..=88).chain(96..=111).chain(125..=127).for_each(&mut set);
+                set(116); // KEY_POWER
             }
             (Kind::Mouse, 1) => (BTN_LEFT..BTN_LEFT + 3).for_each(&mut set),
             (Kind::Mouse, 2) => [0, 1, 8].iter().for_each(|&r| set(r)), // REL_X, REL_Y, REL_WHEEL
@@ -115,6 +116,9 @@ impl EvDev {
 
 /// A key went down or up (`code` a Linux key code).
 pub fn key(code: u16, down: bool) {
+    if down {
+        crate::power::wake("key");
+    }
     let repeat = {
         let mut k = KEYBOARD.keys.lock();
         let (i, m) = (code as usize / 8, 1u8 << (code % 8));
@@ -137,6 +141,10 @@ pub fn key(code: u16, down: bool) {
 /// changed.
 pub fn mouse(dx: i32, dy: i32, wheel: i32, buttons: u8, changed: u8) {
     let mut ev = Vec::new();
+    // A press only: the button that chose "Sleep" is let go afterwards.
+    if buttons & changed != 0 {
+        crate::power::wake("mouse button");
+    }
     for b in 0..3u16 {
         if changed & (1 << b) != 0 {
             let code = BTN_LEFT + [0, 1, 2][b as usize];
@@ -214,6 +222,7 @@ impl Inode for Node {
             queue: SpinLock::new(VecDeque::new()),
             wait: WaitQueue::new(),
             monotonic: AtomicBool::new(false),
+            revoked: AtomicBool::new(false),
         });
         let mut l = self.dev.readers.lock();
         l.retain(|w| w.strong_count() > 0);
@@ -229,6 +238,8 @@ pub struct Reader {
     queue: SpinLock<VecDeque<[u8; 24]>>,
     wait: WaitQueue,
     monotonic: AtomicBool,
+    /// After EVIOCREVOKE: no more events, for any holder of the file.
+    revoked: AtomicBool,
 }
 
 impl Drop for Reader {
@@ -269,6 +280,9 @@ impl Inode for Reader {
             return Err(Errno::EINVAL);
         }
         loop {
+            if self.revoked.load(Ordering::Acquire) {
+                return Err(Errno::ENODEV);
+            }
             {
                 let mut q = self.queue.lock();
                 let mut n = 0;
@@ -284,14 +298,18 @@ impl Inode for Reader {
             if nonblock {
                 return Err(Errno::EAGAIN);
             }
-            self.wait
-                .wait_interruptible(|| !self.queue.lock().is_empty())?;
+            self.wait.wait_interruptible(|| {
+                !self.queue.lock().is_empty() || self.revoked.load(Ordering::Acquire)
+            })?;
         }
     }
     fn write_stream(&self, data: &[u8], _nonblock: bool) -> KResult<usize> {
         Ok(data.len()) // LED and repeat events: ignored
     }
     fn poll(&self) -> u16 {
+        if self.revoked.load(Ordering::Acquire) {
+            return poll::POLLHUP | poll::POLLERR;
+        }
         poll::POLLOUT
             | if self.queue.lock().is_empty() {
                 0
@@ -305,6 +323,9 @@ impl Inode for Reader {
     fn ioctl(&self, req: u32, arg: u64, mm: &AddressSpace) -> KResult<u64> {
         if (req >> 8) & 0xff != b'E' as u32 {
             return Err(Errno::ENOTTY);
+        }
+        if self.revoked.load(Ordering::Acquire) {
+            return Err(Errno::ENODEV);
         }
         let nr = req & 0xff;
         let size = ((req >> 16) & 0x3fff) as usize;
@@ -381,7 +402,26 @@ impl Inode for Reader {
                 }
                 Ok(0)
             }
-            0x91 => Ok(0), // EVIOCREVOKE
+            0x91 => {
+                // EVIOCREVOKE: a login manager takes a session's devices
+                // back, whoever still holds the file.
+                if arg != 0 {
+                    return Err(Errno::EINVAL);
+                }
+                self.revoked.store(true, Ordering::Release);
+                let is_me = |w: &Weak<Reader>| core::ptr::eq(w.as_ptr(), self);
+                d.readers.lock().retain(|w| !is_me(w));
+                let mut g = d.grab.lock();
+                if g.as_ref().is_some_and(is_me) {
+                    *g = None;
+                }
+                drop(g);
+                self.queue.lock().clear();
+                self.wait.wake_all();
+                GENERATION.fetch_add(1, Ordering::Relaxed);
+                crate::fs::poll_notify();
+                Ok(0)
+            }
             0xa0 => {
                 let id: i32 = mm.read(arg)?;
                 self.monotonic.store(id == 1, Ordering::Relaxed);

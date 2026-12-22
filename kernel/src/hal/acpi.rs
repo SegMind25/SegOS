@@ -142,6 +142,92 @@ pub fn set_rsdp(rsdp: u64) {
     RSDP.store(rsdp, core::sync::atomic::Ordering::Relaxed);
 }
 
+/// Turns ACPI mode on (SCI_EN), if the firmware left it off: until then
+/// the power button and the sleep states are the firmware's. Returns
+/// whether it is on.
+fn acpi_mode(fadt: u64) -> bool {
+    use super::x86;
+    let smi_cmd = read::<u32>(fadt + 48) as u16;
+    let enable: u8 = read(fadt + 52);
+    let control = read::<u32>(fadt + 64) as u16;
+    if control == 0 {
+        return false;
+    }
+    let on = || unsafe { x86::inw(control) } & 1 != 0;
+    if !on() && smi_cmd != 0 && enable != 0 {
+        unsafe { x86::outb(smi_cmd, enable) };
+        for _ in 0..1_000_000 {
+            if on() {
+                break;
+            }
+        }
+    }
+    on()
+}
+
+/// The power button's bit in the PM1 status and enable registers.
+const PWRBTN: u16 = 1 << 8;
+
+/// The PM1 status ports to look at for the power button: (a, b), 0 for
+/// none; None when the machine has no fixed power button.
+static BUTTON: crate::sync::Once<Option<(u16, u16)>> = crate::sync::Once::new();
+
+fn find_button() -> Option<(u16, u16)> {
+    let fadt = find(RSDP.load(core::sync::atomic::Ordering::Relaxed), b"FACP")?;
+    let flags = read::<u32>(fadt + 112);
+    // PWR_BUTTON: the button is a device in the DSDT instead.
+    // HW_REDUCED_ACPI: no such registers.
+    if flags & (1 << 4 | 1 << 20) != 0 {
+        return None;
+    }
+    let a = read::<u32>(fadt + 56) as u16;
+    if a == 0 || !acpi_mode(fadt) {
+        return None;
+    }
+    let b = read::<u32>(fadt + 60) as u16;
+    // The enable registers follow the status ones. (Nothing handles the
+    // interrupt, which stays masked; without the bit QEMU does not note
+    // the press.)
+    let half = read::<u8>(fadt + 88) as u16 / 2;
+    for port in [a, b] {
+        if port != 0 && half != 0 {
+            let on = unsafe { super::x86::inw(port + half) };
+            unsafe { super::x86::outw(port + half, on | PWRBTN) };
+        }
+    }
+    Some((a, b))
+}
+
+/// Takes the power button over from the firmware.
+pub fn init_power_button() {
+    let found = *BUTTON.call_once(find_button);
+    crate::info!(
+        "acpi: {}",
+        if found.is_some() {
+            "the power button is ours"
+        } else {
+            "no fixed power button"
+        }
+    );
+}
+
+/// Whether the power button was pressed since the last call. Called from
+/// the timer interrupt.
+pub fn power_button() -> bool {
+    let Some(&Some((a, b))) = BUTTON.get() else {
+        return false;
+    };
+    let mut pressed = false;
+    for port in [a, b] {
+        // Writing the bit back clears it.
+        if port != 0 && unsafe { super::x86::inw(port) } & PWRBTN != 0 {
+            unsafe { super::x86::outw(port, PWRBTN) };
+            pressed = true;
+        }
+    }
+    pressed
+}
+
 /// The sleep type values of `\_S5_` (soft off) from the DSDT's AML:
 /// `Name(_S5_, Package(){a, b, ...})`. Returns (SLP_TYPa, SLP_TYPb).
 fn s5_sleep_types(dsdt: u64) -> Option<(u16, u16)> {
@@ -182,8 +268,6 @@ pub fn power_off() {
         return;
     };
     let flen = read::<SdtHeader>(fadt).length;
-    let smi_cmd = read::<u32>(fadt + 48) as u16;
-    let acpi_enable: u8 = read(fadt + 52);
     let pm1a = read::<u32>(fadt + 64) as u16;
     let pm1b = read::<u32>(fadt + 68) as u16;
     let dsdt = if flen >= 148 && read::<u64>(fadt + 140) != 0 {
@@ -196,15 +280,7 @@ pub fn power_off() {
         return;
     };
     unsafe {
-        // ACPI mode on (SCI_EN), if the firmware left it off.
-        if x86::inw(pm1a) & 1 == 0 && smi_cmd != 0 && acpi_enable != 0 {
-            x86::outb(smi_cmd, acpi_enable);
-            for _ in 0..1_000_000 {
-                if x86::inw(pm1a) & 1 != 0 {
-                    break;
-                }
-            }
-        }
+        acpi_mode(fadt);
         const SLP_EN: u16 = 1 << 13;
         x86::outw(pm1a, (typa << 10) | SLP_EN);
         if pm1b != 0 {

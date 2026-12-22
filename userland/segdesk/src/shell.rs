@@ -55,10 +55,16 @@ impl Desk {
         Rect::new(m.x + m.w - 118, m.y + m.h - MENU_FOOT, 110, MENU_FOOT - 10)
     }
 
-    /// The launcher's theme button, left of Log out.
+    /// The launcher's Sleep button, left of Log out.
+    pub(crate) fn sleep_rect(&self) -> Rect {
+        let r = self.leave_rect();
+        Rect::new(r.x - 88, r.y, 82, r.h)
+    }
+
+    /// The launcher's theme button, left of Sleep.
     pub(crate) fn theme_rect(&self) -> Rect {
         let m = self.menu_rect();
-        Rect::new(m.x + 8, m.y + m.h - MENU_FOOT, 200, MENU_FOOT - 10)
+        Rect::new(m.x + 8, m.y + m.h - MENU_FOOT, 160, MENU_FOOT - 10)
     }
 
     /// The title bar of window `i`, and its close, maximize and minimize
@@ -80,7 +86,10 @@ impl Desk {
         frame.copy_from_slice(&self.wallpaper);
         let mut font = self.font.take();
         let mut bold = self.bold.take();
-        {
+        if let Some(l) = &mut self.lock {
+            let mut cv = Canvas::new(self.w, self.h, &mut frame);
+            l.draw(&mut cv, self.theme, font.as_mut(), bold.as_mut());
+        } else {
             let mut cv = Canvas::new(self.w, self.h, &mut frame);
             for i in 0..self.wins.len() {
                 if !self.wins[i].minimized {
@@ -229,7 +238,8 @@ impl Desk {
                 ..w
             });
         }
-        if self.focus == k {
+        // Behind the lock screen nobody gets the keyboard.
+        if self.focus == k || k.is_some() && self.lock.is_some() {
             return;
         }
         let old = self.focus;
@@ -378,6 +388,8 @@ impl Desk {
                 .map_or(Hover::Nothing, Hover::MenuItem);
             if self.leave_rect().contains(x, y) {
                 h = Hover::MenuLeave;
+            } else if self.sleep_rect().contains(x, y) {
+                h = Hover::MenuSleep;
             } else if self.theme_rect().contains(x, y) {
                 h = Hover::MenuTheme;
             }
@@ -414,6 +426,9 @@ impl Desk {
     pub fn pointer_motion(&mut self, dx: f64, dy: f64) {
         self.px = (self.px + dx).clamp(0.0, (self.w - 1) as f64);
         self.py = (self.py + dy).clamp(0.0, (self.h - 1) as f64);
+        if self.lock.is_some() {
+            return;
+        }
         if let Some(d) = self.drag {
             if let Some(i) = self.win_index(d.key) {
                 let top = if self.decorated(d.key) { TITLE } else { 0 };
@@ -442,6 +457,14 @@ impl Desk {
 
     pub fn pointer_button(&mut self, button: u16, down: bool) {
         let (x, y) = (self.px as i32, self.py as i32);
+        if let Some(l) = &mut self.lock {
+            if down && button == BTN_LEFT {
+                l.click(x, y);
+                self.sleep |= std::mem::take(&mut l.sleep);
+                self.dirty = true;
+            }
+            return;
+        }
         if !down && self.drag.is_some() && button == BTN_LEFT {
             self.drag = None;
             return;
@@ -456,6 +479,10 @@ impl Desk {
                         self.menu_open = false;
                     }
                     Hover::MenuLeave => self.quit = true,
+                    Hover::MenuSleep => {
+                        self.menu_open = false;
+                        self.sleep();
+                    }
                     Hover::MenuTheme => {
                         let t = crate::theme::next(self.theme);
                         let _ = crate::theme::save(t);
@@ -560,6 +587,9 @@ impl Desk {
     }
 
     pub fn pointer_wheel(&mut self, v: i32) {
+        if self.lock.is_some() {
+            return;
+        }
         if let Some(t) = self.ptr_focus {
             let time = self.now_ms();
             let ptrs = self
@@ -598,8 +628,24 @@ impl Desk {
         // The shell's own keys.
         if down {
             let m = self.mods;
-            if code == key::BACKSPACE && m.ctrl && m.alt {
+            if code == key::BACKSPACE
+                && m.ctrl
+                && m.alt
+                && !self.lock.as_ref().is_some_and(|l| l.greeter)
+            {
                 self.quit = true;
+                return;
+            }
+            if code == key::POWER {
+                self.sleep();
+                return;
+            }
+            if let Some(l) = &mut self.lock {
+                l.key(code, m.depressed() | m.locked());
+                self.dirty = true;
+                return;
+            }
+            if code == key::L && m.logo && self.lock_session() {
                 return;
             }
             if self.menu_open {
@@ -638,6 +684,8 @@ impl Desk {
                 }
                 return;
             }
+        } else if self.lock.is_some() {
+            return;
         } else if (code == key::LEFTMETA || code == key::RIGHTMETA)
             && !self.keys_down.iter().any(|&k| k != code as u32)
         {
@@ -681,6 +729,58 @@ impl Desk {
                         .u32(0),
                 );
             }
+        }
+    }
+
+    /// Suspends the machine, the session locked.
+    pub fn sleep(&mut self) {
+        if self.lock.is_none() {
+            self.lock_session();
+        }
+        self.sleep = true;
+        self.dirty = true;
+    }
+
+    /// Covers the session until its user's password is typed. A user
+    /// without one (the live disc's root) has no lock.
+    fn lock_session(&mut self) -> bool {
+        let Some(l) = crate::lock::Lock::session() else {
+            return false;
+        };
+        self.pointer_target(None);
+        self.focus_window(None);
+        self.dismiss_popups();
+        self.keys_down.clear();
+        self.menu_open = false;
+        self.drag = None;
+        println!("segdesk: locked");
+        self.lock = Some(l);
+        self.dirty = true;
+        true
+    }
+
+    /// Moves the lock screen on; true while it waits for an answer.
+    pub fn check_lock(&mut self) -> bool {
+        use crate::lock::Step;
+        match self.lock.as_mut().map(|l| l.step()) {
+            Some(Step::Waiting) => true,
+            Some(Step::Changed) => {
+                self.dirty = true;
+                true
+            }
+            Some(Step::Open) => {
+                println!("segdesk: unlocked");
+                self.lock = None;
+                self.dirty = true;
+                let next = self.wins.iter().rev().find(|w| !w.minimized).map(|w| w.key);
+                self.focus_window(next);
+                false
+            }
+            Some(Step::Chosen) => {
+                self.quit = true;
+                false
+            }
+            _ => false,
         }
     }
 

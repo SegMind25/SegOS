@@ -276,7 +276,7 @@ pub struct Desk {
     pub wallpaper: Vec<u32>,
     pub theme: &'static crate::theme::Theme,
     /// When the saved theme was last read, to see it change.
-    pub theme_stamp: Option<std::time::SystemTime>,
+    pub theme_stamp: crate::theme::Stamp,
     /// The pointer's image must be set again (the theme changed).
     pub cursor_changed: bool,
     pub frame: Vec<u32>,
@@ -286,7 +286,14 @@ pub struct Desk {
     pub children: Vec<Child>,
     pub socket: String,
     pub runtime_dir: String,
+    /// Whose desktop it is, for the launcher.
+    pub user: String,
     pub quit: bool,
+    /// Suspend the machine once what is to be seen afterwards is drawn.
+    pub sleep: bool,
+    /// The login screen, or a locked session's: over everything, and the
+    /// only thing keys and the mouse reach.
+    pub lock: Option<crate::lock::Lock>,
     /// What the pointer is over in the shell (for hover highlights).
     pub hover: Hover,
     pub last_click: Option<(Instant, SKey)>,
@@ -301,6 +308,7 @@ pub enum Hover {
     MenuItem(usize),
     MenuLeave,
     MenuTheme,
+    MenuSleep,
     Close(SKey),
     Maximize(SKey),
     Minimize(SKey),
@@ -342,7 +350,11 @@ impl Desk {
             children: Vec::new(),
             socket: String::new(),
             runtime_dir: String::new(),
+            user: segauth::by_uid("", segauth::caller())
+                .map_or("root".into(), |u| crate::lock::shown(&u).into()),
             quit: false,
+            sleep: false,
+            lock: None,
             hover: Hover::Nothing,
             last_click: None,
             log: false,

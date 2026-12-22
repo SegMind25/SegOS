@@ -4,7 +4,7 @@
 use crate::sys::{self, iow};
 use std::fs::File;
 use std::io::{self, Read};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 
 pub const EV_KEY: u16 = 1;
 pub const EV_REL: u16 = 2;
@@ -12,6 +12,10 @@ pub const REL_X: u16 = 0;
 pub const REL_Y: u16 = 1;
 pub const REL_WHEEL: u16 = 8;
 pub const BTN_LEFT: u16 = 0x110;
+
+/// The environment variable with a session's input devices: their file
+/// descriptors, separated by commas.
+pub const SESSION_FDS: &str = "SEGDESK_INPUT_FDS";
 
 #[derive(Clone, Copy, Debug)]
 pub struct Event {
@@ -36,6 +40,30 @@ impl Devices {
             files.push(f);
         }
         Devices { files }
+    }
+
+    /// The devices a login manager opened for this session, from the
+    /// environment it gave: a user may not open them, and it takes them
+    /// back when the session ends. Programs started later get none.
+    pub fn from_session() -> Option<Devices> {
+        let list = std::env::var(SESSION_FDS).ok()?;
+        let files: Vec<File> = list
+            .split(',')
+            .filter_map(|n| n.parse::<RawFd>().ok())
+            .filter(|&fd| fd > 2 && sys::set_cloexec(fd, true).is_ok())
+            .map(|fd| unsafe { File::from_raw_fd(fd) })
+            .collect();
+        // Nothing else runs yet that could read the environment.
+        unsafe { std::env::remove_var(SESSION_FDS) };
+        (!files.is_empty()).then_some(Devices { files })
+    }
+
+    /// Takes the devices back from whoever still has them open.
+    pub fn revoke(self) {
+        for f in &self.files {
+            // EVIOCREVOKE
+            let _ = sys::ioctl_int(f.as_raw_fd(), iow(b'E', 0x91, 4), 0);
+        }
     }
 
     pub fn fds(&self) -> Vec<RawFd> {
@@ -66,6 +94,7 @@ pub mod key {
     pub const TAB: u16 = 15;
     pub const ENTER: u16 = 28;
     pub const LEFTCTRL: u16 = 29;
+    pub const L: u16 = 38;
     pub const LEFTSHIFT: u16 = 42;
     pub const RIGHTSHIFT: u16 = 54;
     pub const LEFTALT: u16 = 56;
@@ -76,6 +105,7 @@ pub mod key {
     pub const UP: u16 = 103;
     pub const DOWN: u16 = 108;
     pub const BACKSPACE: u16 = 14;
+    pub const POWER: u16 = 116;
     pub const LEFTMETA: u16 = 125;
     pub const RIGHTMETA: u16 = 126;
 }

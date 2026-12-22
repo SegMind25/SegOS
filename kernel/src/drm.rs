@@ -445,6 +445,45 @@ fn cursor_to_gpu(
     let _ = gpu.set_cursor(Some(&argb), x, y);
 }
 
+/// The console's picture, kept while the screen is dark.
+static DARK: Mutex<Option<Vec<u8>>> = Mutex::new(None);
+
+/// Makes the screen dark for a suspend, or shows again what it showed. A
+/// firmware framebuffer cannot be turned off, only black.
+pub fn blank(on: bool) {
+    let sc = SCANOUT.lock();
+    let picture = sc.as_ref().map(|(_, fb)| fb);
+    if let Some(gpu) = GPU.get() {
+        if on {
+            let _ = gpu.blank();
+        } else if let Some(fb) = picture {
+            show(fb);
+        } else {
+            let _ = gpu.show_console();
+        }
+        return;
+    }
+    let Some(s) = SCREEN.get() else { return };
+    let len = s.pitch as usize * s.height as usize;
+    let screen = unsafe { core::slice::from_raw_parts_mut(phys_to_virt(s.base), len) };
+    if on {
+        if picture.is_none() {
+            let mut copy = Vec::new();
+            if copy.try_reserve_exact(len).is_err() {
+                return;
+            }
+            copy.extend_from_slice(screen);
+            *DARK.lock() = Some(copy);
+        }
+        screen.fill(0);
+    } else if let Some(fb) = picture {
+        show(fb);
+        blend_cursor();
+    } else if let Some(copy) = DARK.lock().take() {
+        screen.copy_from_slice(&copy);
+    }
+}
+
 fn set_scanout(file: u64, fb: Option<Arc<Fb>>) {
     let mut sc = SCANOUT.lock();
     match fb {

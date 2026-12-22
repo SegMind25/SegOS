@@ -61,7 +61,7 @@ pub fn bevel(cv: &mut Canvas, r: Rect, face: u32, sunken: bool) {
 }
 
 /// A square icon with an initial, for a program called `name`.
-fn icon(cv: &mut Canvas, t: &Theme, f: &mut Font, cx: i32, cy: i32, size: i32, name: &str) {
+pub fn icon(cv: &mut Canvas, t: &Theme, f: &mut Font, cx: i32, cy: i32, size: i32, name: &str) {
     let ini = initial(name);
     let px = if t.pixel {
         13
@@ -89,7 +89,7 @@ fn icon(cv: &mut Canvas, t: &Theme, f: &mut Font, cx: i32, cy: i32, size: i32, n
 }
 
 /// The SegOS mark: a ring with a slash of light, smooth or in pixels.
-fn mark(cv: &mut Canvas, t: &Theme, cx: i32, cy: i32, behind: u32) {
+pub fn mark(cv: &mut Canvas, t: &Theme, cx: i32, cy: i32, behind: u32) {
     if t.pixel {
         // An 11x11 pixel ring, each art pixel 3 screen pixels.
         let k = 3;
@@ -415,18 +415,20 @@ impl Desk {
         }
         let mut font = font;
         if let Some(f) = bold {
+            let first = self.user.chars().next().unwrap_or('?');
+            let first = first.to_uppercase().to_string();
             if t.pixel {
                 let r = Rect::new(m.x + 18, m.y + 14, 34, 34);
                 outline(cv, r.grow(P), P, rgb(P_INK));
                 bevel(cv, r, t.accent, false);
-                let rw = f.width("R", 13);
-                cv.text(f, 13, r.x + 17 - rw / 2, r.y + 24, "R", rgb(P_WHITE));
+                let rw = f.width(&first, 13);
+                cv.text(f, 13, r.x + 17 - rw / 2, r.y + 24, &first, rgb(P_WHITE));
             } else {
                 cv.circle(m.x as f32 + 36.0, m.y as f32 + 32.0, 20.0, rgb(t.accent));
-                let rw = f.width("R", 18);
-                cv.text(f, 18, m.x + 36 - rw / 2, m.y + 39, "R", rgb(0xff_ff_ff));
+                let rw = f.width(&first, 18);
+                cv.text(f, 18, m.x + 36 - rw / 2, m.y + 39, &first, rgb(0xff_ff_ff));
             }
-            cv.text(f, 15, m.x + 68, m.y + 29, "root", rgb(t.text));
+            cv.text_fit(f, 15, m.x + 68, m.y + 29, &self.user, m.w - 80, rgb(t.text));
         }
         if let Some(f) = font.as_deref_mut() {
             cv.text(f, 11, m.x + 68, m.y + 47, "SegOS desktop", rgb(t.dim));
@@ -493,6 +495,28 @@ impl Desk {
                 cv.circle(x as f32, y as f32, 4.0, rgb(*c));
             }
         }
+        // The sleep button: a moon.
+        let sr = self.sleep_rect();
+        let over = self.hover == Hover::MenuSleep;
+        let back = if t.pixel {
+            if over {
+                bevel(cv, sr, t.title.0, false);
+            }
+            rgb(if over { t.title.0 } else { t.menu })
+        } else {
+            if over {
+                cv.round_rect(sr, 8, rgba(t.accent, 70));
+            }
+            rgb(t.menu)
+        };
+        let (mx, my) = (sr.x + 16, sr.y + sr.h / 2);
+        if t.pixel {
+            cv.fill(Rect::new(mx - 6, my - 6, 12, 12), rgb(t.text));
+            cv.fill(Rect::new(mx - 2, my - 6, 8, 8), back);
+        } else {
+            cv.circle(mx as f32, my as f32, 7.0, rgb(t.text));
+            cv.circle(mx as f32 + 3.0, my as f32 - 2.0, 6.0, back);
+        }
         // The leave button.
         let lr = self.leave_rect();
         let leave = self.hover == Hover::MenuLeave;
@@ -536,6 +560,8 @@ impl Desk {
                 tr.w - 50,
                 rgb(t.text),
             );
+            let y = sr.y + sr.h / 2 + base;
+            cv.text(f, 12, sr.x + 30, y, "Sleep", rgb(t.text));
             cv.text(
                 f,
                 12,

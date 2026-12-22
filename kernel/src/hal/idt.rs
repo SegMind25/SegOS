@@ -261,6 +261,7 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
             cpu.ticks
                 .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
             super::apic::retune(cpu.index as usize);
+            crate::cpufreq::tick(cpu);
             if cpu.index == 0 {
                 crate::time::tick();
             }
@@ -270,6 +271,7 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
             super::tlb::answer();
             super::apic::eoi();
         }
+        v if v == super::apic::WAKE_VECTOR as u64 => super::apic::eoi(),
         v if v == crate::drivers::KEYBOARD_VECTOR as u64 => {
             crate::drivers::ps2kbd::irq();
             super::apic::eoi();
@@ -299,6 +301,7 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
 /// signals (with interrupts on: it may touch user memory or sleep).
 fn return_to_user(frame: &mut TrapFrame) {
     x86::enable_interrupts();
+    crate::power::on_return_to_user();
     crate::fs::cgroup::on_return_to_user();
     x86::disable_interrupts();
     if crate::proc::signal::pending() {

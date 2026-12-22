@@ -23,20 +23,39 @@ static REALTIME_BOOT: AtomicU64 = AtomicU64::new(0);
 
 pub const NS_PER_SEC: u64 = 1_000_000_000;
 
+/// What the monotonic clock leaves out: the time spent suspended.
+static SLEPT: AtomicU64 = AtomicU64::new(0);
+/// The monotonic time while suspended (it stands still); 0 otherwise.
+static FROZEN_AT: AtomicU64 = AtomicU64::new(0);
+
 /// Sleeping threads and when to wake them (a list: there are few).
-static TIMERS: SpinLock<Vec<(u64, Arc<Task>)>> = SpinLock::new(Vec::new());
+static TIMERS: SpinLock<Vec<Timer>> = SpinLock::new(Vec::new());
+
+struct Timer {
+    deadline: u64,
+    /// On the clock that goes on in suspend.
+    boot: bool,
+    task: Arc<Task>,
+}
+
+static POLLS: AtomicU64 = AtomicU64::new(0);
 
 /// Called by the bootstrap CPU's timer interrupt.
 pub fn tick() {
     TICKS.fetch_add(NS_PER_SEC / crate::hal::apic::tick_hz(), Ordering::Relaxed);
-    let now = monotonic_ns();
+    let (now, boot) = (monotonic_ns(), boot_ns());
+    // About ten times a second, whatever the rate.
+    let polls = boot / (NS_PER_SEC / 10);
+    if POLLS.swap(polls, Ordering::Relaxed) != polls {
+        crate::power::poll();
+    }
     let mut due = Vec::new();
     {
         let mut timers = TIMERS.lock();
         let mut i = 0;
         while i < timers.len() {
-            if timers[i].0 <= now {
-                due.push(timers.swap_remove(i).1);
+            if timers[i].deadline <= if timers[i].boot { boot } else { now } {
+                due.push(timers.swap_remove(i).task);
             } else {
                 i += 1;
             }
@@ -50,9 +69,17 @@ pub fn tick() {
 /// Wakes the calling thread at `deadline` (monotonic ns) if it is asleep
 /// then; the caller sleeps on some wait queue meanwhile.
 pub fn wake_at(deadline: u64) -> TimerGuard {
-    let me = crate::task::current();
-    TIMERS.lock().push((deadline, me.clone()));
-    TimerGuard(me)
+    set_timer(deadline, false)
+}
+
+fn set_timer(deadline: u64, boot: bool) -> TimerGuard {
+    let task = crate::task::current();
+    TIMERS.lock().push(Timer {
+        deadline,
+        boot,
+        task: task.clone(),
+    });
+    TimerGuard(task)
 }
 
 /// Removes the timer `wake_at` set, if it has not fired.
@@ -60,7 +87,7 @@ pub struct TimerGuard(Arc<Task>);
 
 impl Drop for TimerGuard {
     fn drop(&mut self) {
-        TIMERS.lock().retain(|(_, t)| !Arc::ptr_eq(t, &self.0));
+        TIMERS.lock().retain(|t| !Arc::ptr_eq(&t.task, &self.0));
     }
 }
 
@@ -87,8 +114,29 @@ pub(crate) fn set_tsc_hz(hz: u64, now: u64) {
     REALTIME_BOOT.store(crate::hal::rtc::unix_time(), Ordering::Relaxed);
 }
 
-/// Nanoseconds since the clock was calibrated (early in boot).
+/// Nanoseconds since the clock was calibrated (early in boot), without
+/// the time spent suspended.
 pub fn monotonic_ns() -> u64 {
+    match FROZEN_AT.load(Ordering::Acquire) {
+        0 => boot_ns().saturating_sub(SLEPT.load(Ordering::Acquire)),
+        t => t,
+    }
+}
+
+/// Stops the monotonic clock, for a suspend.
+pub fn freeze() {
+    FROZEN_AT.store(monotonic_ns().max(1), Ordering::Release);
+}
+
+/// Lets it go on from where it stopped.
+pub fn thaw() {
+    let at = FROZEN_AT.load(Ordering::Relaxed);
+    SLEPT.store(boot_ns().saturating_sub(at), Ordering::Release);
+    FROZEN_AT.store(0, Ordering::Release);
+}
+
+/// Nanoseconds since the clock was calibrated, the time suspended too.
+pub fn boot_ns() -> u64 {
     let hz = TSC_HZ.load(Ordering::Relaxed);
     if hz == 0 {
         return TICKS.load(Ordering::Relaxed);
@@ -99,7 +147,7 @@ pub fn monotonic_ns() -> u64 {
 
 /// Nanoseconds since 1970-01-01 UTC.
 pub fn realtime_ns() -> u64 {
-    REALTIME_BOOT.load(Ordering::Relaxed) * NS_PER_SEC + monotonic_ns()
+    REALTIME_BOOT.load(Ordering::Relaxed) * NS_PER_SEC + boot_ns()
 }
 
 pub fn uptime_ms() -> u64 {
@@ -116,6 +164,15 @@ pub fn sleep_ms(ms: u64) {
 }
 
 /// Sleeps at least `ns` nanoseconds (to the next timer tick after it).
+/// The kernel's own threads (the one that reads the USB keyboard, say) go
+/// on doing so while the machine is suspended.
 pub fn sleep_ns(ns: u64) {
+    if crate::task::current().user().is_none() {
+        static NOBODY: WaitQueue = WaitQueue::new();
+        let deadline = boot_ns().saturating_add(ns);
+        let _timer = set_timer(deadline, true);
+        NOBODY.wait_until(|| boot_ns() >= deadline);
+        return;
+    }
     let _ = sleep_until(monotonic_ns().saturating_add(ns), false);
 }

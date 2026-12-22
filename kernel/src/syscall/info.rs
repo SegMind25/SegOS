@@ -78,9 +78,8 @@ const CLOCK_BOOTTIME: u32 = 7;
 fn now(ctx: &Ctx, clock: u32) -> KResult<u64> {
     match clock {
         CLOCK_REALTIME | CLOCK_REALTIME_COARSE => Ok(time::realtime_ns()),
-        CLOCK_MONOTONIC | CLOCK_MONOTONIC_RAW | CLOCK_MONOTONIC_COARSE | CLOCK_BOOTTIME => {
-            Ok(time::monotonic_ns())
-        }
+        CLOCK_MONOTONIC | CLOCK_MONOTONIC_RAW | CLOCK_MONOTONIC_COARSE => Ok(time::monotonic_ns()),
+        CLOCK_BOOTTIME => Ok(time::boot_ns()),
         CLOCK_PROCESS_CPUTIME_ID => Ok(ctx.process().cpu_time_ns()),
         CLOCK_THREAD_CPUTIME_ID => Ok(ctx.thread().cpu_time_ns()),
         _ => Err(Errno::EINVAL),

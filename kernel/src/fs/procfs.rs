@@ -701,7 +701,7 @@ fn meminfo() -> String {
 }
 
 fn uptime() -> String {
-    let ms = crate::time::monotonic_ns() / 1_000_000;
+    let ms = crate::time::boot_ns() / 1_000_000;
     let idle = ms * crate::hal::percpu::count() as u64;
     format!(
         "{}.{:02} {}.{:02}\n",
@@ -776,6 +776,7 @@ fn cpuinfo() -> String {
     let mhz = crate::time::tsc_hz() / 1_000_000;
     let mut s = String::new();
     for cpu in 0..crate::hal::percpu::count() {
+        let mhz = crate::cpufreq::current_khz(cpu).map_or(mhz, |k| k as u64 / 1000);
         let _ = write!(
             s,
             "processor\t: {cpu}\nvendor_id\t: {vendor}\nmodel name\t: {}\ncpu MHz\t\t: {mhz}.000\n\
@@ -789,7 +790,7 @@ fn cpuinfo() -> String {
 
 fn stat() -> String {
     let jiffies = crate::time::monotonic_ns() / 10_000_000;
-    let boot = (crate::time::realtime_ns() - crate::time::monotonic_ns()) / crate::time::NS_PER_SEC;
+    let boot = (crate::time::realtime_ns() - crate::time::boot_ns()) / crate::time::NS_PER_SEC;
     let mut s = format!("cpu  0 0 0 {jiffies} 0 0 0 0 0 0\n");
     for cpu in 0..crate::hal::percpu::count() {
         let _ = writeln!(s, "cpu{cpu} 0 0 0 {jiffies} 0 0 0 0 0 0");

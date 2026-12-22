@@ -20,7 +20,7 @@ use crate::task::wait::WaitQueue;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 // c_iflag
 const ISTRIP: u32 = 0o40;
@@ -169,6 +169,9 @@ pub struct PtyState {
     /// Open slave files, and whether one ever was opened.
     slaves: AtomicU32,
     slave_seen: AtomicBool,
+    /// The slave's owner (uid << 32 | gid: who opened the master) and mode.
+    pub owner: AtomicU64,
+    pub perm: AtomicU32,
 }
 
 /// Output a pty holds before slave writers wait for the master to read.
@@ -191,6 +194,7 @@ pub fn init() {
 
 impl PtyState {
     pub fn new(index: u32) -> Self {
+        let (uid, gid) = crate::fs::perm::fs_ids();
         Self {
             index,
             out: SpinLock::new(VecDeque::new()),
@@ -199,6 +203,8 @@ impl PtyState {
             master_open: AtomicBool::new(true),
             slaves: AtomicU32::new(0),
             slave_seen: AtomicBool::new(false),
+            owner: AtomicU64::new((uid as u64) << 32 | gid as u64),
+            perm: AtomicU32::new(0o620),
         }
     }
 

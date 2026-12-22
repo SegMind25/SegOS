@@ -12,13 +12,23 @@ if [ -d /run ]; then
 	printf 'I:1\nE:ID_SEAT=seat0\nG:seat\nG:master-of-seat\nQ:seat\nQ:master-of-seat\n' > /run/udev/data/c226:0
 fi
 [ -r /etc/hostname ] && hostname "$(cat /etc/hostname)" 2>/dev/null
-# The live disc starts the desktop with the installer; an installed
-# system starts the desktop (the console keeps a shell either way).
-if [ -e /etc/segos-live ] && [ ! -e /etc/segos-installed ] && [ -e /dev/dri/card0 ]; then
-	segdesk --run seginstall > /tmp/segdesk.log 2>&1 &
-elif [ -e /etc/segos-desktop ] && [ -e /dev/dri/card0 ]; then
+# The live disc starts the desktop with the installer, and the console has
+# a root shell. An installed system asks who it is on both.
+if [ -e /etc/segos-installed ]; then
 	[ -e /etc/segos-gaming ] && segos-gamemode on > /dev/null 2>&1
-	segdesk > /tmp/segdesk.log 2>&1 &
+	if [ -e /etc/segos-desktop ] && [ -e /dev/dri/card0 ]; then
+		while true; do
+			segdesk --greeter >> /run/segdesk.log 2>&1
+			sleep 5
+		done &
+	fi
+	# By its path: BusyBox's shell would run its own.
+	while true; do
+		/usr/bin/login
+	done
+fi
+if [ -e /etc/segos-live ] && [ -e /dev/dri/card0 ]; then
+	segdesk --run seginstall > /tmp/segdesk.log 2>&1 &
 fi
 cat /etc/motd
 while true; do

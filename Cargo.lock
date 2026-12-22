@@ -7,6 +7,10 @@ name = "bootinfo"
 version = "0.1.0"
 
 [[package]]
+name = "segauth"
+version = "0.1.0"
+
+[[package]]
 name = "segboot"
 version = "0.1.0"
 dependencies = [
@@ -16,6 +20,9 @@ dependencies = [
 [[package]]
 name = "segdesk"
 version = "0.1.0"
+dependencies = [
+ "segauth",
+]
 
 [[package]]
 name = "segkernel"
