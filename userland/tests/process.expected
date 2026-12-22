@@ -52,9 +52,16 @@ ok   kill(-getpgrp(), 0) == 0
 ok   kill(999999, 0) == -1 && errno == ESRCH
 # process_vm_readv and process_vm_writev
 ok   pipe(addr_pipe) == 0 && pipe(go_pipe) == 0
+ok   two != MAP_FAILED
 ok   read(addr_pipe[0], &where, sizeof where) == (ssize_t)sizeof where
 ok   process_vm_readv(p, &local, 1, &remote, 1, 0) == (ssize_t)where.len
 ok   strcmp(got, "vm-secret") == 0
+ok   vec != MAP_FAILED
+ok   process_vm_readv(p, &local, 1, vec, 1, 0) == (ssize_t)where.len
+ok   strcmp(got, "vm-secret") == 0
+ok   process_vm_readv(p, &lbig, 1, vec, 1, 0) == 100
+ok   big[0] == 'p' && big[99] == 'p' && big[100] == 0
+ok   process_vm_readv(p, &lbig, 1, vec, 1, 0) == -1 && errno == EFAULT
 ok   process_vm_writev(p, &local, 1, &remote, 1, 0) == (ssize_t)sizeof msg
 ok   write(go_pipe[1], "x", 1) == 1
 ok   waitpid(p, &st, 0) == p && WIFEXITED(st) && WEXITSTATUS(st) == 0

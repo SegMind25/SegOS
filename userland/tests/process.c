@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/uio.h>
 #include <sys/wait.h>
 #include <unistd.h>
@@ -316,8 +317,14 @@ static void vm_copy(void)
 	fflush(stdout);
 	int addr_pipe[2], go_pipe[2];
 	CHECK(pipe(addr_pipe) == 0 && pipe(go_pipe) == 0);
+	/* Two pages; the child unmaps the second. */
+	char *two = mmap(NULL, 8192, PROT_READ | PROT_WRITE,
+			 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(two != MAP_FAILED);
+	memset(two, 'p', 8192);
 	pid_t p = fork();
 	if (p == 0) {
+		munmap(two + 4096, 4096);
 		close(addr_pipe[0]);
 		close(go_pipe[1]);
 		char buf[32] = "vm-secret";
@@ -347,6 +354,30 @@ static void vm_copy(void)
 	CHECK(process_vm_readv(p, &local, 1, &remote, 1, 0) ==
 	      (ssize_t)where.len);
 	CHECK(strcmp(got, "vm-secret") == 0);
+
+	/* Both vectors are the caller's: this one is at an address the
+	 * child has not mapped. */
+	struct iovec *vec = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+				 MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	CHECK(vec != MAP_FAILED);
+	vec[0] = remote;
+	memset(got, 0, sizeof got);
+	CHECK(process_vm_readv(p, &local, 1, vec, 1, 0) ==
+	      (ssize_t)where.len);
+	CHECK(strcmp(got, "vm-secret") == 0);
+
+	/* A copy that reaches an unmapped page stops there. */
+	static char big[8192];
+	struct iovec lbig = {big, 200};
+	vec[0].iov_base = two + 4096 - 100;
+	vec[0].iov_len = 200;
+	CHECK(process_vm_readv(p, &lbig, 1, vec, 1, 0) == 100);
+	CHECK(big[0] == 'p' && big[99] == 'p' && big[100] == 0);
+	vec[0].iov_base = two + 4096;
+	CHECK(process_vm_readv(p, &lbig, 1, vec, 1, 0) == -1 &&
+	      errno == EFAULT);
+	munmap(vec, 4096);
+	munmap(two, 8192);
 
 	char msg[] = "vm-written";
 	local.iov_base = msg;

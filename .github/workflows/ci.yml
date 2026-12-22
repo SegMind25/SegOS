@@ -68,7 +68,10 @@ jobs:
     runs-on: ubuntu-24.04
     container:
       image: artixlinux/artixlinux:base-devel
-      options: --device /dev/kvm
+      # Privileged: the conformance tests run on this Linux first, and they
+      # create user namespaces, mount and set host names, which Docker's
+      # default seccomp and AppArmor profiles refuse.
+      options: --privileged --device /dev/kvm
     env:
       OVMF: /usr/share/edk2/x64/OVMF.fd
       # The glibc layer and its Firefox demo are Ubuntu packages.

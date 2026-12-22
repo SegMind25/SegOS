@@ -26,9 +26,7 @@ pub fn exit_group(ctx: &Ctx, code: i32) -> KResult<u64> {
 }
 
 const IOV_MAX: u64 = 1024;
-/// Biggest piece copied per step, so a huge vector does not need a huge
-/// kernel buffer.
-const VM_CHUNK: usize = 64 * 1024;
+const PAGE: u64 = 4096;
 
 fn read_iovs(mm: &AddressSpace, iov: u64, count: u64) -> KResult<Vec<Iovec>> {
     if count > IOV_MAX {
@@ -47,8 +45,10 @@ fn read_iovs(mm: &AddressSpace, iov: u64, count: u64) -> KResult<Vec<Iovec>> {
 
 /// `process_vm_readv` (`write: false`) and `process_vm_writev`
 /// (`write: true`): copy between the caller's memory and another
-/// process's. Linux's permission check is ptrace's attach check; pid 0
-/// means the caller.
+/// process's. Both vectors are in the caller's memory; `pid` may name any
+/// thread. A copy that runs into a bad page returns what it did before it.
+/// Linux's permission check is ptrace's attach check; pid 0 means the
+/// caller.
 pub fn process_vm(
     ctx: &Ctx,
     pid: i32,
@@ -68,7 +68,13 @@ pub fn process_vm(
     let target = if pid == 0 {
         ctx.process().clone()
     } else {
-        proc::lookup_in(ctx.process(), pid as u32).ok_or(Errno::ESRCH)?
+        let me = ctx.process();
+        me.pid_ns
+            .kid(pid as u32)
+            .and_then(proc::find_thread)
+            .and_then(|t| t.user().map(|u| u.process.clone()))
+            .or_else(|| proc::lookup_in(me, pid as u32))
+            .ok_or(Errno::ESRCH)?
     };
     if pid != 0 && !proc::ptrace::may_trace(ctx.thread(), &target) {
         return Err(Errno::EPERM);
@@ -78,11 +84,11 @@ pub fn process_vm(
         .and_then(|t| t.user().and_then(|u| u.try_mm()))
         .ok_or(Errno::ESRCH)?;
     let local = read_iovs(ctx.mm(), local_iov, liovcnt)?;
-    let remote = read_iovs(&remote_mm, remote_iov, riovcnt)?;
+    let remote = read_iovs(ctx.mm(), remote_iov, riovcnt)?;
     let (mut li, mut ri) = (0usize, 0usize);
     let (mut loff, mut roff) = (0u64, 0u64);
     let mut total = 0u64;
-    let mut buf = vec![0u8; VM_CHUNK];
+    let mut buf = vec![0u8; PAGE as usize];
     while li < local.len() && ri < remote.len() {
         let l = local[li];
         let r = remote[ri];
@@ -96,9 +102,14 @@ pub fn process_vm(
             roff = 0;
             continue;
         }
-        let n = (l.len - loff).min(r.len - roff).min(buf.len() as u64) as usize;
-        let laddr = l.base.checked_add(loff).ok_or(Errno::EFAULT)?;
-        let raddr = r.base.checked_add(roff).ok_or(Errno::EFAULT)?;
+        let laddr = l.base.wrapping_add(loff);
+        let raddr = r.base.wrapping_add(roff);
+        // One page of each side at most, so what comes before a bad page
+        // is copied and counted.
+        let n = (l.len - loff)
+            .min(r.len - roff)
+            .min(PAGE - laddr % PAGE)
+            .min(PAGE - raddr % PAGE) as usize;
         let res = if write {
             match ctx.mm().copy_from(laddr, &mut buf[..n]) {
                 Ok(()) => remote_mm.copy_to(raddr, &buf[..n]),
