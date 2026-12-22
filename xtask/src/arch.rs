@@ -375,6 +375,17 @@ fn owners(tarball: &Path) -> Result<Vec<Owner>, String> {
     Ok(out)
 }
 
+/// The session knows the disk by its `/version`, which not every bootstrap
+/// has inside its root.
+fn write_version(tree: &Path) -> Result<(), String> {
+    let file = tree.join("version");
+    if file.exists() {
+        return Ok(());
+    }
+    println!("xtask: the Arch bootstrap has no /version: writing {BOOTSTRAP}");
+    std::fs::write(&file, format!("{BOOTSTRAP}\n")).map_err(|e| format!("{}: {e}", file.display()))
+}
+
 /// What the guest needs in the tree: the mirror on the build machine, its
 /// certificate, and the build machine's name.
 fn configure(tree: &Path, ca: &[u8]) -> Result<(), String> {
@@ -648,6 +659,7 @@ pub fn prepare(www: &Path, ca: &[u8]) -> Result<Option<Arch>, String> {
     }
     let tree = root().join("target/arch/tree");
     extract(&tarball, &tree)?;
+    write_version(&tree)?;
     configure(&tree, ca)?;
     let repo = match mirror_repo(&tree) {
         Ok(r) => r,
@@ -729,7 +741,7 @@ pub fn steps(a: &Arch) -> Vec<(String, String, u64)> {
     let mut s = vec![
         (
             format!(
-                "mkdir -p {m} && mount -t ext4 /dev/vdb {m} && for d in proc sys dev; do mount --bind /$d {m}/$d; done && mount -t tmpfs tmpfs {m}/tmp && echo ARCH-$(cat {m}/version)"
+                "mkdir -p {m} && mount -t ext4 /dev/vdb {m} && for d in proc sys dev; do mount --bind /$d {m}/$d; done && mount -t tmpfs tmpfs {m}/tmp && echo ARCH-$(cat {m}/version || ls {m})"
             ),
             format!("ARCH-{BOOTSTRAP}"),
             120,
