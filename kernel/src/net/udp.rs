@@ -191,7 +191,7 @@ impl Socket for UdpSocket {
         } else {
             src
         };
-        if data.len() > 1472 {
+        if data.len() > 65507 {
             return Err(Errno::EMSGSIZE);
         }
         send_datagram((src_ip, local.1), dst, data)?;

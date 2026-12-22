@@ -141,6 +141,12 @@ const TESTS: &[(&str, fn())] = &[
         "landlock: rules beneath paths, layers",
         crate::proc::landlock::tests::rules,
     ),
+    ("ip: fragments", crate::net::ip::tests::fragments),
+    ("tcp: 2 MiB over loopback", crate::net::tcp::tests::clean),
+    (
+        "tcp: 2 MiB, twice, with 3% lost and 3% reordered",
+        crate::net::tcp::tests::lossy,
+    ),
 ];
 
 pub fn run(boot: &'static BootInfo) -> ! {

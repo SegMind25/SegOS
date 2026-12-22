@@ -203,6 +203,15 @@ static void udp(void)
 	CHECK(poll(&p, 1, 2000) == 1);
 	CHECK(recv(u1, buf, 3, 0) == 3 && memcmp(buf, "abc", 3) == 0);
 	CHECK(recv(u1, buf, sizeof buf, 0) == 6 && memcmp(buf, "second", 6) == 0);
+	/* Larger than a packet: in fragments, whole again on the other side. */
+	static char big[65507], got[65536];
+	for (size_t i = 0; i < sizeof big; i++)
+		big[i] = i * 7 + (i >> 8);
+	CHECK(send(u2, big, 9000, 0) == 9000 && recv(u1, got, sizeof got, 0) == 9000);
+	CHECK(memcmp(big, got, 9000) == 0);
+	CHECK(send(u2, big, sizeof big, 0) == sizeof big);
+	CHECK(recv(u1, got, sizeof got, 0) == sizeof big && memcmp(big, got, sizeof big) == 0);
+	CHECK(send(u2, got, sizeof big + 1, 0) == -1 && errno == EMSGSIZE);
 	close(u1);
 	close(u2);
 }

@@ -63,4 +63,9 @@ ok   send(u2, "second", 6, 0) == 6
 ok   poll(&p, 1, 2000) == 1
 ok   recv(u1, buf, 3, 0) == 3 && memcmp(buf, "abc", 3) == 0
 ok   recv(u1, buf, sizeof buf, 0) == 6 && memcmp(buf, "second", 6) == 0
+ok   send(u2, big, 9000, 0) == 9000 && recv(u1, got, sizeof got, 0) == 9000
+ok   memcmp(big, got, 9000) == 0
+ok   send(u2, big, sizeof big, 0) == sizeof big
+ok   recv(u1, got, sizeof got, 0) == sizeof big && memcmp(big, got, sizeof big) == 0
+ok   send(u2, got, sizeof big + 1, 0) == -1 && errno == EMSGSIZE
 all checks passed

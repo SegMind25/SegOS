@@ -1,9 +1,9 @@
 //! IPv4 and ICMP: packet input and output, echo replies, and raw ICMP
 //! sockets (`ping`).
 //!
-//! Fragments are not reassembled (dropped), and output sets "don't
-//! fragment": TCP keeps segments within the MTU and UDP datagrams larger
-//! than the MTU fail with EMSGSIZE.
+//! A packet larger than the MTU goes out in fragments, and fragments that
+//! arrive are put together again (for up to [`REASSEMBLY_NS`]). Packets
+//! that fit say "don't fragment"; TCP keeps its segments that small.
 
 use super::iface::{self, Iface};
 use super::socket::*;
@@ -11,7 +11,7 @@ use crate::abi::{Errno, KResult};
 use crate::fs::File;
 use crate::sync::SpinLock;
 use crate::task::wait::WaitQueue;
-use alloc::collections::VecDeque;
+use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU16, AtomicU64, Ordering};
@@ -44,22 +44,137 @@ static ID: AtomicU16 = AtomicU16::new(1);
 
 /// Wraps `payload` in an IPv4 header and sends it.
 pub fn output(src: u32, dst: u32, proto: u8, payload: &[u8]) -> KResult<()> {
-    let len = 20 + payload.len();
-    if len > 1500 {
+    const DONT_FRAGMENT: u16 = 0x4000;
+    if payload.len() > 65535 - 20 {
         return Err(Errno::EMSGSIZE);
     }
+    let id = ID.fetch_add(1, Ordering::Relaxed);
+    if payload.len() <= MTU - 20 {
+        return send_part(src, dst, proto, id, DONT_FRAGMENT, payload);
+    }
+    let piece = (MTU - 20) & !7;
+    let mut off = 0;
+    while off < payload.len() {
+        let end = (off + piece).min(payload.len());
+        let more = if end < payload.len() {
+            MORE_FRAGMENTS
+        } else {
+            0
+        };
+        send_part(
+            src,
+            dst,
+            proto,
+            id,
+            more | (off / 8) as u16,
+            &payload[off..end],
+        )?;
+        off = end;
+    }
+    Ok(())
+}
+
+const MTU: usize = 1500;
+const MORE_FRAGMENTS: u16 = 0x2000;
+
+fn send_part(src: u32, dst: u32, proto: u8, id: u16, frag: u16, payload: &[u8]) -> KResult<()> {
+    let len = 20 + payload.len();
     let mut p = Vec::with_capacity(len);
     p.extend_from_slice(&[0x45, 0]);
     p.extend_from_slice(&(len as u16).to_be_bytes());
-    p.extend_from_slice(&ID.fetch_add(1, Ordering::Relaxed).to_be_bytes());
-    p.extend_from_slice(&0x4000u16.to_be_bytes()); // don't fragment
+    p.extend_from_slice(&id.to_be_bytes());
+    p.extend_from_slice(&frag.to_be_bytes());
     p.extend_from_slice(&[64, proto, 0, 0]);
     p.extend_from_slice(&src.to_be_bytes());
     p.extend_from_slice(&dst.to_be_bytes());
     let c = checksum(&p, 0);
     p[10..12].copy_from_slice(&c.to_be_bytes());
     p.extend_from_slice(payload);
+    #[cfg(feature = "ktest")]
+    if tests::disturb(dst, &p) {
+        return Ok(());
+    }
     iface::send_ip(dst, p)
+}
+
+/// How long the rest of a packet may take.
+pub const REASSEMBLY_NS: u64 = 30_000_000_000;
+/// Bytes all incomplete packets may hold.
+const REASSEMBLY_MAX: usize = 1 << 20;
+
+/// A packet of which some fragments are here.
+struct Partial {
+    since: u64,
+    /// Offset and bytes: in order, never overlapping.
+    parts: BTreeMap<usize, Vec<u8>>,
+    /// The length of the whole, once the last fragment came.
+    total: Option<usize>,
+    /// The first fragment's header (as a packet of its own).
+    header: Vec<u8>,
+}
+
+type PacketId = (u32, u32, u8, u16);
+static PARTIAL: SpinLock<BTreeMap<PacketId, Partial>> = SpinLock::new(BTreeMap::new());
+
+/// Takes a fragment; returns the whole packet with the last missing one.
+fn reassemble(p: &[u8], ihl: usize, frag: u16) -> Option<Vec<u8>> {
+    let now = crate::time::monotonic_ns();
+    let word = |i: usize| u32::from_be_bytes([p[i], p[i + 1], p[i + 2], p[i + 3]]);
+    let key = (word(12), word(16), p[9], u16::from_be_bytes([p[4], p[5]]));
+    let off = (frag & 0x1fff) as usize * 8;
+    let data = &p[ihl..];
+    let more = frag & MORE_FRAGMENTS != 0;
+    let end = off + data.len();
+    if data.is_empty() || (more && !data.len().is_multiple_of(8)) || end > 65535 - 20 {
+        return None;
+    }
+    let mut all = PARTIAL.lock();
+    all.retain(|_, q| now.saturating_sub(q.since) < REASSEMBLY_NS);
+    let held: usize = all
+        .values()
+        .flat_map(|q| q.parts.values().map(|d| d.len()))
+        .sum();
+    if held + data.len() > REASSEMBLY_MAX {
+        return None;
+    }
+    let q = all.entry(key).or_insert_with(|| Partial {
+        since: now,
+        parts: BTreeMap::new(),
+        total: None,
+        header: Vec::new(),
+    });
+    let last = q.parts.range(..end).next_back();
+    if let Some((&o, d)) = last
+        && o + d.len() > off
+    {
+        // A duplicate; or one that disagrees, and the packet is not to be
+        // trusted (RFC 5722 has it dropped for IPv6, Linux for both).
+        if o != off || d.len() != data.len() {
+            all.remove(&key);
+        }
+        return None;
+    }
+    if !more {
+        q.total = Some(end);
+    }
+    if off == 0 {
+        q.header = p[..ihl].to_vec();
+    }
+    q.parts.insert(off, data.to_vec());
+    let have: usize = q.parts.values().map(|d| d.len()).sum();
+    if q.total != Some(have) {
+        return None;
+    }
+    let q = all.remove(&key)?;
+    let mut whole = q.header;
+    let len = whole.len() + have;
+    whole[2..4].copy_from_slice(&u16::try_from(len).ok()?.to_be_bytes());
+    whole[6..8].fill(0);
+    whole[10..12].fill(0);
+    let c = checksum(&whole, 0);
+    whole[10..12].copy_from_slice(&c.to_be_bytes());
+    whole.extend(q.parts.into_values().flatten());
+    Some(whole)
 }
 
 /// A received IPv4 packet (header included).
@@ -74,9 +189,6 @@ pub fn input(f: &Arc<Iface>, p: &[u8]) {
     }
     let p = &p[..total];
     let frag = u16::from_be_bytes([p[6], p[7]]);
-    if frag & 0x3fff != 0 {
-        return; // a fragment: not reassembled
-    }
     let src = u32::from_be_bytes(p[12..16].try_into().unwrap());
     let dst = u32::from_be_bytes(p[16..20].try_into().unwrap());
     let ours = iface::is_local(dst)
@@ -86,6 +198,17 @@ pub fn input(f: &Arc<Iface>, p: &[u8]) {
             .is_none_or(|(ip, pr)| dst == ip | !iface::mask(pr));
     if !ours {
         return;
+    }
+    let whole;
+    let mut p = p;
+    let mut ihl = ihl;
+    if frag & 0x3fff != 0 {
+        let Some(w) = reassemble(p, ihl, frag) else {
+            return;
+        };
+        whole = w;
+        p = &whole;
+        ihl = (p[0] & 0xf) as usize * 4;
     }
     let body = &p[ihl..];
     match p[9] {
@@ -272,5 +395,84 @@ impl Socket for IcmpSocket {
     }
     fn as_any(&self) -> &dyn core::any::Any {
         self
+    }
+}
+
+/// A bad network for the kernel tests.
+#[cfg(feature = "ktest")]
+pub mod tests {
+    use super::*;
+    use core::sync::atomic::AtomicU32;
+
+    /// Of every 1000 packets, how many are lost, and how many arrive
+    /// after the one sent next.
+    pub static LOSE: AtomicU32 = AtomicU32::new(0);
+    pub static DELAY: AtomicU32 = AtomicU32::new(0);
+    static RANDOM: AtomicU32 = AtomicU32::new(1);
+    static HELD: SpinLock<Option<(u32, Vec<u8>)>> = SpinLock::new(None);
+
+    /// Whether the packet was taken care of (lost or held back).
+    pub fn disturb(dst: u32, p: &[u8]) -> bool {
+        let (lose, delay) = (LOSE.load(Ordering::Relaxed), DELAY.load(Ordering::Relaxed));
+        if lose + delay == 0 {
+            return false;
+        }
+        let next = |x: u32| x.wrapping_mul(1_103_515_245).wrapping_add(12345);
+        let r = RANDOM
+            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |x| Some(next(x)))
+            .unwrap_or(0);
+        let r = (r >> 8) % 1000;
+        if r < lose {
+            return true;
+        }
+        let held = HELD.lock().take();
+        if r < lose + delay && held.is_none() {
+            *HELD.lock() = Some((dst, p.to_vec()));
+            return true;
+        }
+        if let Some((d, q)) = held {
+            let _ = iface::send_ip(dst, p.to_vec());
+            let _ = iface::send_ip(d, q);
+            return true;
+        }
+        false
+    }
+
+    pub fn calm() {
+        LOSE.store(0, Ordering::Relaxed);
+        DELAY.store(0, Ordering::Relaxed);
+        if let Some((d, q)) = HELD.lock().take() {
+            let _ = iface::send_ip(d, q);
+        }
+    }
+
+    /// Fragments: out of order, twice, disagreeing, incomplete.
+    pub fn fragments() {
+        let part = |id: u16, off: usize, more: bool, data: &[u8]| {
+            let mut p = alloc::vec![0u8; 20];
+            p[0] = 0x45;
+            p[4..6].copy_from_slice(&id.to_be_bytes());
+            p[9] = PROTO_UDP;
+            p[12..16].copy_from_slice(&[10, 0, 0, 1]);
+            p[16..20].copy_from_slice(&[10, 0, 0, 2]);
+            p.extend_from_slice(data);
+            let frag = (off / 8) as u16 | if more { MORE_FRAGMENTS } else { 0 };
+            reassemble(&p, 20, frag)
+        };
+        assert!(part(1, 16, false, b"end").is_none());
+        assert!(part(1, 8, true, b"BBBBBBBB").is_none());
+        assert!(part(1, 8, true, b"BBBBBBBB").is_none());
+        let whole = part(1, 0, true, b"AAAAAAAA").unwrap();
+        assert_eq!(&whole[20..], b"AAAAAAAABBBBBBBBend");
+        assert_eq!(u16::from_be_bytes([whole[2], whole[3]]), 39);
+        assert_eq!(checksum(&whole[..20], 0), 0);
+        // Overlapping: the packet is dropped, its rest goes nowhere.
+        assert!(part(2, 0, true, b"AAAAAAAAAAAAAAAA").is_none());
+        assert!(part(2, 8, true, b"BBBBBBBBBBBBBBBB").is_none());
+        assert!(part(2, 24, false, b"end").is_none());
+        // Not a multiple of eight, and past the largest packet.
+        assert!(part(3, 0, true, b"AAAA").is_none());
+        assert!(part(4, 65528, false, b"AAAAAAAA").is_none());
+        PARTIAL.lock().clear();
     }
 }

@@ -5,10 +5,14 @@
 //! The network thread feeds it segments ([`input`]) and runs its timers
 //! ([`tick`]); the socket calls (`inet.rs`) read and write its buffers.
 //!
-//! Kept simple where the networks SegOS runs on allow it: no window
-//! scaling (64 KiB windows), no SACK, segments arriving out of order are
-//! dropped (and the sender retransmits), go-back-N retransmission with an
-//! exponential back-off, no congestion control, ACK on every segment.
+//! Windows scale (RFC 7323), segments arriving out of order are kept and
+//! reported in selective acknowledgements (RFC 2018), and a loss the
+//! acknowledgements show is repaired at once (fast retransmit, with the
+//! peer's SACK blocks or as NewReno). Congestion control is Reno's (RFC
+//! 5681) with ten segments to begin with (RFC 6928); the retransmission
+//! timer follows the measured round trip (RFC 6298) and goes back to the
+//! oldest unacknowledged byte. Every segment is acknowledged. There are no
+//! timestamps, so one round trip per window is measured.
 
 use super::ip::{self, PROTO_TCP};
 use crate::abi::{Errno, KResult};
@@ -26,9 +30,17 @@ const PSH: u8 = 0x08;
 const ACK: u8 = 0x10;
 
 pub const SNDBUF: usize = 256 * 1024;
-pub const RCVBUF: usize = 256 * 1024;
+pub const RCVBUF: usize = 1024 * 1024;
+/// Our window goes out in units of 32 bytes: 2 MiB is the most it can say.
+const RCV_SHIFT: u32 = 5;
+/// Pieces kept out of order at most.
+const OOO_MAX: usize = 1024;
+/// The initial window: ten segments.
+const INITIAL_SEGMENTS: u32 = 10;
+const CWND_MAX: u32 = 4 << 20;
 const OUR_MSS: u16 = 1460;
 const RTO_INITIAL: u64 = 400;
+const RTO_MIN: u64 = 200;
 const RTO_MAX: u64 = 30_000;
 const MAX_RETRIES: u32 = 12;
 const TIME_WAIT_MS: u64 = 2_000;
@@ -58,7 +70,15 @@ pub struct Conn {
     iss: u32,
     snd_una: u32,
     snd_nxt: u32,
+    /// The highest `snd_nxt` ever was: it goes back on a timeout.
+    snd_max: u32,
     snd_wnd: u32,
+    /// The peer's window comes in units of `1 << snd_shift`.
+    snd_shift: u32,
+    /// Window scaling and selective acknowledgements: offered by us, and
+    /// once the peer's SYN is there, agreed.
+    scaling: bool,
+    sack: bool,
     rcv_nxt: u32,
     adv_wnd: u32,
     /// Bytes from `snd_una` on: sent but unacknowledged, then unsent.
@@ -67,11 +87,37 @@ pub struct Conn {
     /// The application shut down writing: send FIN after the data.
     fin_wanted: bool,
     fin_sent: bool,
+    /// The acknowledgement that covers our FIN, once it was sent.
+    fin_ack: Option<u32>,
     pub peer_fin: bool,
+    /// Data that came before what precedes it: in order, never
+    /// overlapping, all after `rcv_nxt`.
+    ooo: Vec<(u32, Vec<u8>)>,
+    /// Where the newest piece out of order starts (reported first).
+    ooo_last: u32,
+    /// Where the peer's FIN is, if it was seen.
+    fin_at: Option<u32>,
     pub rd_shut: bool,
     /// The error the next call reports (SO_ERROR).
     pub error: Option<Errno>,
     mss: u16,
+    // Congestion control.
+    cwnd: u32,
+    ssthresh: u32,
+    /// Bytes acknowledged towards the next segment of `cwnd`.
+    acked: u32,
+    dup_acks: u32,
+    /// Repairing a loss, until this is acknowledged.
+    recovering: bool,
+    recover: u32,
+    /// How far the repair sent again.
+    rtx_next: u32,
+    /// What the peer reported to have beyond `snd_una`: in order, apart.
+    sacked: Vec<(u32, u32)>,
+    /// The segment whose round trip is measured: its end, when it left.
+    timing: Option<(u32, u64)>,
+    /// Smoothed round trip and its variation, in ms.
+    rtt: Option<(u64, u64)>,
     rto: u64,
     rtx_at: Option<u64>,
     retries: u32,
@@ -128,17 +174,38 @@ impl Conn {
             iss,
             snd_una: iss,
             snd_nxt: iss,
+            snd_max: iss,
             snd_wnd: 0,
+            snd_shift: 0,
+            scaling: true,
+            #[cfg(not(feature = "ktest"))]
+            sack: true,
+            #[cfg(feature = "ktest")]
+            sack: tests::SACK.load(Ordering::Relaxed),
             rcv_nxt: 0,
             adv_wnd: 0,
             sndbuf: VecDeque::new(),
             rcvbuf: VecDeque::new(),
             fin_wanted: false,
             fin_sent: false,
+            fin_ack: None,
             peer_fin: false,
+            ooo: Vec::new(),
+            ooo_last: 0,
+            fin_at: None,
             rd_shut: false,
             error: None,
             mss: 536,
+            cwnd: 536 * INITIAL_SEGMENTS,
+            ssthresh: CWND_MAX,
+            acked: 0,
+            dup_acks: 0,
+            recovering: false,
+            recover: iss,
+            rtx_next: iss,
+            sacked: Vec::new(),
+            timing: None,
+            rtt: None,
             rto: RTO_INITIAL,
             rtx_at: None,
             retries: 0,
@@ -151,13 +218,68 @@ impl Conn {
     }
 
     fn window(&self) -> u32 {
-        (RCVBUF - self.rcvbuf.len().min(RCVBUF)).min(65535) as u32
+        let shift = self.rcv_shift();
+        let free = (RCVBUF - self.rcvbuf.len().min(RCVBUF)) as u32;
+        (free >> shift).min(65535) << shift
+    }
+
+    fn rcv_shift(&self) -> u32 {
+        if self.scaling { RCV_SHIFT } else { 0 }
+    }
+
+    /// Takes the terms from the peer's SYN.
+    fn agree(&mut self, seg: &Seg) {
+        self.rcv_nxt = seg.seq.wrapping_add(1);
+        self.mss = seg.mss.unwrap_or(536).clamp(64, OUR_MSS);
+        self.cwnd = self.mss as u32 * INITIAL_SEGMENTS;
+        self.scaling = seg.scale.is_some();
+        self.snd_shift = seg.scale.unwrap_or(0).min(14) as u32;
+        self.sack = seg.sack_ok;
+        self.snd_wnd = seg.wnd; // (a SYN's window is not scaled)
+    }
+
+    /// The options of a segment with `flags`, padded to a multiple of 4.
+    fn options(&self, flags: u8, data: usize) -> Vec<u8> {
+        let mut o = Vec::new();
+        if flags & SYN != 0 {
+            o.extend_from_slice(&[2, 4]);
+            o.extend_from_slice(&OUR_MSS.to_be_bytes());
+            if self.scaling {
+                o.extend_from_slice(&[1, 3, 3, RCV_SHIFT as u8]);
+            }
+            if self.sack {
+                o.extend_from_slice(&[1, 1, 4, 2]);
+            }
+        } else if self.sack && !self.ooo.is_empty() && flags & ACK != 0 && data == 0 {
+            let mut blocks: Vec<(u32, u32)> = Vec::new();
+            for (s, d) in &self.ooo {
+                let end = s.wrapping_add(d.len() as u32);
+                match blocks.last_mut() {
+                    Some(b) if b.1 == *s => b.1 = end,
+                    _ => blocks.push((*s, end)),
+                }
+            }
+            // The one that just grew comes first.
+            if let Some(i) = blocks
+                .iter()
+                .position(|b| le(b.0, self.ooo_last) && lt(self.ooo_last, b.1))
+            {
+                blocks[..=i].rotate_right(1);
+            }
+            blocks.truncate(4);
+            o.extend_from_slice(&[1, 1, 5, 2 + 8 * blocks.len() as u8]);
+            for (s, e) in blocks {
+                o.extend_from_slice(&s.to_be_bytes());
+                o.extend_from_slice(&e.to_be_bytes());
+            }
+        }
+        o
     }
 
     /// Sends one segment.
     fn emit(&mut self, seq: u32, flags: u8, data: &[u8]) {
-        let syn = flags & SYN != 0;
-        let hlen = if syn { 24 } else { 20 };
+        let options = self.options(flags, data.len());
+        let hlen = 20 + options.len();
         let mut s = Vec::with_capacity(hlen + data.len());
         s.extend_from_slice(&self.local.1.to_be_bytes());
         s.extend_from_slice(&self.remote.1.to_be_bytes());
@@ -168,12 +290,14 @@ impl Conn {
         s.push(flags);
         let wnd = self.window();
         self.adv_wnd = wnd;
-        s.extend_from_slice(&(wnd as u16).to_be_bytes());
+        let field = if flags & SYN != 0 {
+            wnd.min(65535)
+        } else {
+            wnd >> self.rcv_shift()
+        };
+        s.extend_from_slice(&(field as u16).to_be_bytes());
         s.extend_from_slice(&[0, 0, 0, 0]);
-        if syn {
-            s.extend_from_slice(&[2, 4]);
-            s.extend_from_slice(&OUR_MSS.to_be_bytes());
-        }
+        s.extend_from_slice(&options);
         s.extend_from_slice(data);
         let c = ip::checksum(
             &s,
@@ -198,7 +322,193 @@ impl Conn {
         }
     }
 
-    /// Sends what the window allows: data, then FIN when it is due.
+    /// Bytes sent and not known to have arrived or been lost.
+    fn pipe(&self) -> u32 {
+        if !self.recovering {
+            // (What was reported lets as much more out: RFC 3042.)
+            let reported: u32 = self.sacked.iter().map(|b| b.1.wrapping_sub(b.0)).sum();
+            return self.in_flight().saturating_sub(reported);
+        }
+        // Below the highest block, what was neither reported nor sent
+        // again is lost.
+        let Some(&(_, high)) = self.sacked.last() else {
+            return self.in_flight();
+        };
+        let again = self.rtx_next.wrapping_sub(self.snd_una);
+        let reported: u32 = self
+            .sacked
+            .iter()
+            .filter(|b| lt(b.0, self.rtx_next))
+            .map(|b| b.1.wrapping_sub(b.0))
+            .sum();
+        self.snd_nxt.wrapping_sub(high) + again.saturating_sub(reported)
+    }
+
+    /// The next piece lost, as the peer's blocks show: (start, length).
+    fn next_hole(&self) -> Option<(u32, usize)> {
+        let mut at = self.rtx_next;
+        for &(s, e) in &self.sacked {
+            if lt(at, s) {
+                return Some((at, (s.wrapping_sub(at) as usize).min(self.mss as usize)));
+            }
+            if lt(at, e) {
+                at = e;
+            }
+        }
+        None
+    }
+
+    /// Sends again up to `n` bytes from `seq`.
+    fn resend(&mut self, seq: u32, n: usize) {
+        let off = seq.wrapping_sub(self.snd_una) as usize;
+        let end = (off + n).min(self.sndbuf.len());
+        if off < end {
+            let data: Vec<u8> = self.sndbuf.range(off..end).copied().collect();
+            self.emit(seq, ACK, &data);
+        }
+        self.rtx_next = seq.wrapping_add(n as u32);
+        self.timing = None; // which copy an answer is for, nobody knows
+    }
+
+    /// Three duplicates, or as much reported beyond a hole: repair it now.
+    fn fast_retransmit(&mut self) {
+        let mss = self.mss as u32;
+        self.ssthresh = (self.in_flight() / 2).max(2 * mss);
+        self.cwnd = self.ssthresh + if self.sack { 0 } else { 3 * mss };
+        self.recovering = true;
+        self.recover = self.snd_max;
+        let first = match self.sacked.first() {
+            Some(b) => b.0.wrapping_sub(self.snd_una).min(mss),
+            None => mss,
+        };
+        self.resend(self.snd_una, first as usize);
+    }
+
+    /// `n` more bytes were acknowledged, `flight` having been on the way.
+    fn grow(&mut self, n: u32, flight: u32) {
+        let mss = self.mss as u32;
+        if flight + mss < self.cwnd / 2 {
+            return; // the application, not the network, is the limit
+        }
+        if self.cwnd < self.ssthresh {
+            self.cwnd += n.min(2 * mss);
+        } else {
+            self.acked += n;
+            if self.acked >= self.cwnd {
+                self.acked -= self.cwnd;
+                self.cwnd += mss;
+            }
+        }
+        self.cwnd = self.cwnd.min(CWND_MAX);
+    }
+
+    /// A round trip took `ms`.
+    fn measured(&mut self, ms: u64) {
+        let (srtt, var) = match self.rtt {
+            None => (ms, ms / 2),
+            Some((s, v)) => ((7 * s + ms) / 8, (3 * v + s.abs_diff(ms)) / 4),
+        };
+        self.rtt = Some((srtt, var));
+    }
+
+    fn reset_rto(&mut self) {
+        self.rto = match self.rtt {
+            None => RTO_INITIAL,
+            Some((srtt, var)) => (srtt + (4 * var).max(10)).clamp(RTO_MIN, RTO_MAX),
+        };
+    }
+
+    /// Adds the peer's blocks to what it has; whether they said anything
+    /// new.
+    fn note_sacks(&mut self, blocks: &[(u32, u32)]) -> bool {
+        let mut new = false;
+        for &(s, e) in blocks {
+            if !lt(s, e) || !lt(self.snd_una, s) || lt(self.snd_max, e) {
+                continue;
+            }
+            if self.sacked.iter().any(|b| le(b.0, s) && le(e, b.1)) {
+                continue;
+            }
+            new = true;
+            let (mut s, mut e) = (s, e);
+            self.sacked.retain(|b| {
+                let apart = lt(b.1, s) || lt(e, b.0);
+                if !apart {
+                    if lt(b.0, s) {
+                        s = b.0;
+                    }
+                    if lt(e, b.1) {
+                        e = b.1;
+                    }
+                }
+                apart
+            });
+            let at = self.sacked.partition_point(|b| lt(b.0, s));
+            self.sacked.insert(at, (s, e));
+        }
+        new
+    }
+
+    /// Keeps the parts of `data` that are new.
+    fn keep_ooo(&mut self, seq: u32, data: &[u8]) {
+        let end = seq.wrapping_add(data.len() as u32);
+        let mut at = seq;
+        let mut pieces = Vec::new();
+        for (s, d) in &self.ooo {
+            let e = s.wrapping_add(d.len() as u32);
+            if le(e, at) {
+                continue;
+            }
+            if le(end, *s) {
+                break;
+            }
+            if lt(at, *s) {
+                pieces.push((at, *s));
+            }
+            at = e;
+            if le(end, at) {
+                break;
+            }
+        }
+        if lt(at, end) {
+            pieces.push((at, end));
+        }
+        for (s, e) in pieces {
+            if self.ooo.len() >= OOO_MAX {
+                return;
+            }
+            let part = &data[s.wrapping_sub(seq) as usize..e.wrapping_sub(seq) as usize];
+            let i = self.ooo.partition_point(|p| lt(p.0, s));
+            self.ooo.insert(i, (s, part.to_vec()));
+        }
+        self.ooo_last = seq;
+    }
+
+    /// Moves what now follows on into the receive buffer.
+    fn take_ooo(&mut self) {
+        let ready = self
+            .ooo
+            .iter()
+            .scan(self.rcv_nxt, |next, (s, d)| {
+                let ok = le(*s, *next);
+                let e = s.wrapping_add(d.len() as u32);
+                if ok && lt(*next, e) {
+                    *next = e;
+                }
+                ok.then_some(())
+            })
+            .count();
+        for (s, d) in self.ooo.drain(..ready) {
+            let have = self.rcv_nxt.wrapping_sub(s) as usize;
+            if have < d.len() {
+                self.rcvbuf.extend(&d[have..]);
+                self.rcv_nxt = self.rcv_nxt.wrapping_add((d.len() - have) as u32);
+            }
+        }
+    }
+
+    /// Sends what the windows allow: what was lost, new data, then FIN
+    /// when it is due.
     fn push(&mut self) {
         if !matches!(
             self.state,
@@ -211,13 +521,27 @@ impl Conn {
             return;
         }
         loop {
+            let pipe = self.pipe();
+            let open = self.cwnd.saturating_sub(pipe) as usize;
+            if self.recovering
+                && self.sack
+                && open >= self.mss as usize
+                && let Some((seq, n)) = self.next_hole()
+            {
+                self.resend(seq, n);
+                continue;
+            }
             let sent = self.in_flight() as usize - (self.fin_sent as usize);
             let unsent = self.sndbuf.len().saturating_sub(sent);
             if unsent == 0 || self.fin_sent {
                 break;
             }
             let room = (self.snd_wnd as usize).saturating_sub(sent);
-            let n = unsent.min(room).min(self.mss as usize);
+            let want = unsent.min(self.mss as usize);
+            let n = want.min(room).min(open);
+            if n < want && pipe > 0 {
+                break; // no small pieces: an answer is on its way
+            }
             if n == 0 {
                 // Zero window: the retransmission timer probes.
                 self.arm();
@@ -226,27 +550,41 @@ impl Conn {
             let data: Vec<u8> = self.sndbuf.range(sent..sent + n).copied().collect();
             let seq = self.snd_nxt;
             self.emit(seq, ACK | PSH, &data);
-            self.snd_nxt = self.snd_nxt.wrapping_add(n as u32);
-            self.arm();
+            self.advance(n as u32);
         }
         let sent = self.in_flight() as usize - (self.fin_sent as usize);
         if self.fin_wanted && !self.fin_sent && sent == self.sndbuf.len() {
             let seq = self.snd_nxt;
             self.emit(seq, FIN | ACK, &[]);
-            self.snd_nxt = self.snd_nxt.wrapping_add(1);
+            self.advance(1);
             self.fin_sent = true;
+            self.fin_ack = Some(self.snd_nxt);
             self.state = match self.state {
                 State::CloseWait => State::LastAck,
                 State::Established => State::FinWait1,
                 s => s,
             };
-            self.arm();
         }
+    }
+
+    /// `n` more numbers went out.
+    fn advance(&mut self, n: u32) {
+        let first_time = self.snd_nxt == self.snd_max;
+        self.snd_nxt = self.snd_nxt.wrapping_add(n);
+        if lt(self.snd_max, self.snd_nxt) {
+            self.snd_max = self.snd_nxt;
+        }
+        if first_time && self.timing.is_none() {
+            self.timing = Some((self.snd_nxt, now_ms()));
+        }
+        self.arm();
     }
 
     /// The retransmission timer fired: go back to the oldest unacked byte.
     fn retransmit(&mut self) {
         self.retries += 1;
+        #[cfg(feature = "ktest")]
+        tests::TIMEOUTS.fetch_add(1, Ordering::Relaxed);
         if self.retries > MAX_RETRIES || (self.state == State::SynSent && self.retries > 6) {
             self.error = Some(Errno::ETIMEDOUT);
             self.state = State::Closed;
@@ -254,6 +592,7 @@ impl Conn {
         }
         self.rto = (self.rto * 2).min(RTO_MAX);
         self.rtx_at = None;
+        self.timing = None;
         match self.state {
             State::SynSent => {
                 let iss = self.iss;
@@ -271,10 +610,20 @@ impl Conn {
                     let b = [self.sndbuf[0]];
                     let seq = self.snd_una;
                     self.emit(seq, ACK, &b);
-                    self.snd_nxt = self.snd_una.wrapping_add(1);
-                    self.arm();
+                    self.advance(1);
                     return;
                 }
+                if self.snd_wnd > 0 {
+                    let mss = self.mss as u32;
+                    if self.retries == 1 {
+                        self.ssthresh = (self.in_flight() / 2).max(2 * mss);
+                    }
+                    self.cwnd = mss;
+                }
+                self.recovering = false;
+                self.recover = self.snd_max;
+                self.dup_acks = 0;
+                self.sacked.clear();
                 self.snd_nxt = self.snd_una;
                 self.fin_sent = false;
                 let wnd = self.snd_wnd.max(1);
@@ -284,6 +633,18 @@ impl Conn {
                 self.snd_wnd = saved;
             }
         }
+    }
+}
+
+impl Conn {
+    /// Our SYN arrived: the first round trip.
+    fn acknowledged_syn(&mut self) {
+        self.retries = 0;
+        if let Some((_, at)) = self.timing.take() {
+            self.measured(now_ms() - at);
+        }
+        self.reset_rto();
+        self.recover = self.snd_una;
     }
 }
 
@@ -329,9 +690,8 @@ pub fn connect(local: Endpoint, remote: Endpoint) -> KResult<Arc<Tcb>> {
     }
     let mut c = t.c.lock();
     let iss = c.iss;
-    c.snd_nxt = iss.wrapping_add(1);
     c.emit(iss, SYN, &[]);
-    c.arm();
+    c.advance(1);
     drop(c);
     Ok(t)
 }
@@ -522,6 +882,7 @@ pub fn shutdown_read(t: &Tcb) {
     let mut c = t.c.lock();
     c.rd_shut = true;
     c.rcvbuf.clear();
+    c.ooo.clear();
     drop(c);
     changed(t);
 }
@@ -630,6 +991,9 @@ struct Seg<'a> {
     flags: u8,
     wnd: u32,
     mss: Option<u16>,
+    scale: Option<u8>,
+    sack_ok: bool,
+    sacks: Vec<(u32, u32)>,
     data: &'a [u8],
 }
 
@@ -642,6 +1006,9 @@ fn parse(body: &[u8]) -> Option<(u16, u16, Seg<'_>)> {
         return None;
     }
     let mut mss = None;
+    let mut scale = None;
+    let mut sack_ok = false;
+    let mut sacks = Vec::new();
     let mut i = 20;
     while i < off {
         match body[i] {
@@ -649,11 +1016,19 @@ fn parse(body: &[u8]) -> Option<(u16, u16, Seg<'_>)> {
             1 => i += 1,
             k => {
                 let l = *body.get(i + 1)? as usize;
-                if l < 2 {
+                if l < 2 || i + l > off {
                     break;
                 }
-                if k == 2 && l == 4 && i + 4 <= off {
-                    mss = Some(u16::from_be_bytes([body[i + 2], body[i + 3]]));
+                let v = &body[i + 2..i + l];
+                match (k, v.len()) {
+                    (2, 2) => mss = Some(u16::from_be_bytes([v[0], v[1]])),
+                    (3, 1) => scale = Some(v[0]),
+                    (4, 0) => sack_ok = true,
+                    (5, _) => sacks.extend(v.chunks_exact(8).map(|b| {
+                        let n = |i| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
+                        (n(0), n(4))
+                    })),
+                    _ => {}
                 }
                 i += l;
             }
@@ -668,6 +1043,9 @@ fn parse(body: &[u8]) -> Option<(u16, u16, Seg<'_>)> {
             flags: body[13],
             wnd: u16::from_be_bytes([body[14], body[15]]) as u32,
             mss,
+            scale,
+            sack_ok,
+            sacks,
             data: &body[off..],
         },
     ))
@@ -703,14 +1081,11 @@ pub fn input(src: u32, dst: u32, body: &[u8]) {
             return;
         }
         let mut c = Conn::new((dst, dport), (src, sport), State::SynRcvd);
-        c.rcv_nxt = seg.seq.wrapping_add(1);
-        c.snd_wnd = seg.wnd;
-        c.mss = seg.mss.unwrap_or(536).min(OUR_MSS);
+        c.agree(&seg);
         c.parent = Arc::downgrade(&l);
         let iss = c.iss;
-        c.snd_nxt = iss.wrapping_add(1);
         c.emit(iss, SYN | ACK, &[]);
-        c.arm();
+        c.advance(1);
         drop(lc);
         let t = Arc::new(Tcb {
             c: SpinLock::new(c),
@@ -762,15 +1137,12 @@ fn arrives(t: &Arc<Tcb>, seg: &Seg) {
             return;
         }
         if seg.flags & SYN != 0 {
-            c.rcv_nxt = seg.seq.wrapping_add(1);
-            c.mss = seg.mss.unwrap_or(536).min(OUR_MSS);
-            c.snd_wnd = seg.wnd;
+            c.agree(seg);
             if seg.flags & ACK != 0 {
                 c.snd_una = seg.ack;
                 c.state = State::Established;
                 c.rtx_at = None;
-                c.retries = 0;
-                c.rto = RTO_INITIAL;
+                c.acknowledged_syn();
                 c.send_ack();
                 c.push();
             } else {
@@ -806,10 +1178,6 @@ fn arrives(t: &Arc<Tcb>, seg: &Seg) {
             seq = c.rcv_nxt;
         }
     }
-    if seq != c.rcv_nxt && (!data.is_empty() || seg.flags & FIN != 0) {
-        c.send_ack(); // out of order: dropped; the duplicate ACK asks again
-        return;
-    }
     if seg.flags & RST != 0 {
         if seq == c.rcv_nxt || seg.seq == c.rcv_nxt {
             if !matches!(c.state, State::TimeWait | State::LastAck | State::Closing) && !c.orphan {
@@ -826,13 +1194,14 @@ fn arrives(t: &Arc<Tcb>, seg: &Seg) {
         }
         return;
     }
-    if seg.flags & SYN != 0 {
+    if seg.flags & SYN != 0 || lt(c.rcv_nxt.wrapping_add(RCVBUF as u32), seq) {
         c.send_ack();
         return;
     }
     if seg.flags & ACK == 0 {
         return;
     }
+    let wnd = seg.wnd << c.snd_shift;
 
     // Acknowledgements.
     if c.state == State::SynRcvd {
@@ -840,8 +1209,8 @@ fn arrives(t: &Arc<Tcb>, seg: &Seg) {
             c.snd_una = seg.ack;
             c.state = State::Established;
             c.rtx_at = None;
-            c.retries = 0;
-            c.snd_wnd = seg.wnd;
+            c.acknowledged_syn();
+            c.snd_wnd = wnd;
             established_child = true;
         } else {
             let (l, r) = (c.local, c.remote);
@@ -849,15 +1218,53 @@ fn arrives(t: &Arc<Tcb>, seg: &Seg) {
             send_reset(l, r, seg.ack, None);
             return;
         }
-    } else if lt(c.snd_una, seg.ack) && le(seg.ack, c.snd_nxt) {
-        let acked = seg.ack.wrapping_sub(c.snd_una) as usize;
-        let fin_acked = c.fin_sent && seg.ack == c.snd_nxt;
-        let bytes = acked - fin_acked as usize;
+    } else if lt(c.snd_una, seg.ack) && le(seg.ack, c.snd_max) {
+        let acked = seg.ack.wrapping_sub(c.snd_una);
+        let flight = c.in_flight();
+        let fin_acked = c.fin_ack == Some(seg.ack);
+        let bytes = acked as usize - fin_acked as usize;
         let n = bytes.min(c.sndbuf.len());
         c.sndbuf.drain(..n);
         c.snd_una = seg.ack;
+        if lt(c.snd_nxt, seg.ack) {
+            // What a timeout went back over had arrived after all.
+            c.snd_nxt = seg.ack;
+        }
+        c.fin_sent |= fin_acked;
         c.retries = 0;
-        c.rto = RTO_INITIAL;
+        if let Some((end, at)) = c.timing
+            && le(end, seg.ack)
+        {
+            c.timing = None;
+            c.measured(now_ms() - at);
+        }
+        c.reset_rto();
+        c.sacked.retain(|b| lt(seg.ack, b.1));
+        c.note_sacks(&seg.sacks);
+        if lt(c.rtx_next, seg.ack) {
+            c.rtx_next = seg.ack;
+        }
+        c.dup_acks = 0;
+        if !c.recovering && lt(c.recover, seg.ack) {
+            c.recover = seg.ack; // (never so far behind that it wraps)
+        }
+        if !c.recovering {
+            c.grow(acked, flight);
+        } else if le(c.recover, seg.ack) {
+            c.recovering = false;
+            c.cwnd = c.ssthresh;
+        } else if c.sack {
+            // `push` goes on with the holes. One the blocks do not show
+            // (nothing beyond it arrived) is sent here.
+            if c.sacked.is_empty() && c.rtx_next == seg.ack {
+                let mss = c.mss as usize;
+                c.resend(seg.ack, mss);
+            }
+        } else {
+            let mss = c.mss as u32;
+            c.cwnd = (c.cwnd.saturating_sub(acked) + mss).max(mss);
+            c.resend(seg.ack, mss as usize);
+        }
         c.rtx_at = None;
         if c.in_flight() > 0 {
             c.arm();
@@ -880,15 +1287,38 @@ fn arrives(t: &Arc<Tcb>, seg: &Seg) {
                 _ => {}
             }
         }
-    } else if lt(c.snd_nxt, seg.ack) {
+    } else if lt(c.snd_max, seg.ack) {
         c.send_ack();
         return;
+    } else if seg.ack == c.snd_una {
+        let news = c.note_sacks(&seg.sacks);
+        let plain = data.is_empty() && seg.flags & FIN == 0 && wnd == c.snd_wnd;
+        if c.in_flight() > 0 && (news || (plain && !c.sack)) {
+            c.dup_acks += 1;
+            if c.recovering {
+                if !c.sack {
+                    c.cwnd += c.mss as u32; // one more has left the network
+                }
+            } else if c.dup_acks >= 3 && le(c.recover, c.snd_una) {
+                c.fast_retransmit();
+            }
+        }
+        if wnd == 0 {
+            c.retries = 0; // closed, but there
+        }
     }
     if le(c.snd_una, seg.ack) {
-        if seg.wnd > c.snd_wnd {
+        if c.snd_wnd == 0 && wnd > 0 && seg.ack == c.snd_una && c.in_flight() > 0 {
+            // Open again: what probed it was thrown away.
+            c.snd_nxt = c.snd_una;
+            c.fin_sent = false;
+            c.rtx_at = None;
+            c.reset_rto();
+        }
+        if wnd > c.snd_wnd {
             notify = true;
         }
-        c.snd_wnd = seg.wnd;
+        c.snd_wnd = wnd;
     }
 
     // Data.
@@ -898,16 +1328,25 @@ fn arrives(t: &Arc<Tcb>, seg: &Seg) {
             c.state,
             State::Established | State::FinWait1 | State::FinWait2
         ) {
-            let room = RCVBUF.saturating_sub(c.rcvbuf.len());
+            // (Counted from `rcv_nxt`, as the window is.)
+            let ahead = seq.wrapping_sub(c.rcv_nxt) as usize;
+            let room = RCVBUF.saturating_sub(c.rcvbuf.len() + ahead);
             let take = if c.rd_shut {
                 data.len()
             } else {
                 data.len().min(room)
             };
-            if !c.rd_shut {
-                c.rcvbuf.extend(&data[..take]);
+            if ahead > 0 {
+                if !c.rd_shut {
+                    c.keep_ooo(seq, &data[..take]);
+                }
+            } else {
+                if !c.rd_shut {
+                    c.rcvbuf.extend(&data[..take]);
+                }
+                c.rcv_nxt = c.rcv_nxt.wrapping_add(take as u32);
+                c.take_ooo();
             }
-            c.rcv_nxt = c.rcv_nxt.wrapping_add(take as u32);
             if take < data.len() {
                 // Did not fit: the rest (and any FIN) comes again.
                 c.send_ack();
@@ -919,7 +1358,11 @@ fn arrives(t: &Arc<Tcb>, seg: &Seg) {
         }
         need_ack = true;
     }
-    if seg.flags & FIN != 0
+    if seg.flags & FIN != 0 {
+        c.fin_at = Some(seq.wrapping_add(data.len() as u32));
+        need_ack = true;
+    }
+    if c.fin_at == Some(c.rcv_nxt)
         && matches!(
             c.state,
             State::Established | State::FinWait1 | State::FinWait2 | State::SynRcvd
@@ -940,8 +1383,6 @@ fn arrives(t: &Arc<Tcb>, seg: &Seg) {
             c.time_wait_until = now_ms() + TIME_WAIT_MS;
             c.rtx_at = None;
         }
-    } else if seg.flags & FIN != 0 && c.state == State::TimeWait {
-        need_ack = true;
     }
     if need_ack {
         c.send_ack();
@@ -1035,4 +1476,74 @@ pub fn proc_tcp() -> alloc::string::String {
 /// The listener on `port` (for bind conflicts).
 pub fn listening_on(port: u16) -> bool {
     LISTENERS.lock().iter().any(|l| l.c.lock().local.1 == port)
+}
+
+#[cfg(feature = "ktest")]
+pub mod tests {
+    use super::*;
+    use crate::net::ip::tests::{DELAY, LOSE, calm};
+    use core::sync::atomic::AtomicBool;
+
+    pub static SACK: AtomicBool = AtomicBool::new(true);
+    pub static TIMEOUTS: AtomicU64 = AtomicU64::new(0);
+
+    const HERE: u32 = 0x7f00_0001;
+    const TOTAL: usize = 2 << 20;
+
+    fn byte(i: usize) -> u8 {
+        (i as u32).wrapping_mul(2_654_435_761).to_be_bytes()[0]
+    }
+
+    /// Sends TOTAL bytes over a connection to this machine and checks what
+    /// arrives; returns how many timeouts it took.
+    fn transfer(port: u16) -> u64 {
+        let l = listen((HERE, port), 4);
+        let sender = crate::task::spawn_named("tcp-sender", move || {
+            let t = connect((HERE, port + 1), (HERE, port)).unwrap();
+            wait_connected(&t).unwrap();
+            let data: Vec<u8> = (0..TOTAL).map(byte).collect();
+            assert_eq!(send(&t, &data, false), Ok(TOTAL));
+            close(&t);
+        });
+        let before = TIMEOUTS.load(Ordering::Relaxed);
+        let t = accept(&l, false).unwrap();
+        let mut buf = alloc::vec![0u8; 100_000];
+        let mut got = 0;
+        loop {
+            let n = recv(&t, &mut buf, false, false, false).unwrap();
+            if n == 0 {
+                break;
+            }
+            for (i, &b) in buf[..n].iter().enumerate() {
+                assert_eq!(b, byte(got + i), "byte {} is wrong", got + i);
+            }
+            got += n;
+        }
+        assert_eq!(got, TOTAL);
+        close(&t);
+        close(&l);
+        drop(sender);
+        TIMEOUTS.load(Ordering::Relaxed) - before
+    }
+
+    /// A clean network needs no retransmission.
+    pub fn clean() {
+        assert_eq!(transfer(5000), 0);
+    }
+
+    /// 3% lost, and as many out of order: everything arrives, nearly
+    /// always without waiting for the timer (some 90 packets are lost).
+    pub fn lossy() {
+        LOSE.store(30, Ordering::Relaxed);
+        DELAY.store(30, Ordering::Relaxed);
+        let with = transfer(5010);
+        SACK.store(false, Ordering::Relaxed);
+        let without = transfer(5020);
+        SACK.store(true, Ordering::Relaxed);
+        calm();
+        crate::console::print(format_args!(
+            "(timeouts: {with} with SACK, {without} without) "
+        ));
+        assert!(with < 25 && without < 50, "{with} and {without} timeouts");
+    }
 }
