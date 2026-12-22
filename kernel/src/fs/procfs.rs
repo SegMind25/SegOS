@@ -9,6 +9,7 @@ use super::{FileType, Inode, path_of};
 use crate::abi::{Errno, KResult};
 use crate::proc::ns::{Ids, PidNs, UserNs};
 use crate::proc::{self, Process, RunState};
+use crate::task::Task;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::{String, ToString};
@@ -797,18 +798,20 @@ fn process(pid: u32) -> KResult<Arc<Process>> {
     proc::lookup(pid).ok_or(Errno::ESRCH)
 }
 
-fn state_char(p: &Process) -> char {
+/// The state of `p`, with `t` running or asleep.
+fn state_char(p: &Process, t: Option<Arc<Task>>) -> char {
     match p.state() {
         RunState::Zombie(_) => 'Z',
         RunState::Stopped { .. } => 'T',
-        RunState::Running => match p.thread().map(|t| t.state()) {
+        RunState::Running => match t.map(|t| t.state()) {
             Some(crate::task::State::Running) | Some(crate::task::State::Ready) => 'R',
             _ => 'S',
         },
     }
 }
 
-fn pid_stat(p: &Process, ns: &PidNs) -> String {
+/// `stat` of a process: `t` is its main thread, or the one asked about.
+fn pid_stat(p: &Process, t: Option<Arc<Task>>, ns: &PidNs) -> String {
     let start = p.start_ns / 10_000_000;
     let utime = p.cpu_time_ns() / 10_000_000;
     let tty = p.ctty.lock().as_ref().map_or(0, |t| t.rdev());
@@ -821,7 +824,7 @@ fn pid_stat(p: &Process, ns: &PidNs) -> String {
          18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
         ns.nr(p.pid),
         p.name.lock().as_str(),
-        state_char(p),
+        state_char(p, t),
         ns.nr(p.ppid.load(Ordering::Relaxed)),
         ns.nr(p.pgid()),
         ns.nr(p.sid()),
@@ -829,8 +832,8 @@ fn pid_stat(p: &Process, ns: &PidNs) -> String {
     )
 }
 
-fn pid_status(p: &Process, ns: &PidNs) -> String {
-    let state = match state_char(p) {
+fn pid_status(p: &Process, t: Option<Arc<Task>>, ns: &PidNs) -> String {
+    let state = match state_char(p, t) {
         'R' => "R (running)",
         'T' => "T (stopped)",
         'Z' => "Z (zombie)",
@@ -960,9 +963,13 @@ fn pid_dir(pid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> 
     GenDir::create(ino_of(pid, 1), Arc::downgrade(parent), move |me| {
         let with =
             |f: fn(&Process) -> String| move || process(pid).map(|p| f(&p)).unwrap_or_default();
-        let in_ns = |f: fn(&Process, &PidNs) -> String| {
+        let in_ns = |f: fn(&Process, Option<Arc<Task>>, &PidNs) -> String| {
             let ns = ns.clone();
-            move || process(pid).map(|p| f(&p, &ns)).unwrap_or_default()
+            move || {
+                process(pid)
+                    .map(|p| f(&p, p.thread(), &ns))
+                    .unwrap_or_default()
+            }
         };
         alloc::vec![
             ("stat".into(), file(ino_of(pid, 2), me, in_ns(pid_stat))),
@@ -1069,6 +1076,7 @@ fn thread_dir(pid: u32, tid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Ar
                 .ok()
                 .filter(|p| tids(p).contains(&tid) || tid == pid)
         };
+        let thread = move || crate::proc::find_thread(tid);
         let (nr_pid, nr_tid) = (ns.nr(pid), ns.nr(tid));
         let (ns1, ns2) = (ns.clone(), ns.clone());
         let replace_pid = move |text: String| {
@@ -1086,13 +1094,13 @@ fn thread_dir(pid: u32, tid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Ar
             (
                 "stat".into(),
                 file(ino_of(tid, 11), me, move || alive()
-                    .map(|p| replace_pid(pid_stat(&p, &ns1)))
+                    .map(|p| replace_pid(pid_stat(&p, thread(), &ns1)))
                     .unwrap_or_default())
             ),
             (
                 "status".into(),
                 file(ino_of(tid, 12), me, move || alive()
-                    .map(|p| replace_pid(pid_status(&p, &ns2)))
+                    .map(|p| replace_pid(pid_status(&p, thread(), &ns2)))
                     .unwrap_or_default())
             ),
             (

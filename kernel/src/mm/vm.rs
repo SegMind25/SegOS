@@ -19,11 +19,13 @@ use super::paging::{self, flags};
 use super::{PAGE_SIZE, frame, phys_to_virt};
 use crate::abi::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use crate::abi::{Errno, KResult, Pod};
+use crate::hal::tlb;
 use crate::sync::Mutex;
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU32, Ordering};
 
 /// One past the highest user address (as Linux: 128 TiB minus a page).
 pub const USER_END: u64 = 0x0000_7fff_ffff_f000;
@@ -132,6 +134,20 @@ impl Regions {
             .is_some_and(|(_, v)| v.end > start)
     }
 
+    fn add(&mut self, start: u64, end: u64, prot: u32, kind: Kind) {
+        self.vmas.insert(
+            start,
+            Vma {
+                start,
+                end,
+                prot,
+                kind,
+                file: None,
+                path: None,
+            },
+        );
+    }
+
     /// Splits the region containing `addr` (if any) so that a region
     /// starts exactly at `addr`.
     fn split_at(&mut self, addr: u64) {
@@ -203,12 +219,23 @@ impl AddressSpace {
 
     /// Unmaps every page in `[start, end)` and frees the frames.
     fn unmap_pages(&self, start: u64, end: u64) {
+        let mut gone = Vec::new();
         let mut a = start;
         while a < end {
-            if let Some(phys) = paging::unmap_user(self.pml4, a) {
-                frame::free(phys);
-            }
+            gone.extend(paging::unmap_user(self.pml4, a));
             a += PAGE_SIZE;
+            if gone.len() == 1024 {
+                self.free_unmapped(&mut gone);
+            }
+        }
+        self.free_unmapped(&mut gone);
+    }
+
+    /// Frees frames just unmapped, once no CPU can reach them.
+    fn free_unmapped(&self, gone: &mut Vec<u64>) {
+        if !gone.is_empty() {
+            tlb::flush(self.pml4, None);
+            gone.drain(..).for_each(frame::free);
         }
     }
 
@@ -218,15 +245,20 @@ impl AddressSpace {
         let r = self.inner.lock();
         let vma = r.find(start).ok_or(Errno::EFAULT)?;
         let page_flags = vma.page_flags() | flags::SHARED;
+        let mut gone = Vec::new();
+        let mut result = Ok(());
         for (i, &phys) in frames.iter().enumerate() {
             let va = start + i as u64 * PAGE_SIZE;
-            if let Some(old) = paging::unmap_user(self.pml4, va) {
-                frame::free(old);
-            }
+            gone.extend(paging::unmap_user(self.pml4, va));
             frame::get(phys);
-            paging::map_user(self.pml4, va, phys, page_flags).map_err(|_| Errno::ENOMEM)?;
+            if paging::map_user(self.pml4, va, phys, page_flags).is_err() {
+                frame::free(phys);
+                result = Err(Errno::ENOMEM);
+                break;
+            }
         }
-        Ok(())
+        self.free_unmapped(&mut gone);
+        result
     }
 
     /// Adds a region. With `fixed`, whatever was there is unmapped first;
@@ -247,21 +279,22 @@ impl AddressSpace {
             }
             self.unmap_pages(start, end);
         }
-        r.vmas.insert(
-            start,
-            Vma {
-                start,
-                end,
-                prot,
-                kind,
-                file: None,
-                path: None,
-            },
-        );
+        r.add(start, end, prot, kind);
         Ok(())
     }
 
-    /// A free range of `len` bytes for `mmap` without an address.
+    /// Adds a region of `len` bytes wherever there is room and returns its
+    /// address: one step, so two threads never pick the same place.
+    pub fn map_anywhere(&self, len: u64, prot: u32, kind: Kind) -> KResult<u64> {
+        let len = page_up(len);
+        let mut r = self.inner.lock();
+        let start = r.find_free(len, MMAP_END).ok_or(Errno::ENOMEM)?;
+        r.add(start, start + len, prot, kind);
+        Ok(start)
+    }
+
+    /// A free range of `len` bytes, for a caller no other thread competes
+    /// with (`execve`).
     pub fn find_free(&self, len: u64) -> KResult<u64> {
         self.inner
             .lock()
@@ -352,6 +385,7 @@ impl AddressSpace {
             },
         );
         // The pages move with their frames (and copy-on-write state).
+        let mut lost = Vec::new();
         let mut a = 0;
         while a < old_len {
             if let Some(e) = paging::user_entry(self.pml4, old + a) {
@@ -359,11 +393,13 @@ impl AddressSpace {
                 let page_flags = e & !paging::entry_phys(e) & !flags::PRESENT;
                 if paging::map_user(self.pml4, new + a, paging::entry_phys(e), page_flags).is_err()
                 {
-                    frame::free(paging::entry_phys(e));
+                    lost.push(paging::entry_phys(e));
                 }
             }
             a += PAGE_SIZE;
         }
+        tlb::flush(self.pml4, None);
+        lost.into_iter().for_each(frame::free);
         Ok((new, tail))
     }
 
@@ -397,15 +433,19 @@ impl AddressSpace {
             let v = r.find(a).ok_or(Errno::ENOMEM)?;
             a = v.end;
         }
+        let mut lost = false;
         for s in r.isolate(start, end) {
             let v = r.vmas.get_mut(&s).unwrap();
             v.prot = prot;
             let (vs, ve, fl) = (v.start, v.end, v.page_flags());
             let mut p = vs;
             while p < ve {
-                paging::protect_user(self.pml4, p, fl);
+                lost |= paging::protect_user(self.pml4, p, fl);
                 p += PAGE_SIZE;
             }
+        }
+        if lost {
+            tlb::flush(self.pml4, None);
         }
         Ok(())
     }
@@ -562,6 +602,7 @@ impl AddressSpace {
             core::ptr::copy_nonoverlapping(phys_to_virt(old), phys_to_virt(new), PAGE_SIZE as usize)
         };
         paging::set_user_entry(pml4, page, new | page_flags | flags::PRESENT);
+        tlb::flush(pml4, Some(page));
         frame::free(old);
         Ok(new)
     }
@@ -580,10 +621,8 @@ impl AddressSpace {
             }),
         });
         let result = paging::fork_user(self.pml4, pml4);
-        // Our writable pages just became read-only: drop stale TLB entries.
-        if crate::hal::x86::read_cr3() & !0xfff == self.pml4 {
-            unsafe { crate::hal::x86::write_cr3(self.pml4) };
-        }
+        // Our writable pages just became read-only, on every CPU.
+        tlb::flush(self.pml4, None);
         result.map_err(|_| Errno::ENOMEM)?;
         Ok(child)
     }
@@ -658,6 +697,22 @@ impl AddressSpace {
         self.each_page(addr, data.len(), true, false, |p, off, n| unsafe {
             core::ptr::copy_nonoverlapping(data.as_ptr().add(off), p, n)
         })
+    }
+
+    /// An atomic read-modify-write of the word at `addr`; returns the old
+    /// value.
+    pub fn update_u32(&self, addr: u64, f: impl Fn(u32) -> u32) -> KResult<u32> {
+        if !addr.is_multiple_of(4) {
+            return Err(Errno::EINVAL);
+        }
+        let mut old = 0;
+        self.each_page(addr, 4, true, false, |p, _, _| {
+            let word = unsafe { AtomicU32::from_ptr(p.cast()) };
+            let (Ok(v) | Err(v)) =
+                word.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| Some(f(v)));
+            old = v;
+        })?;
+        Ok(old)
     }
 
     /// Writes `data` whatever the region's protection (loading executables).

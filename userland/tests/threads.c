@@ -13,7 +13,9 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <setjmp.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
 #include <sys/wait.h>
@@ -709,6 +711,26 @@ static void *forever(void *arg)
 	return NULL;
 }
 
+/* How many threads' own stat says `state`. */
+static int threads_in_state(char state)
+{
+	DIR *d = opendir("/proc/self/task");
+	struct dirent *e;
+	int n = 0;
+	while ((e = readdir(d)) != NULL) {
+		char path[300], c = 0;
+		snprintf(path, sizeof path, "/proc/self/task/%s/stat", e->d_name);
+		FILE *f = e->d_name[0] == '.' ? NULL : fopen(path, "r");
+		if (f == NULL)
+			continue;
+		if (fscanf(f, "%*d (%*[^)]) %c", &c) == 1 && c == state)
+			n++;
+		fclose(f);
+	}
+	closedir(d);
+	return n;
+}
+
 static void proc_and_exec(void)
 {
 	section("proc and exec");
@@ -722,6 +744,8 @@ static void proc_and_exec(void)
 	char path[64];
 	snprintf(path, sizeof path, "/proc/self/task/%d/comm", gettid_());
 	CHECK(access(path, R_OK) == 0);
+	usleep(50000);
+	CHECK(threads_in_state('R') == 1 && threads_in_state('S') == 3);
 	pthread_barrier_wait(&barrier);
 	for (int i = 0; i < 3; i++)
 		pthread_join(t[i], NULL);
@@ -753,6 +777,120 @@ static void scheduling(void)
 	CHECK(sched_getcpu() >= 0);
 }
 
+/* Many threads map, fill, check and unmap at once: each mapping is its
+ * thread's alone, and nothing of an earlier one shows. */
+#define PAGES 4
+static void *mapper(void *arg)
+{
+	long id = (long)arg, bad = 0;
+
+	for (long i = 0; i < 1500; i++) {
+		long *p = mmap(NULL, PAGES * 4096, PROT_READ | PROT_WRITE,
+			       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		if (p == MAP_FAILED) {
+			bad++;
+			continue;
+		}
+		for (int k = 0; k < PAGES; k++) {
+			bad += p[k * 512] != 0;
+			p[k * 512] = id << 32 | i;
+		}
+		for (int k = 0; k < PAGES; k++)
+			bad += p[k * 512] != (id << 32 | i);
+		bad += munmap(p, PAGES * 4096) != 0;
+	}
+	return (void *)bad;
+}
+
+/* Writes to `page` until that faults. */
+static long *volatile page;
+static __thread sigjmp_buf fault;
+static void on_fault(int s)
+{
+	(void)s;
+	siglongjmp(fault, 1);
+}
+
+static void *writer(void *arg)
+{
+	(void)arg;
+	if (sigsetjmp(fault, 1))
+		return (void *)1;
+	for (;;)
+		__atomic_fetch_add(page, 1, __ATOMIC_SEQ_CST);
+}
+
+static long value(void)
+{
+	return __atomic_load_n(page, __ATOMIC_SEQ_CST);
+}
+
+/* The writer, on its own CPU, has written since `value` was `v`. */
+static void wait_for_writes(void)
+{
+	for (long v = value(); value() < v + 1000;)
+		sched_yield();
+}
+
+static void shared_memory_map(void)
+{
+	pthread_t t[NT];
+	long bad = 0, late = 0, faulted = 0, torn = 0;
+	void *ret;
+	int st;
+
+	puts("# one memory map, many threads");
+	for (long i = 0; i < NT; i++)
+		pthread_create(&t[i], NULL, mapper, (void *)i);
+	for (int i = 0; i < NT; i++) {
+		pthread_join(t[i], &ret);
+		bad += (long)ret;
+	}
+	CHECK(bad == 0);
+
+	/* mprotect stops a thread that is writing, before it returns. */
+	signal(SIGSEGV, on_fault);
+	for (int i = 0; i < 20; i++) {
+		page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+			    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+		pthread_create(&t[0], NULL, writer, NULL);
+		wait_for_writes();
+		mprotect(page, 4096, PROT_READ);
+		long v = value();
+		usleep(2000);
+		late += value() != v;
+		if (late)
+			munmap(page, 4096);
+		pthread_join(t[0], &ret);
+		faulted += (long)ret;
+		if (!late)
+			munmap(page, 4096);
+	}
+	CHECK(late == 0);
+	CHECK(faulted == 20);
+
+	/* A fork's child has the memory as it was, whatever the parent's
+	 * other threads write afterwards. */
+	page = mmap(NULL, 4096, PROT_READ | PROT_WRITE,
+		    MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	pthread_create(&t[0], NULL, writer, NULL);
+	for (int i = 0; i < 20; i++) {
+		wait_for_writes();
+		pid_t p = fork();
+		if (p == 0) {
+			long v = value();
+			usleep(2000);
+			_exit(value() != v);
+		}
+		waitpid(p, &st, 0);
+		torn += st != 0;
+	}
+	CHECK(torn == 0);
+	munmap(page, 4096);
+	CHECK(pthread_join(t[0], &ret) == 0 && ret == (void *)1);
+	signal(SIGSEGV, SIG_DFL);
+}
+
 int main(int argc, char **argv)
 {
 	self = argv[0];
@@ -769,6 +907,7 @@ int main(int argc, char **argv)
 	robust_mutex();
 	proc_and_exec();
 	scheduling();
+	shared_memory_map();
 	printf("%s\n", failures ? "FAILED" : "PASSED");
 	return failures != 0;
 }

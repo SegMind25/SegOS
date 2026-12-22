@@ -12,12 +12,12 @@
 
 use crate::abi::{Errno, KResult, Timespec};
 use crate::mm::vm::AddressSpace;
-use crate::mm::{PAGE_SIZE, paging, phys_to_virt};
+use crate::mm::{PAGE_SIZE, paging};
 use crate::sync::SpinLock;
 use crate::task::wait::WaitQueue;
 use alloc::collections::{BTreeMap, VecDeque};
 use alloc::sync::Arc;
-use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, Ordering};
 
 /// Operations (the low bits of `op`).
 pub mod ops {
@@ -234,40 +234,6 @@ fn requeue(k1: Key, k2: Key, nr_wake: i32, nr_requeue: i32) -> u64 {
     woken + n as u64
 }
 
-/// An atomic read-modify-write of the user word at `addr` (FUTEX_WAKE_OP).
-/// Returns the old value.
-fn atomic_update(mm: &AddressSpace, addr: u64, f: impl Fn(u32) -> u32) -> KResult<u32> {
-    if !addr.is_multiple_of(4) {
-        return Err(Errno::EINVAL);
-    }
-    let page = addr & !(PAGE_SIZE - 1);
-    let writable = |e: u64| {
-        e & paging::flags::WRITABLE != 0
-            && e & paging::flags::USER != 0
-            && e & paging::flags::COW == 0
-    };
-    let entry = match paging::user_entry(mm.pml4(), page) {
-        Some(e) if writable(e) => e,
-        _ => {
-            if !mm.handle_fault(addr, true, false) {
-                return Err(Errno::EFAULT);
-            }
-            paging::user_entry(mm.pml4(), page)
-                .filter(|&e| writable(e))
-                .ok_or(Errno::EFAULT)?
-        }
-    };
-    let ptr = unsafe { phys_to_virt(paging::entry_phys(entry)).add((addr % PAGE_SIZE) as usize) };
-    let word = unsafe { &*(ptr as *const AtomicU32) };
-    let mut old = word.load(Ordering::SeqCst);
-    loop {
-        match word.compare_exchange(old, f(old), Ordering::SeqCst, Ordering::SeqCst) {
-            Ok(_) => return Ok(old),
-            Err(cur) => old = cur,
-        }
-    }
-}
-
 fn sign_extend12(v: u32) -> i32 {
     ((v << 20) as i32) >> 20
 }
@@ -286,7 +252,7 @@ fn wake_op(mm: &AddressSpace, k1: Key, addr2: u64, private: bool, a: [u64; 6]) -
         return Err(Errno::ENOSYS);
     }
     let k2 = key(mm, addr2, private)?;
-    let old = atomic_update(mm, addr2, |old| match op {
+    let old = mm.update_u32(addr2, |old| match op {
         0 => oparg,
         1 => old.wrapping_add(oparg),
         2 => old | oparg,
@@ -366,7 +332,7 @@ pub fn futex(mm: &AddressSpace, a: [u64; 6]) -> KResult<u64> {
 /// OWNER_DIED (keeping WAITERS) and wake a waiter.
 fn handle_death(mm: &AddressSpace, addr: u64, tid: u32, pending_op: bool) {
     let mut wake = false;
-    let r = atomic_update(mm, addr, |v| {
+    let r = mm.update_u32(addr, |v| {
         if v & FUTEX_TID_MASK == tid {
             (v & FUTEX_WAITERS) | FUTEX_OWNER_DIED
         } else {

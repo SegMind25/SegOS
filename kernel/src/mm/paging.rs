@@ -239,7 +239,8 @@ pub fn entry_phys(entry: u64) -> u64 {
     entry & ADDR_MASK
 }
 
-/// Unmaps one user page; returns its frame (not freed).
+/// Unmaps one user page; returns its frame. Other CPUs may still use it
+/// until `tlb::flush`; free it only after that.
 pub fn unmap_user(pml4: u64, virt: u64) -> Option<u64> {
     let e = walk(pml4, virt, false).ok().flatten()?;
     if *e & flags::PRESENT == 0 {
@@ -252,8 +253,10 @@ pub fn unmap_user(pml4: u64, virt: u64) -> Option<u64> {
 }
 
 /// Changes the flags of a present user page. A copy-on-write page stays
-/// read-only (and copy-on-write) whatever `page_flags` asks.
-pub fn protect_user(pml4: u64, virt: u64, page_flags: u64) {
+/// read-only (and copy-on-write) whatever `page_flags` asks. Returns
+/// whether that took a right away, which other CPUs must hear of (one that
+/// still caches fewer rights just faults and looks again).
+pub fn protect_user(pml4: u64, virt: u64, page_flags: u64) -> bool {
     if let Some(e) = walk(pml4, virt, false).ok().flatten()
         && *e & flags::PRESENT != 0
     {
@@ -261,9 +264,13 @@ pub fn protect_user(pml4: u64, virt: u64, page_flags: u64) {
         if *e & flags::COW != 0 {
             f = (f & !flags::WRITABLE) | flags::COW;
         }
-        *e = (*e & ADDR_MASK) | f | (*e & flags::SHARED) | flags::PRESENT;
+        let old = *e;
+        *e = (old & ADDR_MASK) | f | (old & flags::SHARED) | flags::PRESENT;
         flush_if_current(pml4, virt);
+        return old & !*e & (flags::WRITABLE | flags::USER) != 0
+            || *e & !old & flags::NO_EXECUTE != 0;
     }
+    false
 }
 
 /// Replaces a present user page's entry outright (breaking copy-on-write).
@@ -276,7 +283,7 @@ pub fn set_user_entry(pml4: u64, virt: u64, entry: u64) {
 
 /// Copies the lower half of `parent` into the empty `child` for `fork`:
 /// every page becomes shared, and every writable one copy-on-write in both
-/// (read-only until written). The caller flushes the parent's TLB.
+/// (read-only until written). The caller flushes the parent's TLBs.
 pub fn fork_user(parent: u64, child: u64) -> Result<(), MapError> {
     fn copy(parent: u64, child: u64, level: u32, base: u64) -> Result<(), MapError> {
         let span = 1u64 << (12 + 9 * level);

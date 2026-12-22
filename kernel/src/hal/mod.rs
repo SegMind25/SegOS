@@ -11,6 +11,7 @@ pub mod rtc;
 pub mod serial;
 pub mod smp;
 pub mod syscall;
+pub mod tlb;
 pub mod x86;
 
 /// Brings the CPU into a known state: segments, TSS, exception handlers,

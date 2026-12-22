@@ -33,6 +33,7 @@ use crate::abi::{Errno, KResult};
 use crate::fs::{self, FdTable, File, Inode};
 use crate::hal::idt::TrapFrame;
 use crate::hal::percpu::this_cpu;
+use crate::hal::tlb;
 use crate::hal::x86::{self, FxArea};
 use crate::mm::paging;
 use crate::mm::vm::AddressSpace;
@@ -329,7 +330,7 @@ impl UserThread {
     pub(crate) fn replace_mm(&self, mm: Arc<AddressSpace>) -> Option<Arc<AddressSpace>> {
         x86::without_interrupts(|| {
             self.pml4.store(mm.pml4(), Ordering::Relaxed);
-            unsafe { x86::write_cr3(mm.pml4()) };
+            tlb::load(mm.pml4());
             self.mm.lock().replace(mm)
         })
     }
@@ -975,7 +976,7 @@ pub fn switch_hook(prev: &Task, next: &Task) {
             this_cpu().set_kernel_stack(next.kernel_stack_top());
             let pml4 = u.pml4.load(Ordering::Relaxed);
             if cr3 != pml4 {
-                unsafe { x86::write_cr3(pml4) };
+                tlb::load(pml4);
             }
             unsafe {
                 x86::wrmsr(x86::msr::FS_BASE, u.fs_base.load(Ordering::Relaxed));
@@ -989,7 +990,7 @@ pub fn switch_hook(prev: &Task, next: &Task) {
             // table is never left loaded on some CPU.
             let kernel = paging::kernel_pml4();
             if cr3 != kernel {
-                unsafe { x86::write_cr3(kernel) };
+                tlb::load(kernel);
             }
         }
     }
@@ -1058,7 +1059,7 @@ fn exit_thread(status: i32) -> ! {
         x86::without_interrupts(|| {
             let kernel = paging::kernel_pml4();
             u.pml4.store(kernel, Ordering::Relaxed);
-            unsafe { x86::write_cr3(kernel) };
+            tlb::load(kernel);
         });
         let mm = u.mm.lock().take();
         drop(mm);

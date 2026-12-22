@@ -41,6 +41,8 @@ impl<T> SpinLock<T> {
             .is_err()
         {
             while self.locked.load(Ordering::Relaxed) {
+                // The holder may be waiting for this CPU's TLB flush.
+                crate::hal::tlb::answer();
                 core::hint::spin_loop();
             }
         }

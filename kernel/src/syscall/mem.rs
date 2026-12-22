@@ -85,9 +85,10 @@ pub fn mmap(
         {
             return fill(ctx, hint, len, file.as_deref(), off);
         }
-        mm.find_free(len)?
+        let start = mm.map_anywhere(len, prot, Kind::Anon)?;
+        return fill(ctx, start, len, file.as_deref(), off);
     };
-    let replace = flags & MAP_FIXED_NOREPLACE == 0 && fixed;
+    let replace = flags & MAP_FIXED_NOREPLACE == 0;
     mm.map(start, len, prot, Kind::Anon, replace)?;
     fill(ctx, start, len, file.as_deref(), off)
 }
@@ -120,9 +121,7 @@ pub(super) fn map_shared(
         )?;
         addr
     } else {
-        let s = mm.find_free(len)?;
-        mm.map(s, len, prot, Kind::Shared, false)?;
-        s
+        mm.map_anywhere(len, prot, Kind::Shared)?
     };
     let pages = len / PAGE_SIZE;
     let mut frames = Vec::with_capacity(pages as usize);

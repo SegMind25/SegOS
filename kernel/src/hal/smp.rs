@@ -106,6 +106,7 @@ pub fn start_aps(rsdp: u64) -> u32 {
     let me = apic::id();
     if ids.len() <= 1 {
         crate::info!("smp: 1 CPU");
+        super::tlb::all_cpus_up();
         return 1;
     }
 
@@ -152,6 +153,7 @@ pub fn start_aps(rsdp: u64) -> u32 {
         }
     }
     frame::free(page);
+    super::tlb::all_cpus_up();
     let online = ONLINE.load(Ordering::Acquire);
     crate::info!("smp: {online} CPUs online");
     online

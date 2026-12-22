@@ -27,6 +27,11 @@ pub struct PerCpu {
     /// Touched only by this CPU, with interrupts disabled.
     pub(crate) current: UnsafeCell<Option<Arc<Task>>>,
     pub(crate) idle: Once<Arc<Task>>,
+    /// The page table loaded here, and the flushes other CPUs asked for
+    /// and this one did (see `tlb`).
+    pub(super) user_table: AtomicU64,
+    pub(super) tlb_asked: AtomicU64,
+    pub(super) tlb_done: AtomicU64,
 }
 
 unsafe impl Sync for PerCpu {}
@@ -50,6 +55,9 @@ pub fn init(index: u32, lapic_id: u32, tss: *mut TaskStateSegment) {
         ticks: AtomicU64::new(0),
         current: UnsafeCell::new(None),
         idle: Once::new(),
+        user_table: AtomicU64::new(0),
+        tlb_asked: AtomicU64::new(0),
+        tlb_done: AtomicU64::new(0),
     }));
     cpu.self_ptr = cpu;
     unsafe {
@@ -80,6 +88,11 @@ pub fn this_cpu() -> &'static PerCpu {
         core::arch::asm!("mov {}, gs:[0]", out(reg) ptr, options(nostack, readonly, preserves_flags))
     };
     unsafe { &*ptr }
+}
+
+/// Calls `f` with each CPU's block, interrupts off.
+pub fn for_each(f: impl FnMut(&'static PerCpu)) {
+    CPUS.lock().iter().copied().for_each(f);
 }
 
 pub fn count() -> usize {

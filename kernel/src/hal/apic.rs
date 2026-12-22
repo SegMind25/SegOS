@@ -9,6 +9,8 @@ use super::x86;
 use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 pub const TIMER_VECTOR: u8 = 0x20;
+/// Another CPU changed page tables loaded here (see `tlb`).
+pub const TLB_VECTOR: u8 = 0xf0;
 pub const SPURIOUS_VECTOR: u8 = 0xff;
 /// Timer interrupts per second, per CPU, at boot; also the clock tick
 /// programs see (`AT_CLKTCK`, `times`), which never changes.
@@ -187,6 +189,13 @@ fn wait_icr_idle() {
     while read(REG_ICR_LOW) & (1 << 12) != 0 {
         core::hint::spin_loop();
     }
+}
+
+/// Interrupts another CPU. Interrupts are off.
+pub fn send_ipi(apic_id: u32, vector: u8) {
+    wait_icr_idle();
+    write(REG_ICR_HIGH, apic_id << 24);
+    write(REG_ICR_LOW, 0x4000 | vector as u32); // fixed, level assert
 }
 
 /// INIT, then two STARTUP IPIs: the AP begins in real mode at

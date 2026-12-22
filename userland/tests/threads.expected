@@ -76,6 +76,7 @@ ok   syscall(SYS_get_robust_list, 0, &head, &len) == 0 && len == 3 * sizeof(long
 ok   threads_in_status() == 4
 ok   task_entries() == 4
 ok   access(path, R_OK) == 0
+ok   threads_in_state('R') == 1 && threads_in_state('S') == 3
 ok   threads_after_join() == 1
 ok   WIFEXITED(st) && WEXITSTATUS(st) == 1
 # scheduling
@@ -83,4 +84,10 @@ ok   sched_getaffinity(0, sizeof set, &set) == 0
 ok   CPU_COUNT(&set) >= 1
 ok   sched_yield() == 0
 ok   sched_getcpu() >= 0
+# one memory map, many threads
+ok   bad == 0
+ok   late == 0
+ok   faulted == 20
+ok   torn == 0
+ok   pthread_join(t[0], &ret) == 0 && ret == (void *)1
 PASSED

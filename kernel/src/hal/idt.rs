@@ -266,6 +266,10 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
             }
             crate::task::sched::preempt();
         }
+        v if v == super::apic::TLB_VECTOR as u64 => {
+            super::tlb::answer();
+            super::apic::eoi();
+        }
         v if v == crate::drivers::KEYBOARD_VECTOR as u64 => {
             crate::drivers::ps2kbd::irq();
             super::apic::eoi();
