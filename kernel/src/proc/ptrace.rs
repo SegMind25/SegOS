@@ -430,17 +430,24 @@ pub fn on_exec(u: &UserThread, old_tid: u32) {
     }
 }
 
-/// `clone` made `child` (a thread or process): traced along if the
-/// tracer's options say so, then PTRACE_EVENT_FORK/VFORK/CLONE.
-pub fn on_clone(u: &UserThread, child: &Arc<Task>, flags: u64, thread: bool) {
+/// The event a `clone` in a traced thread reports: its link, the event and
+/// the event message.
+pub type CloneEvent = (Arc<Link>, i32, u64);
+
+/// `clone` made `child` (a thread or process), which has not run yet:
+/// traced along if the tracer's options say so, starting with a stop. It
+/// must be tied before it can run, or it may exit first and the tracer
+/// wait for its stop for ever. Returns the event for [`on_clone`].
+pub fn trace_child(
+    u: &UserThread,
+    child: &Arc<Task>,
+    flags: u64,
+    thread: bool,
+) -> Option<CloneEvent> {
     use super::clone_flags::*;
     const CLONE_UNTRACED: u64 = 0x0080_0000;
-    let Some(l) = link(u) else {
-        return;
-    };
-    let Some(tracer) = l.tracer.upgrade() else {
-        return;
-    };
+    let l = link(u)?;
+    let tracer = l.tracer.upgrade()?;
     let exit_sig = (flags & 0xff) as i32;
     let (ev, opt) = if flags & CLONE_VFORK != 0 {
         (EVENT_VFORK, O_TRACEVFORK)
@@ -450,14 +457,22 @@ pub fn on_clone(u: &UserThread, child: &Arc<Task>, flags: u64, thread: bool) {
         (EVENT_CLONE, O_TRACECLONE)
     };
     if flags & CLONE_UNTRACED != 0 || !l.opt(opt) {
-        return;
+        return None;
     }
     let nl = Link::new(&tracer, child, l.seized, l.options.load(Ordering::Relaxed));
     nl.start_sig.store(signo::SIGSTOP as u32, Ordering::Relaxed);
     nl.interrupt.store(true, Ordering::Relaxed);
     attach(&tracer, child, nl);
     let msg = child.user().map_or(0, |c| tracer.pid_ns.nr(c.tid));
-    event(u, &l, ev, msg as u64);
+    Some((l, ev, msg as u64))
+}
+
+/// After the child of a `clone` was started: PTRACE_EVENT_FORK, VFORK or
+/// CLONE in the caller.
+pub fn on_clone(u: &UserThread, traced: Option<CloneEvent>) {
+    if let Some((l, ev, msg)) = traced {
+        event(u, &l, ev, msg);
+    }
 }
 
 /// After a vfork child let its parent go.
@@ -531,11 +546,12 @@ pub fn kick(u: &UserThread) {
 }
 
 /// For `wait4` in tracer `me`: a stop or exit of a tracee matching
-/// `matches` (by tid and process) not yet reported. Returns (tid in the
+/// `matches` (by tid and process, None once its task is gone) not yet
+/// reported. Returns (tid in the
 /// caller's namespace, wait status), or whether any tracee matched.
 pub fn wait_tracees(
     me: &Process,
-    matches: &dyn Fn(u32, &Process) -> bool,
+    matches: &dyn Fn(u32, Option<&Process>) -> bool,
 ) -> Result<(u32, i32), bool> {
     let mut found = false;
     let mut list = me.tracees.lock();
@@ -548,7 +564,7 @@ pub fn wait_tracees(
         let Some(u) = t.user() else {
             continue;
         };
-        if !matches(l.tid, &u.process) {
+        if !matches(l.tid, Some(&u.process)) {
             continue;
         }
         found = true;
@@ -569,7 +585,7 @@ pub fn wait_tracees(
     // Exited tracees whose task is gone still report.
     if out.is_none() {
         for (i, l) in list.iter().enumerate() {
-            if l.thread.strong_count() != 0 {
+            if l.thread.strong_count() != 0 || !matches(l.tid, None) {
                 continue;
             }
             let st = l.st.lock();

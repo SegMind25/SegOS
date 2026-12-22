@@ -4,7 +4,8 @@
  * TRACESYSGOOD (registers at entry, a changed call, a skipped call with
  * the result the tracer chose); PEEKDATA and POKEDATA; signals the
  * tracer sees first, drops or passes on (GETSIGINFO); int3 and single
- * steps; PTRACE_O_TRACEFORK and TRACEEXEC; TRACEEXIT; PTRACE_ATTACH and
+ * steps; PTRACE_O_TRACEFORK and TRACEEXEC, also for
+ * children that exit at once; TRACEEXIT; PTRACE_ATTACH and
  * DETACH of a running process, TracerPid; PTRACE_SEIZE and INTERRUPT.
  * `cargo xtask test` runs it on Linux and on SegOS; both must print
  * exactly ptrace.expected and exit with 0.
@@ -273,6 +274,48 @@ static void part_fork_exec(void)
 	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 3);
 }
 
+/* A traced fork's child is traced from its first instruction, however
+ * short it lives and whichever CPU it starts on: none may be missed. */
+static void part_fork_race(void)
+{
+	pid_t pid = fork();
+	if (pid == 0) {
+		pt(PTRACE_TRACEME, 0, 0, 0);
+		raise(SIGSTOP);
+		for (int i = 0; i < 100; i++) {
+			pid_t g = fork();
+			if (g == 0)
+				_exit(7);
+			int s;
+			waitpid(g, &s, 0);
+		}
+		_exit(6);
+	}
+	wait_for(pid);
+	pt(PTRACE_SETOPTIONS, pid, 0, PTRACE_O_TRACEFORK);
+	pt(PTRACE_CONT, pid, 0, 0);
+	int forks = 0, stops = 0, exits = 0, st = 0;
+	for (;;) {
+		pid_t p = waitpid(-1, &st, __WALL);
+		if (p < 0 || (p == pid && !WIFSTOPPED(st)))
+			break;
+		if (!WIFSTOPPED(st)) {
+			exits += WIFEXITED(st) && WEXITSTATUS(st) == 7;
+			continue;
+		}
+		int sig = 0;
+		if (p != pid)
+			stops += WSTOPSIG(st) == SIGSTOP;
+		else if (st >> 8 == (SIGTRAP | PTRACE_EVENT_FORK << 8))
+			forks++;
+		else
+			sig = WSTOPSIG(st);
+		pt(PTRACE_CONT, p, 0, sig);
+	}
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 6);
+	CHECK(forks == 100 && stops == 100 && exits == 100);
+}
+
 static int tracer_pid_of(pid_t pid)
 {
 	char path[64], line[256];
@@ -342,6 +385,7 @@ int main(int argc, char **argv)
 	part_syscalls();
 	part_steps();
 	part_fork_exec();
+	part_fork_race();
 	part_attach();
 	CHECK(pt(PTRACE_GETREGS, 999999, 0, 0) == -1 && errno == ESRCH);
 	printf("%s\n", failures ? "FAILED" : "PASSED");

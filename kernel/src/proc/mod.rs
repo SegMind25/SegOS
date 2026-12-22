@@ -559,8 +559,15 @@ fn inherit_restrictions(thread: &UserThread, t: &UserThread) {
 }
 
 /// Starts `thread` (of `p`) with `frame`, adding it to the process's
-/// threads first. Fails if the group is exiting.
-fn start_thread(p: &Arc<Process>, thread: UserThread, frame: TrapFrame) -> KResult<Arc<Task>> {
+/// threads first. `before` sees the thread before it can run (another CPU
+/// may take it at once, and even finish it). Fails if the group is
+/// exiting.
+fn start_thread(
+    p: &Arc<Process>,
+    thread: UserThread,
+    frame: TrapFrame,
+    before: impl FnOnce(&Arc<Task>),
+) -> KResult<Arc<Task>> {
     let task = task::new_user(thread, frame);
     {
         let mut threads = p.threads.lock();
@@ -569,6 +576,7 @@ fn start_thread(p: &Arc<Process>, thread: UserThread, frame: TrapFrame) -> KResu
         }
         threads.push(Arc::downgrade(&task));
     }
+    before(&task);
     task::start(task.clone());
     Ok(task)
 }
@@ -613,7 +621,7 @@ pub fn spawn(
     let frame = initial_frame(image.entry, image.rsp);
     let thread = new_thread(process.clone(), mm);
     TABLE.lock().insert(pid, process.clone());
-    start_thread(&process, thread, frame)
+    start_thread(&process, thread, frame, |_| ())
 }
 
 /// `clone` flags (sched.h).
@@ -837,9 +845,11 @@ pub fn clone(
         p.children.lock().push(child.clone());
     }
     TABLE.lock().insert(pid, child.clone());
-    let task = start_thread(&child, thread, child_frame)?;
-    ptrace::on_clone(t, &task, flags, false);
-    drop(task);
+    let mut traced = None;
+    start_thread(&child, thread, child_frame, |task| {
+        traced = ptrace::trace_child(t, task, flags, false);
+    })?;
+    ptrace::on_clone(t, traced);
     if let Some(done) = vfork {
         // The child borrows our memory until it execs or exits.
         done.wait();
@@ -902,13 +912,14 @@ fn clone_thread(
     if stack != 0 {
         child_frame.rsp = stack;
     }
-    match start_thread(p, thread, child_frame) {
-        Ok(task) => ptrace::on_clone(t, &task, flags, true),
-        Err(e) => {
-            p.pid_ns.detach(tid);
-            return Err(e);
-        }
+    let mut traced = None;
+    if let Err(e) = start_thread(p, thread, child_frame, |task| {
+        traced = ptrace::trace_child(t, task, flags, true);
+    }) {
+        p.pid_ns.detach(tid);
+        return Err(e);
     }
+    ptrace::on_clone(t, traced);
     Ok(ns_tid)
 }
 
@@ -1206,11 +1217,11 @@ pub fn wait(me: &Arc<Process>, pid: i32, options: u32) -> KResult<Option<(u32, i
             }
         }
         // Tracees report their stops and exits whatever WUNTRACED says.
-        let traced = |tid: u32, q: &Process| match pid {
+        let traced = |tid: u32, q: Option<&Process>| match pid {
             -1 => true,
-            0 => q.pgid() == me.pgid(),
+            0 => q.is_some_and(|q| q.pgid() == me.pgid()),
             p if p > 0 => tid == target,
-            _ => q.pgid() == target,
+            _ => q.is_some_and(|q| q.pgid() == target),
         };
         match ptrace::wait_tracees(me, &traced) {
             Ok(r) => return Ok(Some(r)),

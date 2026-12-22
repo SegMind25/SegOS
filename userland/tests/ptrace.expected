@@ -58,6 +58,8 @@ ok   pt(PTRACE_GETEVENTMSG, pid, 0, (unsigned long)&former) == 0
 ok   former == (unsigned long)pid
 ok   pt(PTRACE_CONT, pid, 0, 0) == 0
 ok   WIFEXITED(st) && WEXITSTATUS(st) == 3
+ok   WIFEXITED(st) && WEXITSTATUS(st) == 6
+ok   forks == 100 && stops == 100 && exits == 100
 ok   tracer_pid_of(pid) == 0
 ok   pt(PTRACE_ATTACH, pid, 0, 0) == 0
 ok   pt(PTRACE_ATTACH, pid, 0, 0) == -1 && errno == EPERM
