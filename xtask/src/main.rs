@@ -964,6 +964,11 @@ fn shell_session(img: &Path) -> Result<(), String> {
     std::fs::write(&stick_path, stick)
         .map_err(|e| format!("cannot write {}: {e}", stick_path.display()))?;
     let mut child = qemu(img)
+        // Two of Intel's cards, each on a network of its own.
+        .args(["-netdev", "user,id=net1,net=10.0.3.0/24"])
+        .args(["-device", "e1000e,netdev=net1,romfile="])
+        .args(["-netdev", "user,id=net2,net=10.0.4.0/24"])
+        .args(["-device", "igb,netdev=net2,romfile="])
         .args(["-display", "none"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1074,6 +1079,10 @@ fn shell_session(img: &Path) -> Result<(), String> {
         steps.push((
             "ping -c 1 -W 5 10.0.2.2 | grep -c 'bytes from' | sed 's/^/PINGS=/'",
             "PINGS=1",
+        ));
+        steps.push((
+            "for n in 3 4; do ping -c 1 -W 5 10.0.$n.2 | grep -c 'bytes from' | sed \"s/^/INTEL-$n=/\"; done | xargs",
+            "INTEL-3=1 INTEL-4=1",
         ));
         steps.push((
             leak(format!(

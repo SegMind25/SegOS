@@ -1,4 +1,4 @@
-//! MSI-X: devices interrupting the CPU with a message instead of a wire.
+//! MSI-X and MSI: devices interrupting the CPU with a message instead of a wire.
 //!
 //! A driver takes a vector here, points one of its device's MSI-X table
 //! entries at this CPU's local APIC with that vector, and then sleeps in
@@ -7,6 +7,7 @@
 //! milliseconds, never a hang.
 
 use super::pci::{Bar, Device};
+use crate::sync::Once;
 use crate::task::wait::WaitQueue;
 use core::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
@@ -17,12 +18,15 @@ const COUNT: usize = 64;
 pub struct Irq {
     queue: WaitQueue,
     count: AtomicU64,
+    /// Another interrupt whose waiters this one wakes too.
+    also: Once<&'static Irq>,
 }
 
 #[allow(clippy::declare_interior_mutable_const)]
 const NEW: Irq = Irq {
     queue: WaitQueue::new(),
     count: AtomicU64::new(0),
+    also: Once::new(),
 };
 static IRQS: [Irq; COUNT] = [NEW; COUNT];
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -30,8 +34,7 @@ static NEXT: AtomicUsize = AtomicUsize::new(0);
 /// Called from the interrupt handler for vectors in our range.
 pub fn irq(vector: u8) {
     if let Some(i) = IRQS.get((vector - FIRST_VECTOR) as usize) {
-        i.count.fetch_add(1, Ordering::Release);
-        i.queue.wake_all();
+        i.notify();
     }
     crate::hal::apic::eoi();
 }
@@ -45,6 +48,15 @@ impl Irq {
     pub fn notify(&self) {
         self.count.fetch_add(1, Ordering::Release);
         self.queue.wake_all();
+        if let Some(also) = self.also.get() {
+            also.count.fetch_add(1, Ordering::Release);
+            also.queue.wake_all();
+        }
+    }
+
+    /// From now on, wakes `other`'s waiters as well.
+    pub fn pass_on(&self, other: &'static Irq) {
+        self.also.call_once(|| other);
     }
 
     /// Sleeps until `done()` holds; re-checks every 10 ms and gives up
@@ -107,5 +119,27 @@ pub fn enable(dev: &Device, entry: u16) -> Option<&'static Irq> {
     }
     // MSI-X on, function mask off; legacy INTx stays disabled.
     dev.addr.write16(cap + 2, (control | 1 << 15) & !(1 << 14));
+    Some(&IRQS[index])
+}
+
+/// Enables plain MSI (one message for the whole device), which older
+/// devices and those in the chipset have. None as for [`enable`].
+pub fn enable_msi(dev: &Device) -> Option<&'static Irq> {
+    let cap = *dev.capabilities(0x05).first()?;
+    let control = dev.addr.read16(cap + 2);
+    let index = NEXT.fetch_add(1, Ordering::Relaxed);
+    if index >= COUNT {
+        return None;
+    }
+    let is64 = control & 1 << 7 != 0;
+    dev.addr
+        .write32(cap + 4, 0xfee0_0000 | crate::hal::apic::id() << 12);
+    if is64 {
+        dev.addr.write32(cap + 8, 0);
+    }
+    let data = if is64 { cap + 12 } else { cap + 8 };
+    dev.addr.write16(data, FIRST_VECTOR as u16 + index as u16);
+    // On, with one message (bits 4 to 6).
+    dev.addr.write16(cap + 2, control & !(7 << 4) | 1);
     Some(&IRQS[index])
 }

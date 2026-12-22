@@ -342,13 +342,18 @@ user network (10.0.2.2, `segos-host` in `/etc/hosts`).
 
 - **virtio-net** (`drivers/virtio_net.rs`): receive and transmit
   virtqueues, a page per frame, no offloads; received frames raise MSI-X.
+- **Intel's gigabit cards** (`drivers/e1000.rs`): 8254x, 8257x, the I217
+  to I219 in Intel's chipsets, 82576, I350, I210 and I211; MSI
+  (`drivers/msi.rs`). Tested on the three QEMU emulates (82540EM, 82574L,
+  82576), not yet on a real PC.
 - **The stack** (`net/`), written for SegOS: interfaces `lo` and `ethN`,
   Ethernet and ARP (queueing until the answer), routing (subnet, default
-  gateway, local addresses through loopback), IPv4 without fragments,
+  gateway, local addresses through loopback), IPv4 with fragments,
   ICMP (echo replies; raw and ping sockets), UDP, and TCP: three-way
-  handshake both ways, listen backlog, retransmission with back-off,
-  flow control with 64 KiB windows, zero-window probes, half-close,
-  RST, TIME_WAIT. A network thread runs input and the timers.
+  handshake both ways, listen backlog, retransmission timed by the
+  measured round trip, scaled windows (1 MiB buffers), selective
+  acknowledgements, fast retransmit and Reno's congestion control,
+  zero-window probes, half-close, RST, TIME_WAIT. A network thread runs input and the timers.
 - **DHCP** client at boot; `/proc/net/pnp` lists the DNS servers and
   `/etc/resolv.conf` links to it, as with Linux's kernel autoconfig.
 - **Sockets**: AF_INET stream, datagram and ICMP; options (`SO_ERROR`
@@ -359,12 +364,12 @@ user network (10.0.2.2, `segos-host` in `/etc/hosts`).
   `route`, `tcp`.
 - **Smaller**: `close_range`, `alarm`/`setitimer`/`getitimer` (ping's
   interval timer).
-- **Tests**: `userland/tests/inet.c` (TCP and UDP over loopback, 63
+- **Tests**: `userland/tests/inet.c` (TCP and UDP over loopback, 68
   checks, recorded on Linux); the shell session checks DHCP, `ping`,
-  `curl` over HTTPS and `ssh`.
+  `curl` over HTTPS and `ssh`, and `ping` through two of Intel's cards;
+  kernel tests send 2 MiB over a network that loses 3% and reorders 3%.
 
-Not yet: IPv6, IP fragments, window scaling and SACK, congestion
-control, an e1000 driver for real PCs.
+Not yet: IPv6; drivers for Realtek's cards and for Wi-Fi.
 
 ## 13. Phase 7, as built
 

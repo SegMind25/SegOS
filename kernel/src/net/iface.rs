@@ -127,7 +127,12 @@ pub fn add_ethernet(dev: Arc<dyn NetDevice>) {
     let n = IFACES.lock().iter().filter(|f| !f.is_loopback()).count();
     let mac = dev.mac();
     if let Some(irq) = dev.irq() {
-        WAKE.call_once(|| irq);
+        // The network thread sleeps on the first card's interrupt; the
+        // others' wake it too.
+        let first = *WAKE.call_once(|| irq);
+        if !core::ptr::eq(first, irq) {
+            irq.pass_on(first);
+        }
     }
     let f = new_iface(format!("eth{n}"), Some(dev.clone()));
     f.up.store(true, Ordering::Relaxed);
@@ -294,7 +299,7 @@ fn flush_waiting(ip: u32, mac: [u8; 6]) {
 fn arp_tick(now: u64) {
     let mut retry = Vec::new();
     WAITING.lock().retain_mut(|p| {
-        if now - p.since < 1_000_000_000 {
+        if now.saturating_sub(p.since) < 1_000_000_000 {
             return true;
         }
         p.tries += 1;
