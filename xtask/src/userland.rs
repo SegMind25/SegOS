@@ -126,7 +126,7 @@ fn arch_busybox(dir: &Path, bin: &Path) -> Result<PathBuf, String> {
         )
     };
     let ok = Command::new("curl")
-        .args(["-fsSL", "--retry", "3", "-L", "-o"])
+        .args(["-fsSL", "--retry", "4", "--retry-all-errors", "-o"])
         .arg(&pkg)
         .arg(url)
         .status()

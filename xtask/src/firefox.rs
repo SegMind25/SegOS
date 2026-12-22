@@ -52,7 +52,7 @@ fn unpacked() -> Result<PathBuf, String> {
         let part = dir.join(format!("firefox-{VERSION}.tar.xz.part"));
         eprintln!("xtask: downloading Firefox {VERSION} from {}", url());
         let ok = Command::new("curl")
-            .args(["-fsSL", "--retry", "3", "-o"])
+            .args(["-fsSL", "--retry", "4", "--retry-all-errors", "-o"])
             .arg(&part)
             .arg(url())
             .status()

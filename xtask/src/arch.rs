@@ -87,7 +87,7 @@ fn fetch(url: &str, to: &Path) -> Result<(), String> {
     std::fs::create_dir_all(to.parent().unwrap()).map_err(|e| e.to_string())?;
     let part = to.with_extension("part");
     let ok = Command::new("curl")
-        .args(["-fsSL", "--retry", "3", "-o"])
+        .args(["-fsSL", "--retry", "4", "--retry-all-errors", "-o"])
         .arg(&part)
         .arg(url)
         .status()
