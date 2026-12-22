@@ -86,9 +86,12 @@ jobs:
           pacman -Syu --noconfirm --needed \
             base-devel git rustup musl e2fsprogs curl tar zstd \
             qemu-system-x86 edk2-ovmf openssh python openssl
-      # The runner's kernel is Ubuntu's: see the kernel job.
+      # The runner's kernel is Ubuntu's: see the kernel job. (The image has
+      # no sysctl program.)
       - name: Allow unprivileged user namespaces
-        run: sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+        run: |
+          f=/proc/sys/kernel/apparmor_restrict_unprivileged_userns
+          if [ -e $f ]; then echo 0 > $f; fi
       # Arch Linux's bootstrap and mirror, the same as the Ubuntu job.
       - name: Cache the Arch Linux downloads
         uses: actions/cache@v4
