@@ -59,7 +59,7 @@ jobs:
             rm "$RUNNER_TEMP/update.key"
           else
             echo "::warning::no secret SEGOS_UPDATE_KEY: systems installed from this disc cannot update themselves"
-            cargo xtask iso
+            cargo xtask iso --release
             mkdir -p target/release-files
             mv target/segos.iso target/release-files/
             (cd target/release-files && sha256sum segos.iso > SHA256SUMS)
