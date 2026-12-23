@@ -688,7 +688,7 @@ impl Desk {
                 if let Some(s) = self.surface_mut(k) {
                     s.configured = true;
                 }
-                let w = self.default_size();
+                let w = self.default_size(k);
                 self.configure(k, w.0, w.1);
             }
             Role::Toplevel if has && acked && self.win_index(k).is_none() => self.map_window(k),
@@ -814,9 +814,14 @@ impl Desk {
         shown
     }
 
-    /// Size suggested to a new window: 0 x 0, its choice.
-    fn default_size(&self) -> (i32, i32) {
-        (0, 0)
+    /// Size suggested to a new window: 0 x 0, its choice, or the screen's
+    /// if it asked to be maximized.
+    pub fn default_size(&self, k: SKey) -> (i32, i32) {
+        if self.surface(k).is_some_and(|s| s.start_max) {
+            self.full_size(k)
+        } else {
+            (0, 0)
+        }
     }
 
     /// Sends a toplevel its size and states (activated, maximized).
@@ -829,10 +834,11 @@ impl Desk {
             return;
         }
         let mut states = Vec::new();
-        if self
-            .win_index(k)
-            .is_some_and(|i| self.wins[i].saved.is_some())
-        {
+        let maximized = match self.win_index(k) {
+            Some(i) => self.wins[i].saved.is_some(),
+            None => s.start_max,
+        };
+        if maximized {
             states.push(1);
         }
         if self.drag.is_some_and(|d| d.key == k && d.edges != 0) {
@@ -840,6 +846,9 @@ impl Desk {
         }
         if self.focus == Some(k) {
             states.push(4);
+        }
+        if let Some(s) = self.surface_mut(k) {
+            s.sent = (w, h);
         }
         let serial = self.next_serial();
         self.send(k.c, Event::new(toplevel, 0).i32(w).i32(h).array(&states));

@@ -202,13 +202,21 @@ impl Desk {
         let x = ((self.w - g.w) / 2 + (n % 6) * 28 - 70).clamp(0, (self.w - g.w).max(0));
         let y = ((area_h - g.h) / 2 + (n % 6) * 28 - 40).clamp(deco, (area_h - g.h).max(deco));
         let opened = self.wins.iter().map(|w| w.opened + 1).max().unwrap_or(0);
+        // One that starts maximized has most of the screen when restored.
+        let saved = self.surface(k).is_some_and(|s| s.start_max).then_some((
+            self.w / 8,
+            area_h / 8 + deco,
+            self.w * 3 / 4,
+            area_h * 3 / 4,
+        ));
+        let (x, y) = if saved.is_some() { (0, deco) } else { (x, y) };
         self.wins.push(Win {
             key: k,
             x,
             y,
             minimized: false,
             opened,
-            saved: None,
+            saved,
             anchor: (None, None),
         });
         self.focus_window(Some(k));
@@ -362,11 +370,28 @@ impl Desk {
         }
     }
 
+    /// The size of a maximized window's contents.
+    pub fn full_size(&self, k: SKey) -> (i32, i32) {
+        let deco = if self.decorated(k) { TITLE } else { 0 };
+        (self.w, self.h - PANEL - deco)
+    }
+
+    /// Maximizes or restores a window. Whatever comes of it, its program is
+    /// sent a size: some (GTK's) draw nothing until they are.
     pub fn maximize(&mut self, k: SKey, on: bool) {
-        let Some(i) = self.win_index(k) else { return };
-        if on && self.fixed(k) {
+        let on = on && !self.fixed(k);
+        let Some(i) = self.win_index(k) else {
+            let Some(s) = self.surface_mut(k) else { return };
+            s.start_max = on;
+            // Before its first commit it is sent none.
+            if s.configured {
+                let (w, h) = self.default_size(k);
+                self.configure(k, w, h);
+            }
             return;
-        }
+        };
+        let full = self.full_size(k);
+        let sent = self.surface(k).map_or((0, 0), |s| s.sent);
         let deco = if self.decorated(k) { TITLE } else { 0 };
         let g = self
             .surface(k)
@@ -380,7 +405,7 @@ impl Desk {
             }
             win.x = 0;
             win.y = deco;
-            (self.w, self.h - PANEL - deco)
+            full
         } else {
             match win.saved.take() {
                 Some((x, y, w, h)) => {
@@ -388,7 +413,8 @@ impl Desk {
                     win.y = y;
                     (w, h)
                 }
-                None => return,
+                // Restored already: the same again.
+                None => sent,
             }
         };
         self.configure(k, w, h);

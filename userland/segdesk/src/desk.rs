@@ -161,6 +161,10 @@ pub struct Surface {
     /// Window geometry (xdg_surface.set_window_geometry), surface-local.
     pub geometry: Option<Rect>,
     pub configured: bool,
+    /// The size it was last sent.
+    pub sent: (i32, i32),
+    /// It asked to be maximized before it was on the screen.
+    pub start_max: bool,
     pub acked: bool,
     /// For a subsurface: the parent surface and its position on it.
     pub parent: Option<u32>,

@@ -49,7 +49,7 @@ use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::process::Command;
 use std::time::{Duration, Instant};
-use sys::{POLLERR, POLLHUP, POLLIN, PollFd};
+use sys::{POLLERR, POLLHUP, POLLIN, POLLOUT, PollFd};
 
 /// The shortest time between two frames.
 const FRAME: Duration = Duration::from_millis(16);
@@ -242,9 +242,16 @@ fn serve(
         }
         let cids: Vec<u32> = d.clients.keys().copied().collect();
         for c in &cids {
+            // One that has not read all it was sent is written to again
+            // as soon as it has.
+            let more = if d.clients[c].out.is_empty() {
+                0
+            } else {
+                POLLOUT
+            };
             fds.push(PollFd {
                 fd: d.clients[c].fd(),
-                events: POLLIN,
+                events: POLLIN | more,
                 revents: 0,
             });
         }
