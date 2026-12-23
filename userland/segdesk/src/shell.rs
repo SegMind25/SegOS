@@ -39,7 +39,7 @@ impl Desk {
         let mut shown: Vec<usize> = (0..self.wins.len()).collect();
         shown.sort_by_key(|&i| self.wins[i].opened);
         let left = PANEL + 6;
-        let right = self.update_rect().map_or(self.w - 120, |r| r.x - 6);
+        let right = self.update_rect().map_or(self.status_left(), |r| r.x - 6);
         let n = shown.len().max(1) as i32;
         let tw = ((right - left) / n).min(TASK_W);
         shown
@@ -57,7 +57,18 @@ impl Desk {
     /// The button that tells of a newer SegOS, left of the clock.
     pub(crate) fn update_rect(&self) -> Option<Rect> {
         let there = self.news.load(std::sync::atomic::Ordering::Relaxed);
-        there.then(|| Rect::new(self.w - 120 - 96, self.h - PANEL + 5, 92, PANEL - 10))
+        let x = self.status_left() - 96;
+        there.then(|| Rect::new(x, self.h - PANEL + 5, 92, PANEL - 10))
+    }
+
+    /// Where the battery and the clock begin.
+    pub(crate) fn status_left(&self) -> i32 {
+        self.w
+            - if self.battery.now().is_some() {
+                192
+            } else {
+                120
+            }
     }
 
     /// The launcher's programs that match what was typed in it.

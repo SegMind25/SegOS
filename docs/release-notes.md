@@ -13,8 +13,8 @@ machine, and choose *Install SegOS* in the launcher to put it on a disk.
   Wayland programs were tried (GNOME's Mines and Chess, KDE's KPatience and
   KMines, the space shooter `chromium-bsu`), and X11 ones (`xterm`,
   `glxgears`), which SegOS shows with its own X11 server. Debian's `.deb`
-  files run once turned into pacman's packages. Steam opens as far as its
-  sign-in window; games were not tried.
+  files run once turned into pacman's packages. Steam and Discord open as
+  far as their sign-in windows; games were not tried.
 - It installs next to Windows or another Linux, into free space on the
   disk, and asks at each start which one you want. To make space in Windows:
   Disk Management, right-click `C:`, *Shrink Volume*. Or it takes a whole
@@ -22,6 +22,8 @@ machine, and choose *Install SegOS* in the launcher to put it on a disk.
 - Network through a cable (Intel's and Realtek's cards; most Realtek
   ones not yet tried on a real PC), a USB network adapter, or an
   Android phone with USB tethering.
+- The battery's charge is next to the clock, and an *Update* button when
+  there is a newer SegOS.
 - Tested in virtual machines, **not yet on real PCs**: try it from the USB
   stick first, and make a backup before you install it.
 - Not there yet: drivers for AMD, Intel and NVIDIA graphics cards, Wi-Fi,

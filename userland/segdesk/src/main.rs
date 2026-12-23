@@ -12,6 +12,7 @@
 //!     segos-theme [list | next | NAME]   (pixel, segos, ubuntu, ...)
 
 mod apps;
+mod battery;
 mod calc;
 mod clip;
 mod desk;
@@ -211,6 +212,7 @@ fn serve(
             d.dirty = true;
         }
         d.check_theme();
+        d.dirty |= d.battery.look();
         d.check_constraints();
         if d.cursor_changed {
             d.cursor_changed = false;

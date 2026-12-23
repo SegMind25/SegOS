@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["bootinfo", "boot", "kernel", "sign", "xtask", "userland/segauth", "userland/segdesk", "userland/segupdate", "userland/wintest"]
+members = ["aml", "bootinfo", "boot", "kernel", "sign", "xtask", "userland/segauth", "userland/segdesk", "userland/segupdate", "userland/wintest"]
 # `cargo build` on the host builds only the build tool; the kernel is built
 # for x86_64-unknown-none by `cargo xtask build`.
 default-members = ["xtask"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"
@@ -14,6 +14,10 @@ repository = "https://github.com/SegMind25/SegOS"
 
 [profile.dev]
 panic = "abort"
+
+# It recurses, on the kernel's small stacks.
+[profile.dev.package.aml]
+opt-level = 3
 
 # The build tool hashes and signs whole systems with these.
 [profile.dev.package.segauth]

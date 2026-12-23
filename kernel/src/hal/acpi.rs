@@ -292,3 +292,52 @@ pub fn power_off() {
         super::apic::delay_us(10_000);
     }
 }
+
+/// The DSDT and the SSDTs: the tables with programs in them.
+pub fn definition_blocks() -> Vec<Vec<u8>> {
+    let rsdp = RSDP.load(core::sync::atomic::Ordering::Relaxed);
+    let mut at = Vec::new();
+    if let Some(fadt) = find(rsdp, b"FACP") {
+        let len = read::<SdtHeader>(fadt).length;
+        let x = if len >= 148 {
+            read::<u64>(fadt + 140)
+        } else {
+            0
+        };
+        at.push(if x != 0 {
+            x
+        } else {
+            read::<u32>(fadt + 40) as u64
+        });
+    }
+    at.extend(
+        tables(rsdp)
+            .into_iter()
+            .filter(|&t| read::<[u8; 4]>(t) == *b"SSDT"),
+    );
+    at.retain(|&t| t != 0);
+    let mut out = Vec::new();
+    for t in at {
+        let len = read::<SdtHeader>(t).length as usize;
+        if (36..=4 << 20).contains(&len) && checksum_ok(t, len) {
+            out.push(unsafe { core::slice::from_raw_parts(phys_to_virt(t), len) }.to_vec());
+        }
+    }
+    out
+}
+
+/// The command and data ports of a laptop's embedded controller: the usual
+/// ones, unless the ECDT has others.
+pub fn embedded_controller() -> (u16, u16) {
+    let rsdp = RSDP.load(core::sync::atomic::Ordering::Relaxed);
+    let usual = (0x66, 0x62);
+    let Some(t) = find(rsdp, b"ECDT") else {
+        return usual;
+    };
+    // Two "generic addresses": the kind first, the number four bytes in.
+    let port = |at: u64| (read::<u8>(at) == 1).then(|| read::<u64>(at + 4) as u16);
+    match (port(t + 36), port(t + 48)) {
+        (Some(c), Some(d)) if c != 0 && d != 0 => (c, d),
+        _ => usual,
+    }
+}

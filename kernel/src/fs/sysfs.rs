@@ -51,6 +51,7 @@ pub fn create() -> Arc<dyn Inode> {
     mkdir(&root, "fs/cgroup");
     devices(&root);
     power(&root);
+    supplies(&root);
     if crate::efi::available() {
         let efi = mkdir(&root, "firmware/efi");
         let _ = efi.insert("efivars", super::efivars::root(&efi));
@@ -135,6 +136,38 @@ fn power(root: &Arc<dyn Inode>) {
         power::alarm,
         power::set_alarm,
     );
+}
+
+/// Batteries and the charger (see battery.rs).
+fn supplies(root: &Arc<dyn Inode>) {
+    use crate::battery;
+    mkdir(root, "class/power_supply");
+    battery::wait_until_known();
+    let Some(now) = battery::now() else { return };
+    let read_only = |_: &str| Err(Errno::EACCES);
+    for (i, b) in now.batteries.iter().enumerate() {
+        for (k, (name, _)) in battery::files(b).into_iter().enumerate() {
+            let show = move || {
+                let now = battery::now();
+                let b = now.as_ref().and_then(|n| n.batteries.get(i));
+                b.map_or(String::new(), |b| battery::files(b)[k].1.clone() + "\n")
+            };
+            let path = format!("devices/power_supply/BAT{i}/{name}");
+            attr(root, &path, show, read_only);
+        }
+        let to = format!("../../devices/power_supply/BAT{i}");
+        link(root, &format!("class/power_supply/BAT{i}"), &to);
+    }
+    if now.charger.is_some() {
+        put(root, "devices/power_supply/AC/type", "Mains\n");
+        let show = || {
+            let on = battery::now().and_then(|n| n.charger) == Some(true);
+            format!("{}\n", on as u8)
+        };
+        attr(root, "devices/power_supply/AC/online", show, read_only);
+        let to = "../../devices/power_supply/AC";
+        link(root, "class/power_supply/AC", to);
+    }
 }
 
 fn mkdir(root: &Arc<dyn Inode>, path: &str) -> Arc<dyn Inode> {

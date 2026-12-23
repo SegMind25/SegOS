@@ -391,6 +391,21 @@ impl Desk {
             let x = r.x + (r.w - f.width(text, 13)) / 2;
             cv.text(f, 13, x, r.y + r.h / 2 + 5, text, rgb(t.on_accent()));
         }
+        // The battery: how full, and in green while it charges.
+        if let (Some(c), Some(f)) = (self.battery.now(), font.as_deref_mut()) {
+            let (x, y) = (self.status_left() + 8, y + PANEL / 2 - 6);
+            let col = match c {
+                c if c.charging => 0x3f_b9_50,
+                c if c.percent <= 15 => 0xe5_48_4d,
+                _ => t.text,
+            };
+            outline(cv, Rect::new(x, y, 24, 12), 1, rgb(t.text));
+            cv.fill(Rect::new(x + 24, y + 4, 2, 4), rgb(t.text));
+            let w = (20 * c.percent.min(100) as i32 / 100).max(1);
+            cv.fill(Rect::new(x + 2, y + 2, w, 8), rgb(col));
+            let text = format!("{}%", c.percent);
+            cv.text(f, 11, x + 31, y + 10, &text, rgb(t.text));
+        }
         // The clock.
         let (hh, mm, date) = crate::shell::clock();
         if let Some(f) = bold {

@@ -13,6 +13,8 @@
 //! was recorded to everyone recording. The volume controls are applied
 //! there too, the same on every codec.
 //!
+//! `/dev/snd/timer` ticks with a PCM's periods.
+//!
 //! Status and control (hw_ptr, state; appl_ptr, avail_min) live in pages
 //! that programs map; SYNC_PTR does the same without mapping them.
 
@@ -473,7 +475,11 @@ pub fn populate(dev: &Arc<dyn Inode>) {
     }
     crate::task::spawn_named("sound", mixer);
     if let Ok(snd) = dev.create("snd", FileType::Directory, 0o755) {
-        let mut nodes = vec![("controlC0", 0), ("pcmC0D0p", PLAYBACK_MINOR)];
+        let mut nodes = vec![
+            ("controlC0", 0),
+            ("pcmC0D0p", PLAYBACK_MINOR),
+            ("timer", TIMER_MINOR),
+        ];
         if hda::records() {
             nodes.push(("pcmC0D0c", CAPTURE_MINOR));
         }
@@ -486,6 +492,7 @@ pub fn populate(dev: &Arc<dyn Inode>) {
 
 const PLAYBACK_MINOR: u32 = 16;
 const CAPTURE_MINOR: u32 = 24;
+const TIMER_MINOR: u32 = 33;
 
 /// A device file in `/dev/snd`.
 struct Node {
@@ -515,6 +522,12 @@ impl Inode for Node {
                 ino: self.ino,
                 subscribed: AtomicBool::new(false),
                 seen: SpinLock::new([0; 4]),
+            }));
+        }
+        if self.minor == TIMER_MINOR {
+            return Some(Arc::new(Timer {
+                ino: self.ino,
+                state: SpinLock::new(TimerState::default()),
             }));
         }
         Some(Arc::new(Pcm {
@@ -1526,4 +1539,158 @@ fn pid() -> u32 {
     crate::task::try_current()
         .and_then(|t| t.user().map(|u| u.process.pid))
         .unwrap_or(0)
+}
+
+// ---- The timer ----
+
+/// An open `/dev/snd/timer`: it ticks with the periods of a PCM, for
+/// programs that wait for those and not for room (PulseAudio).
+struct Timer {
+    ino: u64,
+    state: SpinLock<TimerState>,
+}
+
+#[derive(Default)]
+struct TimerState {
+    /// Events with the time, instead of only numbers.
+    timed: bool,
+    /// The direction and subdevice it follows.
+    of: Option<(usize, usize)>,
+    running: bool,
+    /// The periods that were gone when it was last read.
+    seen: u64,
+}
+
+impl TimerState {
+    /// How many periods have gone in what it follows.
+    fn periods(&self) -> u64 {
+        let Some((dir, i)) = self.of else { return 0 };
+        let rings = RINGS.lock();
+        rings[dir].subs[i]
+            .as_ref()
+            .and_then(|s| s.hw_ptr.checked_div(s.period_size))
+            .unwrap_or(0)
+    }
+
+    /// The ticks to tell of. (A PCM that begins again counts from 0.)
+    fn due(&self) -> u64 {
+        let now = self.periods();
+        match self.running {
+            true if now < self.seen => now,
+            true => now - self.seen,
+            false => 0,
+        }
+    }
+}
+
+const TIMER_VERSION: u32 = 0x0002_0007;
+
+impl Inode for Timer {
+    fn file_type(&self) -> FileType {
+        FileType::CharDevice
+    }
+    fn ino(&self) -> u64 {
+        self.ino
+    }
+    fn perm(&self) -> u32 {
+        0o666
+    }
+    fn rdev(&self) -> u64 {
+        crate::fs::dev::makedev(116, TIMER_MINOR)
+    }
+    fn seekable(&self) -> bool {
+        false
+    }
+    fn poll(&self) -> u16 {
+        if self.state.lock().due() > 0 {
+            poll::POLLIN
+        } else {
+            0
+        }
+    }
+    fn poll_generation(&self) -> u64 {
+        GENERATION.load(Ordering::Relaxed)
+    }
+    /// struct snd_timer_read { resolution, ticks }, or struct
+    /// snd_timer_tread { event, time, value }.
+    fn read_stream(&self, buf: &mut [u8], nonblock: bool) -> KResult<usize> {
+        let due = || self.state.lock().due() > 0;
+        if !due() {
+            if nonblock {
+                return Err(Errno::EAGAIN);
+            }
+            WAIT.wait_interruptible(due)?;
+        }
+        let mut t = self.state.lock();
+        let ticks = t.due() as u32;
+        let len = if t.timed { 32 } else { 8 };
+        if buf.len() < len {
+            return Err(Errno::EINVAL);
+        }
+        t.seen = t.periods();
+        buf[..len].fill(0);
+        if t.timed {
+            let now = crate::time::monotonic_ns();
+            put32(buf, 0, 1); // SNDRV_TIMER_EVENT_TICK
+            put64(buf, 8, now / 1_000_000_000);
+            put64(buf, 16, now % 1_000_000_000);
+            put32(buf, 24, ticks);
+        } else {
+            put32(buf, 0, (1_000_000_000 / RATE as u64 * CHUNK) as u32);
+            put32(buf, 4, ticks);
+        }
+        Ok(len)
+    }
+    fn ioctl(&self, req: u32, arg: u64, mm: &AddressSpace) -> KResult<u64> {
+        if (req >> 8) & 0xff != b'T' as u32 {
+            return Err(Errno::ENOTTY);
+        }
+        let size = ioctl_size(req);
+        let mut t = self.state.lock();
+        match req & 0xff {
+            0x00 => mm.write(arg, &TIMER_VERSION)?,
+            // TREAD, with the time as this ABI has it anyway.
+            0x02 | 0xa4 => t.timed = mm.read::<i32>(arg)? != 0,
+            // SELECT: { class, its class, card, device, subdevice }.
+            0x10 if size >= 20 => {
+                let b = read_arg(mm, arg, 20)?;
+                let sub = get32(&b, 16) as usize;
+                // Class 3: a PCM's. Its subdevice, and the direction.
+                let there = get32(&b, 0) == 3 && get32(&b, 8) == 0 && get32(&b, 12) == 0;
+                if !there || sub >> 1 >= SUBS {
+                    return Err(Errno::ENODEV);
+                }
+                *t = TimerState {
+                    timed: t.timed,
+                    of: Some((sub & 1, sub >> 1)),
+                    ..TimerState::default()
+                };
+            }
+            // INFO: { flags, card, id, name, -, resolution }.
+            0x11 if size >= 168 => {
+                let mut b = vec![0u8; size];
+                put_str(&mut b, 8, 64, "PCM");
+                put_str(&mut b, 72, 80, "PCM playback or capture");
+                put64(&mut b, 160, 1_000_000_000 / RATE as u64 * CHUNK);
+                mm.copy_to(arg, &b)?;
+            }
+            // PARAMS: every period is told of, whatever was asked for.
+            0x12 => {
+                mm.read::<u32>(arg)?;
+            }
+            0x14 if size >= 32 => {
+                let mut b = vec![0u8; size];
+                put32(&mut b, 28, t.due().min(1) as u32);
+                mm.copy_to(arg, &b)?;
+            }
+            // START, STOP, CONTINUE, PAUSE.
+            0xa0 | 0xa2 => {
+                t.seen = t.periods();
+                t.running = true;
+            }
+            0xa1 | 0xa3 => t.running = false,
+            _ => return Err(Errno::ENOTTY),
+        }
+        Ok(0)
+    }
 }

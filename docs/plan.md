@@ -900,3 +900,8 @@ The demo: Firefox and Chromium run on the Wayland desktop.
     What is mounted on a directory is seen where it was mounted, not where
     a bind mount shows the same directory again; `--rbind` copies the
     mounts inside. Containers build their root this way.
+14. **Batteries** (`aml/`, `kernel/src/battery.rs`; done, tried with a
+    battery of the test machine's only): the firmware's AML is run by an
+    interpreter of our own, checked against ACPICA's, for
+    `/sys/class/power_supply` and the panel. `_INI` methods are not run, and
+    nobody listens to `Notify`: the charge is read every ten seconds.

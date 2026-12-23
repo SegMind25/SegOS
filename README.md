@@ -100,6 +100,15 @@ sudo pacman -S steam vulkan-swrast lib32-vulkan-swrast lib32-libxrandr
 far it was tried; signing in and games were not. SegOS draws on the processor, so
 expect only simple games to be fast enough.
 
+### Discord
+
+Its `.deb` turned into a package runs, up to the sign-in window (nobody has
+signed in yet). It needs these; `pulseaudio` is for voice:
+
+```bash
+sudo pacman -S gtk3 nss alsa-lib libnotify libxss libxtst libatomic pulseaudio
+```
+
 ### Windows programs
 
 `segwin` does for Windows programs what the C library does for Linux ones.

@@ -41,6 +41,14 @@ grep -q '^NoExtract' "$new/etc/pacman.conf"
 # 32-bit programs too.
 sed -i '/^#\[lib32\]$/,/^#Include/s/^#//' "$new/etc/pacman.conf"
 grep -q '^\[lib32\]' "$new/etc/pacman.conf"
+# PulseAudio, if it is installed: nothing here tells it of sound cards.
+mkdir -p "$new/etc/pulse/default.pa.d"
+cat > "$new/etc/pulse/default.pa.d/segos.pa" <<END
+# SegOS has no udev: ALSA's default sound card.
+.nofail
+load-module module-alsa-sink device=default sink_name=speakers
+load-module module-alsa-source device=default source_name=microphone
+END
 umount "$new/proc" "$new/tmp"
 umount -l "$new/dev"
 rm -rf "$new/var/lib/pacman/sync" "$new/etc/pacman.d/gnupg" "$new/var/log/pacman.log" \

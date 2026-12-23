@@ -12,6 +12,7 @@
 extern crate alloc;
 
 mod abi;
+mod battery;
 mod block;
 #[macro_use]
 mod console;
@@ -139,6 +140,7 @@ fn kernel_init(boot: &'static BootInfo) {
         mm::frame::free_count() * mm::PAGE_SIZE / (1024 * 1024)
     );
     drivers::pci::init();
+    battery::init();
     drivers::virtio_blk::init();
     drivers::nvme::init();
     drivers::ahci::init();

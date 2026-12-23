@@ -323,6 +323,8 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         231 => process::exit_group(ctx, a[0] as i32),
         61 => process::wait4(ctx, a[0] as i32, a[1], a[2] as u32, a[3]),
         62 | 200 | 234 => process::kill(ctx, a, nr),
+        // personality: Linux's own, whatever is asked for.
+        135 => Ok(0),
         63 => info::uname(ctx, a[0]),
         29 => ipc::shmget(ctx, a[0] as i32, a[1], a[2] as u32),
         30 => ipc::shmat(ctx, a[0] as i32, a[1], a[2] as u32),

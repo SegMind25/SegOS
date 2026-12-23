@@ -425,6 +425,7 @@ pub struct Desk {
     pub lock: Option<crate::lock::Lock>,
     /// What the pointer is over in the shell (for hover highlights).
     pub hover: Hover,
+    pub battery: crate::battery::Battery,
     /// There is a newer SegOS (`news.rs`).
     pub news: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub last_click: Option<(Instant, SKey)>,
@@ -502,6 +503,7 @@ impl Desk {
             sleep: false,
             lock: None,
             hover: Hover::Nothing,
+            battery: crate::battery::Battery::new(),
             news: Default::default(),
             last_click: None,
             log: false,

@@ -1332,6 +1332,12 @@ fn shell_session(img: &Path) -> Result<(), String> {
         .args(["-device", "e1000e,netdev=net1,romfile="])
         .args(["-netdev", "user,id=net2,net=10.0.4.0/24"])
         .args(["-device", "igb,netdev=net2,romfile="])
+        // A laptop's battery.
+        .arg("-acpitable")
+        .arg(format!(
+            "file={}",
+            root().join("xtask/src/battery.aml").display()
+        ))
         // And a Realtek one.
         .args(["-netdev", "user,id=net5,net=10.0.7.0/24"])
         .args(["-device", "rtl8139,netdev=net5,romfile="])
@@ -1497,6 +1503,10 @@ fn shell_session(img: &Path) -> Result<(), String> {
             "RNDIS) RNDIS)",
         ));
         steps.push((
+            "cd /sys/class/power_supply && echo \"BATTERY-$(cat BAT0/capacity BAT0/status BAT0/model_name BAT0/energy_now AC/online | xargs)\"; cd - > /dev/null",
+            "BATTERY-75 Discharging HS04 3000000 0",
+        ));
+        steps.push((
             "ping -c 1 -W 5 10.0.7.2 | grep -c 'bytes from' | sed 's/^/REALTEK=/'",
             "REALTEK=1",
         ));
@@ -1628,6 +1638,11 @@ fn shell_session(img: &Path) -> Result<(), String> {
             "MIXED-0",
         ));
         if audio_input().is_some() {
+            // The timer that ticks with what plays.
+            steps.push((
+            "aplay -q -M /tmp/440.wav & python3 -c \"import fcntl,os,struct,time; time.sleep(.3); f=os.open('/dev/snd/timer',os.O_RDONLY); fcntl.ioctl(f,0x40045402,struct.pack('i',1)); fcntl.ioctl(f,0x40345410,struct.pack('5i32x',3,-1,0,0,0)); fcntl.ioctl(f,0x54a0); b=os.read(f,32); print('TICK',struct.unpack('i',b[:4])[0],struct.unpack('I',b[24:28])[0]>0)\"; wait",
+            "TICK 1 True",
+        ));
             steps.push((
                 "arecord -q -M -d 1 -f S16_LE -r 48000 -c 2 /tmp/rec.wav; python3 -c \"import wave; w=wave.open('/tmp/rec.wav'); n=w.getnframes(); d=memoryview(w.readframes(n)).cast('h')[::2]; print('REC', n, round(sum((a<0)!=(b<0) for a,b in zip(d,d[1:]))/20)*10, max(d)//1000)\"",
                 "REC 48000 1000 8",
