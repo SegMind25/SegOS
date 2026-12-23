@@ -2,7 +2,8 @@
 //! libinput, Wayland compositors and X read.
 //!
 //! event0 is the PS/2 keyboard (Linux key codes), event1 the PS/2 mouse
-//! (relative motion, three buttons, wheel). Every open file gets its own
+//! (relative motion, three buttons, wheel) and event2, where there is one,
+//! a USB tablet (absolute position), a virtual machine's mouse. Every open file gets its own
 //! queue of `struct input_event`s; a grab (EVIOCGRAB) keeps events for the
 //! grabbing file only. While a program has the keyboard (the terminal in
 //! K_OFF mode, or a grab), key presses do not reach the console.
@@ -15,11 +16,12 @@ use crate::task::wait::WaitQueue;
 use alloc::collections::VecDeque;
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
-use core::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU64, Ordering};
 
 pub const EV_SYN: u16 = 0;
 pub const EV_KEY: u16 = 1;
 pub const EV_REL: u16 = 2;
+pub const EV_ABS: u16 = 3;
 pub const EV_REP: u16 = 0x14;
 pub const BTN_LEFT: u16 = 0x110;
 
@@ -27,6 +29,7 @@ pub const BTN_LEFT: u16 = 0x110;
 enum Kind {
     Keyboard,
     Mouse,
+    Tablet,
 }
 
 pub struct EvDev {
@@ -40,6 +43,11 @@ pub struct EvDev {
 
 static KEYBOARD: EvDev = EvDev::new(0, Kind::Keyboard, "AT Translated Set 2 keyboard");
 static MOUSE: EvDev = EvDev::new(1, Kind::Mouse, "ImPS/2 Generic Wheel Mouse");
+static TABLET: EvDev = EvDev::new(2, Kind::Tablet, "USB Tablet");
+/// A tablet was found.
+static TABLET_FOUND: AtomicBool = AtomicBool::new(false);
+/// Where it points, 0 to [`ABS_MAX`](crate::drivers::hid::ABS_MAX).
+static TABLET_AT: [AtomicI32; 2] = [const { AtomicI32::new(0) }; 2];
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 /// A program reads the keyboard itself (the console gets no keys).
 pub static KEYBOARD_TAKEN: AtomicBool = AtomicBool::new(false);
@@ -106,7 +114,12 @@ impl EvDev {
                 (1..=88).chain(96..=111).chain(125..=127).for_each(&mut set);
                 set(116); // KEY_POWER
             }
-            (Kind::Mouse, 1) => (BTN_LEFT..BTN_LEFT + 3).for_each(&mut set),
+            (Kind::Tablet, 0) => [EV_SYN, EV_KEY, EV_REL, EV_ABS]
+                .iter()
+                .for_each(|&e| set(e)),
+            (Kind::Tablet, 2) => set(8),
+            (Kind::Tablet, 3) => [0, 1].iter().for_each(|&a| set(a)), // ABS_X, ABS_Y
+            (Kind::Mouse | Kind::Tablet, 1) => (BTN_LEFT..BTN_LEFT + 3).for_each(&mut set),
             (Kind::Mouse, 2) => [0, 1, 8].iter().for_each(|&r| set(r)), // REL_X, REL_Y, REL_WHEEL
             _ => {}
         }
@@ -140,17 +153,7 @@ pub fn key(code: u16, down: bool) {
 /// The mouse moved (`dy` up positive, as PS/2 reports it) or its buttons
 /// changed.
 pub fn mouse(dx: i32, dy: i32, wheel: i32, buttons: u8, changed: u8) {
-    let mut ev = Vec::new();
-    // A press only: the button that chose "Sleep" is let go afterwards.
-    if buttons & changed != 0 {
-        crate::power::wake("mouse button");
-    }
-    for b in 0..3u16 {
-        if changed & (1 << b) != 0 {
-            let code = BTN_LEFT + [0, 1, 2][b as usize];
-            ev.push((EV_KEY, code, (buttons >> b & 1) as i32));
-        }
-    }
+    let mut ev = button_events(buttons, changed);
     if dx != 0 {
         ev.push((EV_REL, 0, dx));
     }
@@ -164,6 +167,53 @@ pub fn mouse(dx: i32, dy: i32, wheel: i32, buttons: u8, changed: u8) {
         ev.push((EV_SYN, 0, 0));
         MOUSE.emit(&ev);
     }
+}
+
+/// The buttons' events for a report.
+fn button_events(buttons: u8, changed: u8) -> Vec<(u16, u16, i32)> {
+    // A press only: the button that chose "Sleep" is let go afterwards.
+    if buttons & changed != 0 {
+        crate::power::wake("mouse button");
+    }
+    (0..3u16)
+        .filter(|b| changed & (1 << b) != 0)
+        .map(|b| (EV_KEY, BTN_LEFT + b, (buttons >> b & 1) as i32))
+        .collect()
+}
+
+/// A tablet points at (`x`, `y`), 0 to `ABS_MAX`.
+pub fn tablet(x: i32, y: i32, wheel: i32, buttons: u8, changed: u8) {
+    // First where, then what is pressed there.
+    let mut ev = Vec::new();
+    for (axis, v) in [x, y].into_iter().enumerate() {
+        if TABLET_AT[axis].swap(v, Ordering::Relaxed) != v {
+            ev.push((EV_ABS, axis as u16, v));
+        }
+    }
+    ev.extend(button_events(buttons, changed));
+    if wheel != 0 {
+        ev.push((EV_REL, 8, wheel));
+    }
+    if !ev.is_empty() {
+        ev.push((EV_SYN, 0, 0));
+        TABLET.emit(&ev);
+    }
+}
+
+/// There is a tablet, found after `/dev` was filled: its node is added.
+pub fn has_tablet() {
+    if !TABLET_FOUND.swap(true, Ordering::Relaxed)
+        && let Ok(dir) = crate::fs::dev_dir().lookup("input")
+        && let Some((name, node)) = nodes().pop()
+    {
+        let _ = dir.insert(&name, node);
+    }
+}
+
+fn all() -> impl Iterator<Item = &'static EvDev> {
+    [&KEYBOARD, &MOUSE]
+        .into_iter()
+        .chain(TABLET_FOUND.load(Ordering::Relaxed).then_some(&TABLET))
 }
 
 /// Whether the console should get key presses.
@@ -182,21 +232,33 @@ pub struct Node {
     ino: u64,
 }
 
-pub fn nodes() -> [(alloc::string::String, Arc<dyn Inode>); 2] {
-    [&KEYBOARD, &MOUSE].map(|d| {
-        (
-            alloc::format!("event{}", d.index),
-            Arc::new(Node {
-                dev: d,
-                ino: new_ino(),
-            }) as Arc<dyn Inode>,
-        )
-    })
+pub fn nodes() -> Vec<(alloc::string::String, Arc<dyn Inode>)> {
+    all()
+        .map(|d| {
+            (
+                alloc::format!("event{}", d.index),
+                Arc::new(Node {
+                    dev: d,
+                    ino: new_ino(),
+                }) as Arc<dyn Inode>,
+            )
+        })
+        .collect()
 }
 
-/// (name, major:minor, kind) of each device, for /sys.
-pub fn devices() -> [(u32, &'static str, bool); 2] {
-    [(0, KEYBOARD.name, true), (1, MOUSE.name, false)]
+/// Each device's number, name and capabilities (EVIOCGBIT 0, as /sys
+/// writes them).
+pub fn devices() -> Vec<(u32, &'static str, &'static str)> {
+    all()
+        .map(|d| {
+            let ev = match d.kind {
+                Kind::Keyboard => "120013",
+                Kind::Mouse => "7",
+                Kind::Tablet => "f",
+            };
+            (d.index, d.name, ev)
+        })
+        .collect()
 }
 
 impl Inode for Node {
@@ -349,16 +411,16 @@ impl Inode for Reader {
                 mm,
                 arg,
                 size,
-                if d.kind == Kind::Keyboard {
-                    b"isa0060/serio0/input0"
-                } else {
-                    b"isa0060/serio1/input0"
+                match d.kind {
+                    Kind::Keyboard => b"isa0060/serio0/input0",
+                    Kind::Mouse => b"isa0060/serio1/input0",
+                    Kind::Tablet => b"isa0060/serio2/input0",
                 },
             ),
             0x08 => Err(Errno::ENOENT), // EVIOCGUNIQ: none
             0x09 => {
-                // EVIOCGPROP: INPUT_PROP_POINTER for the mouse.
-                let p = [if d.kind == Kind::Mouse { 1u8 } else { 0 }];
+                // EVIOCGPROP: INPUT_PROP_POINTER for a pointer.
+                let p = [if d.kind == Kind::Keyboard { 0u8 } else { 1 }];
                 let n = size.min(1);
                 mm.copy_to(arg, &p[..n])?;
                 Ok(n as u64)
@@ -379,6 +441,12 @@ impl Inode for Reader {
                 let n = size.min(b.len());
                 mm.copy_to(arg, &b[..n])?;
                 Ok(n as u64)
+            }
+            0x40 | 0x41 if d.kind == Kind::Tablet => {
+                // EVIOCGABS: value, minimum, maximum, fuzz, flat, resolution.
+                let at = TABLET_AT[nr as usize - 0x40].load(Ordering::Relaxed);
+                mm.write(arg, &[at, 0, crate::drivers::hid::ABS_MAX, 0, 0, 0])
+                    .map(|()| 0)
             }
             0x40..=0x7f => Err(Errno::EINVAL), // no absolute axes
             0x90 => {

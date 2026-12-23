@@ -7,10 +7,13 @@
 //! starts it instead of the program, and tells it where the program is
 //! through the auxiliary vector (`AT_PHDR`, `AT_ENTRY`, `AT_BASE`).
 
+use super::exec::read_some;
 use crate::abi::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use crate::abi::{Errno, KResult};
+use crate::fs::Inode;
 use crate::mm::PAGE_SIZE;
 use crate::mm::vm::{self, AddressSpace, Kind};
+use alloc::sync::Arc;
 use alloc::vec::Vec;
 
 const PT_LOAD: u32 = 1;
@@ -76,18 +79,25 @@ fn prot(flags: u32) -> u32 {
         | (if flags & PF_X != 0 { PROT_EXEC } else { 0 })
 }
 
-/// Maps every `PT_LOAD` segment at `bias` and copies its file contents;
-/// returns the end of the highest one.
-fn map_segments(mm: &AddressSpace, file: &[u8], phdrs: &[Phdr], bias: u64) -> KResult<u64> {
+/// Maps every `PT_LOAD` segment of `file` at `bias`; returns the end of the
+/// highest one. The pages come from the file's page cache as they are
+/// first used, copy-on-write, so processes running one program share it;
+/// only the end of the initialized data, which zeros follow, is copied.
+fn map_segments(
+    mm: &AddressSpace,
+    file: &Arc<dyn Inode>,
+    path: &str,
+    phdrs: &[Phdr],
+    bias: u64,
+) -> KResult<u64> {
+    let page_down = |a: u64| a & !(PAGE_SIZE - 1);
+    let size = file.size();
+    let path: Arc<str> = path.into();
     let mut prev_end = 0u64; // end (page aligned) of the last region mapped
     let mut prev_prot = 0u32;
     let mut end = 0u64;
     for p in phdrs.iter().filter(|p| p.ty == PT_LOAD && p.memsz > 0) {
-        if p.filesz > p.memsz
-            || p.offset
-                .checked_add(p.filesz)
-                .is_none_or(|e| e > file.len() as u64)
-        {
+        if p.filesz > p.memsz || p.offset.checked_add(p.filesz).is_none_or(|e| e > size) {
             return Err(Errno::ENOEXEC);
         }
         let start = p.vaddr.checked_add(bias).ok_or(Errno::ENOEXEC)?;
@@ -95,7 +105,7 @@ fn map_segments(mm: &AddressSpace, file: &[u8], phdrs: &[Phdr], bias: u64) -> KR
         if seg_end > vm::MMAP_END || start < PAGE_SIZE {
             return Err(Errno::ENOEXEC);
         }
-        let mut ps = start & !(PAGE_SIZE - 1);
+        let mut ps = page_down(start);
         let pe = seg_end.next_multiple_of(PAGE_SIZE);
         let pr = prot(p.flags);
         if ps < prev_end {
@@ -104,12 +114,42 @@ fn map_segments(mm: &AddressSpace, file: &[u8], phdrs: &[Phdr], bias: u64) -> KR
             mm.protect(ps, PAGE_SIZE, prev_prot | pr)?;
             ps = prev_end;
         }
-        if pe > ps {
-            mm.map(ps, pe - ps, pr, Kind::Image, false)
+        // The pages `[ps, whole)` are the file's as they are.
+        let data_end = start + p.filesz;
+        let whole = if start % PAGE_SIZE != p.offset % PAGE_SIZE {
+            ps
+        } else if p.filesz == p.memsz {
+            pe
+        } else {
+            page_down(data_end).max(ps)
+        };
+        if whole > ps {
+            mm.map(ps, whole - ps, pr, Kind::Image, false)
+                .map_err(|_| Errno::ENOEXEC)?;
+            let off = p.offset - (start - page_down(start)) + (ps - page_down(start));
+            mm.set_file(ps, file.clone(), off, Some(path.clone()));
+        }
+        if pe > whole {
+            mm.map(whole, pe - whole, pr, Kind::Image, false)
                 .map_err(|_| Errno::ENOEXEC)?;
         }
-        let data = &file[p.offset as usize..(p.offset + p.filesz) as usize];
-        mm.fill(start, data)?;
+        // What the segment has in the other pages: before `ps`, in the
+        // page it shares, and from `whole` on.
+        for (a, b) in [
+            (start, ps.min(data_end)),
+            (whole.max(ps).max(start), data_end),
+        ] {
+            let mut a = a;
+            while a < b {
+                let n = (b - a).min(64 << 10) as usize;
+                let data = read_some(file, p.offset + (a - start), n)?;
+                if data.len() != n {
+                    return Err(Errno::ENOEXEC);
+                }
+                mm.fill(a, &data)?;
+                a += n as u64;
+            }
+        }
         prev_end = prev_end.max(pe);
         prev_prot = pr;
         end = end.max(seg_end);
@@ -122,7 +162,7 @@ fn map_segments(mm: &AddressSpace, file: &[u8], phdrs: &[Phdr], bias: u64) -> KR
 
 /// Loads the dynamic linker (an `ET_DYN` file) into the mmap area of `mm`;
 /// returns its load address and entry point.
-pub fn load_interp(mm: &AddressSpace, file: &[u8]) -> KResult<(u64, u64)> {
+pub fn load_interp(mm: &AddressSpace, file: &Arc<dyn Inode>, path: &str) -> KResult<(u64, u64)> {
     let parsed = parse(file)?;
     if parsed.ty != ET_DYN {
         return Err(Errno::ELIBBAD);
@@ -136,12 +176,13 @@ pub fn load_interp(mm: &AddressSpace, file: &[u8]) -> KResult<(u64, u64)> {
         .ok_or(Errno::ELIBBAD)?
         .next_multiple_of(PAGE_SIZE);
     let base = mm.find_free(span)?;
-    map_segments(mm, file, &parsed.phdrs, base)?;
+    map_segments(mm, file, path, &parsed.phdrs, base)?;
     Ok((base, base + parsed.entry))
 }
 
 /// The ELF header fields and program headers of `file`.
-fn parse(file: &[u8]) -> KResult<Parsed> {
+fn parse(inode: &Arc<dyn Inode>) -> KResult<Parsed> {
+    let file = &read_some(inode, 0, 64)?[..];
     if file.len() < 64 || &file[..4] != b"\x7fELF" {
         return Err(Errno::ENOEXEC);
     }
@@ -151,22 +192,23 @@ fn parse(file: &[u8]) -> KResult<Parsed> {
     }
     let ty = u16_at(file, 16)?;
     let entry = u64_at(file, 24)?;
-    let phoff = u64_at(file, 32)? as usize;
+    let phoff = u64_at(file, 32)?;
     let phentsize = u16_at(file, 54)? as usize;
     let phnum = u16_at(file, 56)? as usize;
     if phentsize < 56 || phnum == 0 || phnum > 128 {
         return Err(Errno::ENOEXEC);
     }
+    let table = &read_some(inode, phoff, phnum * phentsize)?[..];
     let mut phdrs = Vec::with_capacity(phnum);
     for i in 0..phnum {
-        let o = phoff + i * phentsize;
+        let o = i * phentsize;
         phdrs.push(Phdr {
-            ty: u32_at(file, o)?,
-            flags: u32_at(file, o + 4)?,
-            offset: u64_at(file, o + 8)?,
-            vaddr: u64_at(file, o + 16)?,
-            filesz: u64_at(file, o + 32)?,
-            memsz: u64_at(file, o + 40)?,
+            ty: u32_at(table, o)?,
+            flags: u32_at(table, o + 4)?,
+            offset: u64_at(table, o + 8)?,
+            vaddr: u64_at(table, o + 16)?,
+            filesz: u64_at(table, o + 32)?,
+            memsz: u64_at(table, o + 40)?,
         });
     }
     Ok(Parsed {
@@ -182,7 +224,7 @@ fn parse(file: &[u8]) -> KResult<Parsed> {
 struct Parsed {
     ty: u16,
     entry: u64,
-    phoff: usize,
+    phoff: u64,
     phentsize: usize,
     phnum: usize,
     phdrs: Vec<Phdr>,
@@ -190,7 +232,7 @@ struct Parsed {
 
 /// Maps the program's segments into `mm` (and its dynamic linker's, once
 /// the caller has read it: see [`load_interp`]).
-pub fn load(mm: &AddressSpace, file: &[u8]) -> KResult<Image> {
+pub fn load(mm: &AddressSpace, file: &Arc<dyn Inode>, path: &str) -> KResult<Image> {
     let Parsed {
         ty,
         entry,
@@ -205,12 +247,14 @@ pub fn load(mm: &AddressSpace, file: &[u8]) -> KResult<Image> {
         _ => return Err(Errno::ENOEXEC),
     };
 
-    let end = map_segments(mm, file, &phdrs, bias)?;
+    let end = map_segments(mm, file, path, &phdrs, bias)?;
     let interp = match phdrs.iter().find(|p| p.ty == PT_INTERP) {
         Some(p) => {
-            let raw = file
-                .get(p.offset as usize..(p.offset + p.filesz) as usize)
-                .ok_or(Errno::ENOEXEC)?;
+            // (Linux's PATH_MAX.)
+            if p.filesz > 4096 {
+                return Err(Errno::ENOEXEC);
+            }
+            let raw = read_some(file, p.offset, p.filesz as usize)?;
             let path = raw.split(|&b| b == 0).next().unwrap_or(&[]);
             Some(alloc::string::String::from(
                 core::str::from_utf8(path).map_err(|_| Errno::ENOEXEC)?,
@@ -224,10 +268,8 @@ pub fn load(mm: &AddressSpace, file: &[u8]) -> KResult<Image> {
         Some(p) => p.vaddr + bias,
         None => phdrs
             .iter()
-            .find(|p| {
-                p.ty == PT_LOAD && p.offset <= phoff as u64 && (phoff as u64) < p.offset + p.filesz
-            })
-            .map(|p| p.vaddr + bias + (phoff as u64 - p.offset))
+            .find(|p| p.ty == PT_LOAD && p.offset <= phoff && phoff < p.offset + p.filesz)
+            .map(|p| p.vaddr + bias + (phoff - p.offset))
             .unwrap_or(0),
     };
     Ok(Image {

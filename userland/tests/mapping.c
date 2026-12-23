@@ -328,6 +328,28 @@ static void errors(void)
 	CHECK(unlink(name) == 0);
 }
 
+/* A running program's file: its data is the process's own copy, and
+ * nobody may write it. */
+static char mark[] = "segos-data-from-the-file";
+
+static void own_program(void)
+{
+	printf("# the running program\n");
+	mark[0] = 'S';
+	int fd = open("/proc/self/exe", O_RDONLY);
+	struct stat st;
+	CHECK(fd >= 0 && fstat(fd, &st) == 0);
+	char *file = mmap(NULL, st.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+	CHECK(file != MAP_FAILED);
+	char *at = memmem(file, st.st_size, mark + 1, sizeof mark - 1);
+	CHECK(at != NULL && at[-1] == 's');
+	munmap(file, st.st_size);
+	close(fd);
+	CHECK(open("/proc/self/exe", O_WRONLY) == -1 && errno == ETXTBSY);
+	CHECK(open("/proc/self/exe", O_RDWR) == -1 && errno == ETXTBSY);
+	CHECK(truncate("/proc/self/exe", 0) == -1 && errno == ETXTBSY);
+}
+
 int main(void)
 {
 	CHECK(chdir("/tmp") == 0);
@@ -339,6 +361,7 @@ int main(void)
 	locks();
 	advice();
 	errors();
+	own_program();
 	printf("%s\n", failures ? "FAILED" : "PASSED");
 	return failures != 0;
 }

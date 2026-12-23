@@ -467,6 +467,27 @@ impl Gpu {
         q.command(&flush(id, width, height))
     }
 
+    /// Shows rows `y0..y1` of resource `id`, on the screen already, again;
+    /// a row takes `pitch` bytes of its backing.
+    pub(crate) fn present_rows(
+        &self,
+        id: u32,
+        width: u32,
+        y0: u32,
+        y1: u32,
+        pitch: u32,
+    ) -> KResult<()> {
+        self.reap();
+        let mut t = transfer_2d(id, width, y1 - y0);
+        put_u32(&mut t, HDR + 4, y0);
+        put_u64(&mut t, HDR + 16, y0 as u64 * pitch as u64);
+        let mut f = flush(id, width, y1 - y0);
+        put_u32(&mut f, HDR + 4, y0);
+        let mut q = self.ctrl.lock();
+        q.command(&t)?;
+        q.command(&f)
+    }
+
     // ---- 3D
 
     pub(crate) fn has_3d(&self) -> bool {

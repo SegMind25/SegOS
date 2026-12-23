@@ -330,19 +330,34 @@ pub fn register_gpu(gpu: Gpu) {
 }
 
 /// Copies `fb` to the screen (virtio-gpu scanout if available, otherwise
-/// the firmware framebuffer).
+/// the firmware framebuffer, with the cursor on it).
 fn show(fb: &Fb) {
+    show_rows(fb, 0, fb.height);
+}
+
+/// The same for rows `y0..y1` only, which is all that changed. Called with
+/// SCANOUT held.
+fn show_rows(fb: &Fb, y0: u32, y1: u32) {
+    let y1 = y1.min(fb.height);
+    if y0 >= y1 {
+        return;
+    }
     if let Some(gpu) = GPU.get() {
         if let Ok(id) = fb.buffer.resource(gpu) {
-            let _ = gpu.present(id, fb.width, fb.height, !fb.buffer.on_host);
+            let whole = y0 == 0 && y1 == fb.height;
+            let _ = if whole || fb.offset != 0 || fb.buffer.on_host {
+                gpu.present(id, fb.width, fb.height, !fb.buffer.on_host)
+            } else {
+                gpu.present_rows(id, fb.width, y0, y1, fb.pitch)
+            };
         }
         return;
     }
     let Some(s) = SCREEN.get() else { return };
     let w = fb.width.min(s.width) as usize;
-    let h = fb.height.min(s.height) as usize;
+    let h = y1.min(s.height) as usize;
     let mut row = vec![0u8; w * 4];
-    for y in 0..h {
+    for y in y0 as usize..h {
         let mut off = fb.offset as usize + y * fb.pitch as usize;
         let mut done = 0;
         while done < row.len() {
@@ -365,6 +380,7 @@ fn show(fb: &Fb) {
         let dst = phys_to_virt(s.base + (y * s.pitch as usize) as u64);
         unsafe { core::ptr::copy_nonoverlapping(row.as_ptr(), dst, row.len()) };
     }
+    blend_cursor(y0 as i32, h as i32);
 }
 
 /// Reads one byte at `off` from a dumb buffer (walking its page array).
@@ -384,13 +400,10 @@ fn blend_byte(dst: *mut u8, src: u8, alpha: u8) {
     }
 }
 
-/// Blends the cursor image (ARGB8888) over whatever is on screen now.
-/// Called with SCANOUT held (so the picture underneath cannot change).
-fn blend_cursor() {
-    // virtio-gpu has a cursor plane of its own (see `cursor_to_gpu`).
-    if GPU.get().is_some() {
-        return;
-    }
+/// Blends the cursor image (ARGB8888) over the picture's rows `y0..y1`,
+/// just copied to the firmware framebuffer. (virtio-gpu has a cursor plane
+/// of its own, see `cursor_to_gpu`.)
+fn blend_cursor(y0: i32, y1: i32) {
     let Some(s) = SCREEN.get() else { return };
     let cur = CURSOR.lock();
     let Some(image) = cur.image.as_ref() else {
@@ -403,7 +416,7 @@ fn blend_cursor() {
     for cy in 0..ch {
         for cx in 0..cw {
             let (sx, sy) = (cur.x + cx, cur.y + cy);
-            if sx < 0 || sy < 0 || sx >= s.width as i32 || sy >= s.height as i32 {
+            if sx < 0 || sy < y0 || sx >= s.width as i32 || sy >= y1 {
                 continue;
             }
             let off = cy as usize * image.pitch as usize + cx as usize * 4;
@@ -435,16 +448,15 @@ fn blend_cursor() {
     }
 }
 
-/// Redraws the current picture and cursor after a cursor change.
-fn redraw() {
+/// Redraws rows `y0..y1` of the picture, where the cursor was or is now.
+fn redraw(y0: i32, y1: i32) {
     // virtio-gpu's cursor plane needs no repaint of the picture.
     if GPU.get().is_some() {
         return;
     }
     let sc = SCANOUT.lock();
     if let Some((_, fb)) = sc.as_ref() {
-        show(fb);
-        blend_cursor();
+        show_rows(fb, y0.max(0) as u32, y1.max(0) as u32);
     }
 }
 
@@ -472,8 +484,9 @@ fn set_cursor_state(
         };
         cursor_to_gpu(gpu, image.as_deref(), width, height, x, y, moved_only);
     }
-    {
+    let (was, is) = {
         let mut cur = CURSOR.lock();
+        let was = (cur.y, cur.y.saturating_add(cur.height as i32));
         cur.file = file;
         cur.image = image;
         cur.width = width;
@@ -482,8 +495,14 @@ fn set_cursor_state(
         cur.y = y;
         cur.hot_x = hot_x;
         cur.hot_y = hot_y;
+        (was, (y, y.saturating_add(height as i32)))
+    };
+    if was.0 < is.1 && is.0 < was.1 {
+        redraw(was.0.min(is.0), was.1.max(is.1));
+    } else {
+        redraw(was.0, was.1);
+        redraw(is.0, is.1);
     }
-    redraw();
 }
 
 /// The cursor on virtio-gpu's cursor plane: a new image (cut to the
@@ -551,7 +570,6 @@ pub fn blank(on: bool) {
         screen.fill(0);
     } else if let Some(fb) = picture {
         show(fb);
-        blend_cursor();
     } else if let Some(copy) = DARK.lock().take() {
         screen.copy_from_slice(&copy);
     }
@@ -563,7 +581,6 @@ fn set_scanout(file: u64, fb: Option<Arc<Fb>>) {
         Some(fb) => {
             crate::console::set_graphics(true);
             show(&fb);
-            blend_cursor();
             *sc = Some((file, fb));
         }
         None => {
@@ -1632,12 +1649,28 @@ impl DrmFile {
                 }
             }
             0xb1 => {
-                // DIRTYFB
+                // DIRTYFB: the rows that the rectangles (x1, y1, x2, y2,
+                // 16 bits each) cover, or everything without them.
                 let fb = self.fb(r32(b, 0))?;
+                let (flags, n) = (r32(b, 4), r32(b, 12));
+                if n > 256 {
+                    return Err(Errno::EINVAL);
+                }
+                let mut rows = (0, fb.height);
+                // DRM_MODE_FB_DIRTY_ANNOTATE_COPY's come in pairs, source
+                // and destination: all of it then.
+                if n > 0 && r64(b, 16) != 0 && flags == 0 {
+                    let mut clips = vec![0u8; n as usize * 8];
+                    mm.copy_from(r64(b, 16), &mut clips)?;
+                    let at = |c: &[u8], i| u16::from_le_bytes([c[i], c[i + 1]]) as u32;
+                    rows = clips
+                        .chunks_exact(8)
+                        .fold((u32::MAX, 0), |r, c| (r.0.min(at(c, 2)), r.1.max(at(c, 6))));
+                }
                 if let Some((_, x)) = &*SCANOUT.lock()
                     && Arc::ptr_eq(x, &fb)
                 {
-                    show(&fb);
+                    show_rows(&fb, rows.0, rows.1);
                 }
             }
             0xb2 => {

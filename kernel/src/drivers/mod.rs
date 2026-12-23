@@ -4,6 +4,7 @@
 pub mod ahci;
 pub mod e1000;
 pub mod hda;
+pub mod hid;
 pub mod msi;
 pub mod nvme;
 pub mod pci;

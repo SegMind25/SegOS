@@ -150,6 +150,10 @@ const TESTS: &[(&str, fn())] = &[
         crate::proc::landlock::tests::rules,
     ),
     ("tcp: half close", crate::net::tcp::tests::half_close),
+    (
+        "usb: report descriptors of pointers",
+        crate::drivers::hid::tests::descriptors,
+    ),
     ("ip: fragments", crate::net::ip::tests::fragments),
     ("ip6: addresses", crate::net::ip6::tests::addresses),
     ("ip6: fragments", crate::net::ip6::tests::fragments),

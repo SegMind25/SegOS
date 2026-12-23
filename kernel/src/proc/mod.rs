@@ -77,6 +77,9 @@ pub struct Process {
     pub name: SpinLock<String>,
     /// Absolute path of the executable (`/proc/<pid>/exe`).
     pub exe: SpinLock<String>,
+    /// The executable itself, which may not be written while it runs: its
+    /// pages are the program's (None: the process ended).
+    pub exe_file: SpinLock<Option<Arc<dyn Inode>>>,
     pub cmdline: SpinLock<Vec<String>>,
     pub files: Mutex<FdTable>,
     /// Root, working directory and umask (shared after CLONE_FS).
@@ -200,6 +203,16 @@ pub fn lookup(pid: u32) -> Option<Arc<Process>> {
 /// All processes, in pid order.
 pub fn all() -> Vec<Arc<Process>> {
     TABLE.lock().values().cloned().collect()
+}
+
+/// Whether a process runs the file `inode`: writing it is ETXTBSY.
+pub fn runs(inode: &Arc<dyn Inode>) -> bool {
+    // (Only a file that may be executed is ever looked for.)
+    inode.perm() & 0o111 != 0
+        && all().iter().any(|p| {
+            let exe = p.exe_file.lock().clone();
+            exe.is_some_and(|e| e.ino() == inode.ino() && e.dev() == inode.dev())
+        })
 }
 
 /// The process numbered `nr` in `me`'s PID namespace.
@@ -490,6 +503,7 @@ fn new_process(
         sid: AtomicU32::new(sid),
         name: SpinLock::new(String::new()),
         exe: SpinLock::new(String::new()),
+        exe_file: SpinLock::new(None),
         cmdline: SpinLock::new(Vec::new()),
         files: Mutex::new(files),
         fs: SpinLock::new(FsState::new(cwd)),
@@ -771,6 +785,7 @@ pub fn clone(
     child.exit_signal = (flags & CSIGNAL) as i32;
     *child.name.get_mut() = parent.name.lock().clone();
     *child.exe.get_mut() = parent.exe.lock().clone();
+    *child.exe_file.get_mut() = parent.exe_file.lock().clone();
     *child.cmdline.get_mut() = parent.cmdline.lock().clone();
     *child.fs.get_mut() = if flags & CLONE_FS != 0 {
         parent.fs()
@@ -1097,6 +1112,8 @@ fn exit_thread(status: i32) -> ! {
 
 /// The last thread of `p` has exited: it becomes a zombie for its parent.
 fn end_process(p: &Arc<Process>, status: i32) {
+    let exe = p.exe_file.lock().take();
+    drop(exe);
     p.detach_sem_undo();
     ptrace::tracer_exit(p);
     // The init of a PID namespace takes the rest of it along.
@@ -1209,6 +1226,20 @@ pub fn wait(me: &Arc<Process>, pid: i32, options: u32) -> KResult<Option<Waited>
             cpu_ns: c.cpu_time_ns() + c.children_cpu_ns.load(Ordering::Relaxed),
         })
     };
+    // Tracees report their stops and exits whatever WUNTRACED says.
+    let traced = |tid: u32, q: Option<&Process>| match pid {
+        -1 => true,
+        0 => q.is_some_and(|q| q.pgid() == me.pgid()),
+        p if p > 0 => tid == target,
+        _ => q.is_some_and(|q| q.pgid() == target),
+    };
+    let tracee = |pid, status| {
+        Some(Waited {
+            pid,
+            status,
+            cpu_ns: 0,
+        })
+    };
     loop {
         let seen = me.child_events.load(Ordering::Acquire);
         let mut found = false;
@@ -1224,6 +1255,13 @@ pub fn wait(me: &Arc<Process>, pid: i32, options: u32) -> KResult<Option<Waited>
                 found |= options & WEXITED != 0 || !matches!(*st, RunState::Zombie(_));
                 match *st {
                     RunState::Zombie(status) if options & WEXITED != 0 => {
+                        // A tracee that ended before this child did is
+                        // reported before it: a tracer whose last child
+                        // is gone looks no further.
+                        drop(st);
+                        if let Ok((pid, status)) = ptrace::wait_tracees(me, &traced, peek) {
+                            return Ok(tracee(pid, status));
+                        }
                         if peek {
                             return Ok(waited(c, status));
                         }
@@ -1258,20 +1296,9 @@ pub fn wait(me: &Arc<Process>, pid: i32, options: u32) -> KResult<Option<Waited>
                 return Ok(w);
             }
         }
-        // Tracees report their stops and exits whatever WUNTRACED says.
-        let traced = |tid: u32, q: Option<&Process>| match pid {
-            -1 => true,
-            0 => q.is_some_and(|q| q.pgid() == me.pgid()),
-            p if p > 0 => tid == target,
-            _ => q.is_some_and(|q| q.pgid() == target),
-        };
         match ptrace::wait_tracees(me, &traced, peek) {
             Ok((pid, status)) => {
-                return Ok(Some(Waited {
-                    pid,
-                    status,
-                    cpu_ns: 0,
-                }));
+                return Ok(tracee(pid, status));
             }
             Err(any) => found |= any,
         }

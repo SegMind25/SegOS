@@ -23,6 +23,7 @@ pub struct Prepared {
     pub rsp: u64,
     /// The executable's canonical absolute path.
     pub exe: String,
+    pub file: Arc<dyn Inode>,
     /// The path the program was started by (its name comes from this, as
     /// on Linux: `execve("/proc/self/exe")` makes a process named "exe").
     pub invoked: String,
@@ -83,11 +84,14 @@ const MAX_INTERP_DEPTH: usize = 4;
 /// Longest `#!` line read (Linux: BINPRM_BUF_SIZE).
 const MAX_SHEBANG: usize = 256;
 
-fn read_all(inode: &Arc<dyn Inode>) -> KResult<Vec<u8>> {
-    let mut bytes = alloc::vec![0u8; inode.size() as usize];
+/// `len` bytes of a file from `off`, or as many as it has. Through the page
+/// cache, where a program's own pages will be needed anyway.
+pub(super) fn read_some(inode: &Arc<dyn Inode>, off: u64, len: usize) -> KResult<Vec<u8>> {
+    let left = inode.size().saturating_sub(off);
+    let mut bytes = alloc::vec![0u8; len.min(left as usize)];
     let mut got = 0;
     while got < bytes.len() {
-        match fs::pagecache::read_at(inode, got as u64, &mut bytes[got..])? {
+        match fs::pagecache::read_at(inode, off + got as u64, &mut bytes[got..])? {
             0 => break,
             n => got += n,
         }
@@ -110,6 +114,18 @@ fn shebang(bytes: &[u8]) -> Option<(String, Option<String>)> {
         None => (line, None),
     };
     (!interp.is_empty()).then(|| (interp.to_string(), arg))
+}
+
+/// What runs Windows' programs.
+const WINDOWS: &str = "/usr/bin/segwin";
+
+/// Whether a file is a Windows program ("MZ", and "PE" where that says).
+fn for_windows(inode: &Arc<dyn Inode>, start: &[u8]) -> bool {
+    start.starts_with(b"MZ")
+        && start.get(0x3c..0x40).is_some_and(|at| {
+            let at = u32::from_le_bytes([at[0], at[1], at[2], at[3]]);
+            read_some(inode, at as u64, 4).is_ok_and(|b| b == b"PE\0\0")
+        })
 }
 
 /// fanotify for a file execve opens: the permission marks' verdict on
@@ -158,8 +174,14 @@ pub fn prepare(
         fs::perm::permission(&*inode, fs::perm::MAY_EXEC)?;
         super::landlock::check_file(&canonical, super::landlock::EXECUTE)?;
         exec_open(cwd, &path, &inode, &canonical)?;
-        let bytes = read_all(&inode)?;
-        if let Some((interp, arg)) = shebang(&bytes) {
+        let bytes = read_some(&inode, 0, MAX_SHEBANG)?;
+        let windows = for_windows(&inode, &bytes) && fs::lookup(&fs::root(), WINDOWS).is_ok();
+        let by = if windows {
+            Some((WINDOWS.to_string(), None))
+        } else {
+            shebang(&bytes)
+        };
+        if let Some((interp, arg)) = by {
             // argv becomes: interpreter [arg] script original-args...
             let mut new = alloc::vec![interp.clone()];
             new.extend(arg);
@@ -170,8 +192,7 @@ pub fn prepare(
             continue;
         }
         let mm = AddressSpace::new()?;
-        let mut image = elf::load(&mm, &bytes)?;
-        drop(bytes);
+        let mut image = elf::load(&mm, &inode, &canonical)?;
         if let Some(interp) = image.interp.take() {
             // The dynamic linker: found from the root, a regular file.
             let ld = fs::lookup(&fs::root(), &interp).map_err(|e| match e {
@@ -183,7 +204,7 @@ pub fn prepare(
             }
             fs::perm::permission(&*ld, fs::perm::MAY_EXEC)?;
             exec_open(&fs::root(), &interp, &ld, &interp)?;
-            let (base, entry) = elf::load_interp(&mm, &read_all(&ld)?)?;
+            let (base, entry) = elf::load_interp(&mm, &ld, &interp)?;
             image.interp_base = base;
             image.start = entry;
         }
@@ -199,6 +220,7 @@ pub fn prepare(
             entry: image.start,
             rsp,
             exe: canonical,
+            file: inode,
             invoked: execfn,
             argv,
             trace: envp
@@ -217,6 +239,8 @@ pub fn set_identity(p: &Process, img: &Prepared) {
     name.truncate(15);
     *p.name.lock() = name;
     *p.exe.lock() = img.exe.clone();
+    let old = p.exe_file.lock().replace(img.file.clone());
+    drop(old);
     *p.cmdline.lock() = img.argv.clone();
     if let Some(t) = img.trace {
         p.trace.store(t, core::sync::atomic::Ordering::Relaxed);

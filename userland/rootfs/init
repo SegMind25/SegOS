@@ -9,6 +9,7 @@ if [ -d /run ]; then
 	chmod 700 /run/user/0
 	printf 'I:1\nE:ID_INPUT=1\nE:ID_INPUT_KEY=1\nE:ID_INPUT_KEYBOARD=1\nE:ID_SEAT=seat0\nG:seat\nQ:seat\n' > /run/udev/data/c13:64
 	printf 'I:1\nE:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\nG:seat\nQ:seat\n' > /run/udev/data/c13:65
+	[ -e /dev/input/event2 ] && printf 'I:1\nE:ID_INPUT=1\nE:ID_INPUT_MOUSE=1\nE:ID_SEAT=seat0\nG:seat\nQ:seat\n' > /run/udev/data/c13:66
 	printf 'I:1\nE:ID_SEAT=seat0\nG:seat\nG:master-of-seat\nQ:seat\nQ:master-of-seat\n' > /run/udev/data/c226:0
 fi
 [ -r /etc/hostname ] && hostname "$(cat /etc/hostname)" 2>/dev/null

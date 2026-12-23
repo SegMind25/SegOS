@@ -1,5 +1,5 @@
 //! USB: the xHCI host controller (every PC since about 2012; QEMU's
-//! `qemu-xhci`), hubs, HID boot-protocol keyboards and mice, and mass
+//! `qemu-xhci`), hubs, HID keyboards, mice and tablets, and mass
 //! storage (`usb_storage.rs`).
 //!
 //! The controller is taken from the firmware (USB legacy support),
@@ -18,6 +18,7 @@
 //! No interrupts: the event ring is polled. Devices are found at boot
 //! (no hot plugging yet).
 
+use super::hid::Pointer;
 use super::pci::{self, Bar};
 use crate::mm::{frame, paging, phys_to_virt};
 use crate::sync::Mutex;
@@ -115,9 +116,12 @@ impl Ring {
 enum Kind {
     Keyboard,
     Mouse,
+    /// Not a boot protocol device: its report descriptor says how it
+    /// reports (the USB tablets virtual machines have for a mouse).
+    Pointer(Pointer),
 }
 
-/// A HID device in the boot protocol, with its interrupt IN endpoint.
+/// A HID device, with its interrupt IN endpoint.
 struct Hid {
     slot: u32,
     dci: u32,
@@ -570,8 +574,28 @@ impl Xhci {
             .find(|i| i.class == 3 && i.subclass == 1 && (1..=2).contains(&i.protocol))
         {
             self.request(slot, [0, 9, value, 0, 0, 0, 0, 0]);
-            self.setup_hid(slot, place, i);
+            let kind = if i.protocol == 1 {
+                Kind::Keyboard
+            } else {
+                Kind::Mouse
+            };
+            self.setup_hid(slot, place, i, kind);
             return;
+        }
+        for i in ifaces.iter().filter(|i| i.class == 3) {
+            // GET_DESCRIPTOR (report) of the interface.
+            let mut d = [0u8; 512];
+            let Some(n) = self.control(slot, [0x81, 6, 0, 0x22, i.number, 0, 0, 2], &mut d) else {
+                continue;
+            };
+            if let Some(p) = Pointer::parse(&d[..n]) {
+                self.request(slot, [0, 9, value, 0, 0, 0, 0, 0]);
+                if p.absolute() {
+                    crate::input::has_tablet();
+                }
+                self.setup_hid(slot, place, i, Kind::Pointer(p));
+                return;
+            }
         }
         crate::info!(
             "usb: port {} route {:#x}: device {:04x}:{:04x} class {:02x}/{:02x}/{:02x}: no driver",
@@ -585,7 +609,7 @@ impl Xhci {
         );
     }
 
-    fn setup_hid(&mut self, slot: u32, place: Place, i: &Interface) {
+    fn setup_hid(&mut self, slot: u32, place: Place, i: &Interface, kind: Kind) {
         let Some(&(addr, _, mps, interval)) = i
             .endpoints
             .iter()
@@ -593,7 +617,9 @@ impl Xhci {
         else {
             return;
         };
-        self.request(slot, [0x21, 0x0b, 0, 0, i.number, 0, 0, 0]); // SET_PROTOCOL boot
+        if !matches!(kind, Kind::Pointer(_)) {
+            self.request(slot, [0x21, 0x0b, 0, 0, i.number, 0, 0, 0]); // SET_PROTOCOL boot
+        }
         self.request(slot, [0x21, 0x0a, 0, 0, i.number, 0, 0, 0]); // SET_IDLE
         let (Some(ring), Some(buf)) = (Ring::new(), frame::alloc_zeroed()) else {
             return;
@@ -618,19 +644,14 @@ impl Xhci {
         if !ok {
             return;
         }
-        let kind = if i.protocol == 1 {
-            Kind::Keyboard
-        } else {
-            Kind::Mouse
-        };
         crate::info!(
             "usb: port {} route {:#x}: {} (slot {slot}, endpoint {})",
             place.root_port,
             place.route,
-            if kind == Kind::Keyboard {
-                "keyboard"
-            } else {
-                "mouse"
+            match kind {
+                Kind::Keyboard => "keyboard",
+                Kind::Pointer(p) if p.absolute() => "tablet",
+                _ => "mouse",
             },
             addr & 0xf
         );
@@ -755,12 +776,10 @@ impl Xhci {
         let code = ev.1 >> 24;
         if code == SUCCESS || code == SHORT_PACKET {
             let n = (h.mps - (ev.1 & 0xff_ffff).min(h.mps)) as usize;
-            let mut report = [0u8; 8];
-            unsafe {
-                core::ptr::copy_nonoverlapping(phys_to_virt(h.buf), report.as_mut_ptr(), n.min(8))
-            };
+            let mut report = [0u8; 64];
+            unsafe { core::ptr::copy_nonoverlapping(phys_to_virt(h.buf), report.as_mut_ptr(), n) };
             match h.kind {
-                Kind::Keyboard => keyboard_report(&mut h.last, &report),
+                Kind::Keyboard => keyboard_report(&mut h.last, report[..8].try_into().unwrap()),
                 Kind::Mouse => {
                     let buttons = report[0] & 7;
                     let changed = buttons ^ h.last[0];
@@ -768,6 +787,17 @@ impl Xhci {
                     let (dx, dy) = (report[1] as i8 as i32, report[2] as i8 as i32);
                     let wheel = if n > 3 { report[3] as i8 as i32 } else { 0 };
                     crate::input::mouse(dx, -dy, -wheel, buttons, changed);
+                }
+                Kind::Pointer(p) => {
+                    if let Some(m) = p.read(&report[..n]) {
+                        let changed = m.buttons ^ h.last[0];
+                        h.last[0] = m.buttons;
+                        if m.absolute {
+                            crate::input::tablet(m.x, m.y, m.wheel, m.buttons, changed);
+                        } else {
+                            crate::input::mouse(m.x, -m.y, -m.wheel, m.buttons, changed);
+                        }
+                    }
                 }
             }
         }

@@ -447,6 +447,9 @@ pub fn openat(ctx: &Ctx, dirfd: i32, path: u64, flags: u32, mode: u32) -> KResul
             want |= MAY_WRITE;
         }
         perm::permission(&*inode, want)?;
+        if want & MAY_WRITE != 0 && ty == FileType::Regular && crate::proc::runs(&inode) {
+            return Err(Errno::ETXTBSY);
+        }
     }
     if flags & O_PATH == 0 && ll::active() {
         if ty == FileType::Directory {
@@ -862,6 +865,9 @@ pub fn truncate(ctx: &Ctx, path: u64, len: i64) -> KResult<u64> {
         FileType::Regular => {
             perm::permission(&*inode, MAY_WRITE)?;
             ll::check_file(&name, ll::TRUNCATE)?;
+            if crate::proc::runs(&inode) {
+                return Err(Errno::ETXTBSY);
+            }
             inode.truncate(len as u64)?;
             notify_path(ctx, AT_FDCWD, &path, &inode, IN_MODIFY);
             Ok(0)

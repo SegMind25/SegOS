@@ -105,4 +105,11 @@ ok   mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0) == MAP_FAILED &
 ok   p != MAP_FAILED
 ok   pread(fd, &c, 1, 0) == 1 && c == 'C'
 ok   unlink(name) == 0
+# the running program
+ok   fd >= 0 && fstat(fd, &st) == 0
+ok   file != MAP_FAILED
+ok   at != NULL && at[-1] == 's'
+ok   open("/proc/self/exe", O_WRONLY) == -1 && errno == ETXTBSY
+ok   open("/proc/self/exe", O_RDWR) == -1 && errno == ETXTBSY
+ok   truncate("/proc/self/exe", 0) == -1 && errno == ETXTBSY
 PASSED

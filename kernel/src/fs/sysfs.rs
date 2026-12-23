@@ -247,10 +247,10 @@ fn devices(root: &Arc<dyn Inode>) {
             "DEVTYPE=drm_minor\n",
         );
     }
-    for (i, name, keyboard) in crate::input::devices() {
+    for (i, name, ev) in crate::input::devices() {
         let serio = format!("platform/i8042/serio{i}");
         let input = format!("{serio}/input/input{i}");
-        let ev = if keyboard { "120013" } else { "7" };
+        let keyboard = i == 0;
         put(root, &format!("devices/{input}/name"), &format!("{name}\n"));
         put(
             root,
