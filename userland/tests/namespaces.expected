@@ -260,8 +260,35 @@ ok   fails((int)syscall(442, src, "", 0x1000, attr, sizeof attr), EINVAL)
 ok   fails((int)syscall(442, fd, "", 0x1000, attr, sizeof attr), EINVAL)
 ok   fails(rmdir("/new/again"), EBUSY) && fails(rename("/new/again", "/new/b"), EBUSY)
 ok   umount("/new/again") == 0 && rmdir("/new/again") == 0
+ok   mkdir("/tree", 0755) == 0 && mkdir("/tree/a", 0755) == 0 && mkdir("/tree/a/b", 0755) == 0
+ok   mkdir("/tree/in", 0755) == 0 && mkdir("/copy", 0755) == 0 && mkdir("/deep", 0755) == 0
+ok   put("/tree/a/f", "tree") == 0
+ok   mount("tmpfs", "/tree/in", "tmpfs", 0, NULL) == 0 && put("/tree/in/x", "in") == 0
+ok   mount("/tree", "/copy", NULL, MS_BIND, NULL) == 0
+ok   mount("/tree", "/deep", NULL, MS_BIND | MS_REC, NULL) == 0
+ok   fails(access("/copy/in/x", F_OK), ENOENT) && !info_of("/copy/in")
+ok   holds("/deep/in/x", "in") && info_is("/deep/in", "/ rw tmpfs")
+ok   mount("tmpfs", "/copy/a", "tmpfs", 0, NULL) == 0
+ok   fails(access("/copy/a/f", F_OK), ENOENT)
+ok   holds("/tree/a/f", "tree") && holds("/deep/a/f", "tree")
+ok   put("/copy/a/g", "copy") == 0 && fails(access("/tree/a/g", F_OK), ENOENT)
+ok   chdir("/deep/a/b") == 0 && getcwd(at, sizeof at) && strcmp(at, "/deep/a/b") == 0
+ok   chdir("..") == 0 && holds("f", "tree")
+ok   chdir("../../copy/a") == 0 && holds("g", "copy")
+ok   getcwd(at, sizeof at) && strcmp(at, "/copy/a") == 0
+ok   chdir("..") == 0 && getcwd(at, sizeof at) && strcmp(at, "/copy") == 0
+ok   strcmp(at, "/copy") == 0
+ok   holds(name, "copy") && fails(openat(fd, "in/x", O_RDONLY), ENOENT)
+ok   mount("none", "/deep", NULL, MS_BIND | MS_REMOUNT | MS_RDONLY, NULL) == 0
+ok   fails(put("/deep/a/f", "x"), EROFS) && put("/tree/a/f", "x") == 0 && holds("/deep/a/f", "x")
+ok   chdir("/") == 0 && umount("/copy/a") == 0 && umount("/copy") == 0
+ok   umount2("/deep", MNT_DETACH) == 0 && holds("/tree/in/x", "in")
+ok   umount("/tree/in") == 0 && fails(access("/tree/in/x", F_OK), ENOENT)
 ok   syscall(452, f, "", 0640, 0x1000) == 0
 ok   fstat(f, &st) == 0 && (st.st_mode & 07777) == 0640 && close(f) == 0
+ok   put("/new/null", "") == 0 && mount(at, "/new/null", NULL, MS_BIND, NULL) == 0
+ok   put("/new/null", "x") == 0 && holds("/new/null", "") && info_of("/new/null")
+ok   umount("/new/null") == 0 && unlink("/new/null") == 0 && close(null) == 0
 ok   mount("tmpfs", "/old/tmp", "tmpfs", 0, NULL) == 0
 ok   fails(umount("/old"), EBUSY)
 ok   umount2("/old", MNT_DETACH) == 0

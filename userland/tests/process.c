@@ -536,6 +536,43 @@ static void fifo(void)
 	CHECK(unlink(name) == 0);
 }
 
+/* Browsers mark which of their processes to end first. */
+static int oom_says(const char *want)
+{
+	char buf[16] = "";
+	int fd = open("/proc/self/oom_score_adj", O_RDONLY);
+	ssize_t n = read(fd, buf, sizeof buf - 1);
+	close(fd);
+	return n > 0 && strcmp(buf, want) == 0;
+}
+
+static int oom_set(const char *to)
+{
+	int fd = open("/proc/self/oom_score_adj", O_WRONLY);
+	int r = write(fd, to, strlen(to)) == (ssize_t)strlen(to) ? 0 : errno;
+	close(fd);
+	return r;
+}
+
+static void oom(void)
+{
+	pid_t p = fork();
+	if (p == 0) {
+		if (oom_set("300") || !oom_says("300\n"))
+			_exit(1);
+		if (oom_set("1001") != EINVAL || oom_set("x") != EINVAL)
+			_exit(2);
+		pid_t q = fork();
+		if (q == 0)
+			_exit(oom_says("300\n") ? 0 : 1);
+		_exit(WEXITSTATUS(status_of(q)) == 0 && oom_says("300\n") ? 0 : 3);
+	}
+	CHECK(WEXITSTATUS(status_of(p)) == 0);
+	int fd = open("/proc/sys/fs/inotify/max_user_watches", O_RDONLY);
+	CHECK(fd >= 0);
+	close(fd);
+}
+
 int main(int argc, char **argv)
 {
 	self = argv[0];
@@ -553,6 +590,7 @@ int main(int argc, char **argv)
 	vm_copy();
 	pidfd();
 	fifo();
+	oom();
 	printf("%d failures\n", failures);
 	return failures ? 1 : 0;
 }

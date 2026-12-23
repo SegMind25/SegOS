@@ -213,7 +213,7 @@ pub fn system_path(canonical: &str) -> KResult<String> {
     };
     let dir = if dir.is_empty() { "/" } else { dir };
     let (inode, _) = fs::resolve(&fs::root(), dir, true)?;
-    let mut p = fs::path_of(&inode);
+    let mut p = inode.path();
     if !name.is_empty() {
         if !p.ends_with('/') {
             p.push('/');

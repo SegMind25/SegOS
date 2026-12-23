@@ -281,8 +281,8 @@ pub trait Inode: Send + Sync {
         Err(Errno::EINVAL)
     }
     /// A "magic" link (`/proc/<pid>/fd/<n>`): following it reaches this
-    /// inode directly instead of looking its target's name up.
-    fn magic_target(&self) -> Option<Arc<dyn Inode>> {
+    /// file directly instead of looking its target's name up.
+    fn magic_target(&self) -> Option<Place> {
         None
     }
 
@@ -359,7 +359,7 @@ static ROOT: Once<Arc<dyn Inode>> = Once::new();
 
 /// The root directory: the calling process's (`chroot`), or the
 /// system's, created (empty, with `/dev` and `/proc`) on first use.
-pub fn root() -> Arc<dyn Inode> {
+pub fn root() -> Place {
     if let Some(r) =
         crate::task::try_current().and_then(|t| t.user().and_then(|u| u.process.root()))
     {
@@ -368,8 +368,86 @@ pub fn root() -> Arc<dyn Inode> {
     system_root()
 }
 
-pub(crate) fn system_root() -> Arc<dyn Inode> {
-    mount::cross_down(base_root())
+pub(crate) fn system_root() -> Place {
+    mount::cross_down(mount::top())
+}
+
+/// Where a file or directory was found: the same directory can be mounted
+/// in several places, and what is mounted in it, what ".." leads to and
+/// whether it may be written differ from one to the other.
+#[derive(Clone)]
+pub struct Place {
+    pub inode: Arc<dyn Inode>,
+    /// The id of the mount it was found in; 0 for what is in none (a
+    /// pipe, a namespace).
+    pub mnt: u64,
+}
+
+impl core::ops::Deref for Place {
+    type Target = Arc<dyn Inode>;
+    fn deref(&self) -> &Arc<dyn Inode> {
+        &self.inode
+    }
+}
+
+impl Place {
+    pub fn is(&self, other: &Place) -> bool {
+        self.mnt == other.mnt && same(&self.inode, &other.inode)
+    }
+
+    /// The directory above in its mount; None at the mount's root.
+    fn up(&self) -> Option<Place> {
+        if mount::with_id(self.mnt).is_some_and(|m| same(&m.root, &self.inode)) {
+            return None;
+        }
+        let up = self.parent().filter(|p| !same(p, &self.inode))?;
+        Some(Place {
+            inode: up,
+            mnt: self.mnt,
+        })
+    }
+
+    /// The names that lead here, last first, from `top` or else from as
+    /// far up as it goes, through the mounts it sits in.
+    fn names(&self, top: &Place) -> Vec<String> {
+        let mut parts = Vec::new();
+        let mut cur = self.clone();
+        while parts.len() < PATH_MAX / 2 && !cur.is(top) {
+            if let Some(up) = cur.up() {
+                let entries = up.entries().unwrap_or_default();
+                let Some((name, _)) = entries.into_iter().find(|(_, i)| same(i, &cur)) else {
+                    break;
+                };
+                parts.push(name);
+                cur = up;
+            } else {
+                match mount::covered(&cur) {
+                    Some(point) => cur = point,
+                    None => break,
+                }
+            }
+        }
+        parts
+    }
+
+    /// The absolute path of a directory. As on Linux, it starts at the
+    /// caller's root (inside a `chroot`, its directory).
+    pub fn path(&self) -> String {
+        if mount::with_id(self.mnt).is_none() {
+            return path_of(&self.inode);
+        }
+        let path = joined(&self.names(&root()));
+        if path.is_empty() { "/".into() } else { path }
+    }
+}
+
+fn joined(parts: &[String]) -> String {
+    let mut out = String::new();
+    for p in parts.iter().rev() {
+        out.push('/');
+        out.push_str(p);
+    }
+    out
 }
 
 fn same(a: &Arc<dyn Inode>, b: &Arc<dyn Inode>) -> bool {
@@ -403,25 +481,23 @@ const NAME_MAX: usize = 255;
 /// Symbolic links followed in one lookup before ELOOP (Linux: 40).
 const MAX_SYMLINKS: usize = 40;
 
-/// Climbs from each of `starts` (at least one) towards `top`, looking each
-/// step's name up in its parent; returns which start has the shortest way
-/// there, and the names on it, last first.
+/// Climbs from `start` towards `top`, looking each step's name up in its
+/// parent; returns the names on the shortest way there, last first.
 ///
 /// What is mounted in several places (`mount --bind /sys /mnt/sys`) has
 /// several paths, and an inode does not say through which it was opened;
 /// hence the shortest. Without any way to `top`, as far up as it goes.
-fn climb(starts: Vec<Arc<dyn Inode>>, top: &Arc<dyn Inode>) -> (usize, Vec<String>) {
-    let ways = starts.into_iter().enumerate();
-    // (start, where it has got to, names so far, whether that is the
+fn climb(start: Arc<dyn Inode>, top: &Arc<dyn Inode>) -> Vec<String> {
+    // (where it has got to, names so far, whether that is the
     // directory below a mount of itself: `mount --bind new new`)
-    let mut ways: Vec<_> = ways.map(|(i, s)| (i, s, Vec::new(), false)).collect();
+    let mut ways = alloc::vec![(start, Vec::new(), false)];
     // Mounts already crossed, so that one inside itself ends.
     let mut crossed: Vec<(u64, u64)> = Vec::new();
     let mut dead_end = None;
-    while let Some(k) = (0..ways.len()).min_by_key(|&k| ways[k].2.len()) {
-        let (start, cur, mut parts, below) = ways.remove(k);
+    while let Some(k) = (0..ways.len()).min_by_key(|&k| ways[k].1.len()) {
+        let (cur, mut parts, below) = ways.remove(k);
         if same(&cur, top) {
-            return (start, parts);
+            return parts;
         }
         let points = mount::points(&cur);
         if !points.is_empty() && !below {
@@ -430,7 +506,7 @@ fn climb(starts: Vec<Arc<dyn Inode>>, top: &Arc<dyn Inode>) -> (usize, Vec<Strin
                 crossed.push(key);
                 ways.extend(points.into_iter().map(|p| {
                     let below = same(&p, &cur);
-                    (start, p, parts.clone(), below)
+                    (p, parts.clone(), below)
                 }));
             }
             continue;
@@ -445,54 +521,27 @@ fn climb(starts: Vec<Arc<dyn Inode>>, top: &Arc<dyn Inode>) -> (usize, Vec<Strin
         match up {
             Some((parent, name)) => {
                 parts.push(name);
-                ways.push((start, parent, parts, false));
+                ways.push((parent, parts, false));
             }
             None => {
-                dead_end.get_or_insert((start, parts));
+                dead_end.get_or_insert(parts);
             }
         }
     }
     dead_end.unwrap_or_default()
 }
 
-/// If `inode` is the root of a mounted file system, the directory it
-/// covers (repeatedly, for stacked mounts); otherwise `inode` itself.
-fn cross_up(inode: Arc<dyn Inode>) -> Arc<dyn Inode> {
-    let mut cur = inode;
-    for _ in 0..16 {
-        let mut points = mount::points(&cur);
-        cur = match points.len() {
-            0 => break,
-            1 => points.remove(0),
-            _ => points.remove(climb(points.clone(), &root()).0),
-        };
-    }
-    cur
-}
-
-/// The absolute path of a directory (or other inode). As on Linux, it
-/// starts at the caller's root (inside a `chroot`, its directory).
+/// The absolute path of a directory that is only known by its inode:
+/// [`Place::path`] where it matters which of several it is.
 pub fn path_of(inode: &Arc<dyn Inode>) -> String {
-    let (_, parts) = climb(alloc::vec![inode.clone()], &root());
-    let mut out = String::new();
-    for p in parts.iter().rev() {
-        out.push('/');
-        out.push_str(p);
-    }
-    if out.is_empty() {
-        out.push('/');
-    }
-    out
+    let path = joined(&climb(inode.clone(), &root()));
+    if path.is_empty() { "/".into() } else { path }
 }
 
 /// Resolves `path` from `cwd` (absolute paths from the root), following
 /// symbolic links (the last one only if `follow_last`). Returns the inode
 /// and its canonical absolute path.
-pub fn resolve(
-    cwd: &Arc<dyn Inode>,
-    path: &str,
-    follow_last: bool,
-) -> KResult<(Arc<dyn Inode>, String)> {
+pub fn resolve(cwd: &Place, path: &str, follow_last: bool) -> KResult<(Place, String)> {
     resolve_within(cwd, path, follow_last, 0)
 }
 
@@ -513,11 +562,11 @@ pub mod limit {
 /// [`resolve`] within `limits`. With BENEATH or IN_ROOT, `cwd` is the
 /// directory not to leave, whatever `path` starts with.
 pub fn resolve_within(
-    cwd: &Arc<dyn Inode>,
+    cwd: &Place,
     path: &str,
     follow_last: bool,
     limits: u64,
-) -> KResult<(Arc<dyn Inode>, String)> {
+) -> KResult<(Place, String)> {
     let has = |l: u64| limits & l != 0;
     if path.is_empty() {
         return Err(Errno::ENOENT);
@@ -532,21 +581,21 @@ pub fn resolve_within(
         .map(|p| p.to_string())
         .collect();
     // Where "/" leads.
-    let top = || -> KResult<(Arc<dyn Inode>, Vec<String>)> {
+    let top = || -> KResult<(Place, Vec<String>)> {
         if has(limit::BENEATH) {
             return Err(Errno::EXDEV);
         }
         if !has(limit::IN_ROOT) {
             return Ok((root(), Vec::new()));
         }
-        let p = path_of(cwd);
+        let p = cwd.path();
         let names = p.split('/').filter(|s| !s.is_empty());
         Ok((cwd.clone(), names.map(|s| s.to_string()).collect()))
     };
     let (mut cur, mut canon) = if path.starts_with('/') {
         top()?
     } else {
-        let p = path_of(cwd);
+        let p = cwd.path();
         let names = p.split('/').filter(|s| !s.is_empty());
         (cwd.clone(), names.map(|s| s.to_string()).collect())
     };
@@ -556,11 +605,11 @@ pub fn resolve_within(
             return Err(Errno::ENOTDIR);
         }
         // Searching a directory needs execute permission on it.
-        perm::permission(&*cur, perm::MAY_EXEC)?;
+        perm::permission(&**cur, perm::MAY_EXEC)?;
         match part.as_str() {
             "." => continue,
             ".." => {
-                if has(limit::BENEATH | limit::IN_ROOT) && same(&cur, cwd) {
+                if has(limit::BENEATH | limit::IN_ROOT) && cur.is(cwd) {
                     if has(limit::BENEATH) {
                         return Err(Errno::EXDEV);
                     }
@@ -568,31 +617,35 @@ pub fn resolve_within(
                 }
                 // "/.." is "/" (the process's own, after chroot).
                 let me = root();
-                if same(&cur, &me) {
-                    canon.pop();
-                    continue;
+                let mut up = cur.clone();
+                while !up.is(&me) {
+                    if let Some(dir) = up.up() {
+                        up = dir;
+                        break;
+                    }
+                    // At the root of a mount: out of it.
+                    let Some(point) = mount::covered(&up) else {
+                        break;
+                    };
+                    up = point;
                 }
-                let up = cross_up(cur.clone());
-                if has(limit::NO_XDEV) && !same(&up, &cur) {
+                // (What is mounted there may be on top of that.)
+                let up = mount::cross_down(up);
+                if has(limit::NO_XDEV) && up.mnt != cur.mnt {
                     return Err(Errno::EXDEV);
                 }
-                // At the system's "/": the file system mounted there, not
-                // what that mount covers.
-                let top = base_root();
-                cur = if same(&up, &top) {
-                    system_root()
-                } else {
-                    up.parent().unwrap_or(up)
-                };
+                cur = up;
                 canon.pop();
                 continue;
             }
             p if p.len() > NAME_MAX => return Err(Errno::ENAMETOOLONG),
             _ => {}
         }
-        let found = cur.lookup(&part)?;
-        let next = mount::cross_down(found.clone());
-        if has(limit::NO_XDEV) && !same(&next, &found) {
+        let next = mount::cross_down(Place {
+            inode: cur.lookup(&part)?,
+            mnt: cur.mnt,
+        });
+        if has(limit::NO_XDEV) && next.mnt != cur.mnt {
             return Err(Errno::EXDEV);
         }
         let last = todo.is_empty();
@@ -605,16 +658,16 @@ pub fn resolve_within(
                 return Err(Errno::ELOOP);
             }
             let target = next.readlink()?;
-            if let Some(inode) = next.magic_target() {
+            if let Some(place) = next.magic_target() {
                 if has(limit::NO_MAGICLINKS) {
                     return Err(Errno::ELOOP);
                 }
                 if has(limit::BENEATH | limit::IN_ROOT)
-                    || has(limit::NO_XDEV) && inode.dev() != cwd.dev()
+                    || has(limit::NO_XDEV) && place.mnt != cwd.mnt
                 {
                     return Err(Errno::EXDEV);
                 }
-                cur = inode;
+                cur = place;
                 canon = target
                     .split('/')
                     .filter(|s| !s.is_empty())
@@ -624,7 +677,7 @@ pub fn resolve_within(
             }
             if target.starts_with('/') {
                 (cur, canon) = top()?;
-                if has(limit::NO_XDEV) && cur.dev() != cwd.dev() {
+                if has(limit::NO_XDEV) && cur.mnt != cwd.mnt {
                     return Err(Errno::EXDEV);
                 }
             }
@@ -645,28 +698,24 @@ pub fn resolve_within(
 }
 
 /// Resolves `path` from `cwd`, following every symbolic link.
-pub fn lookup(cwd: &Arc<dyn Inode>, path: &str) -> KResult<Arc<dyn Inode>> {
+pub fn lookup(cwd: &Place, path: &str) -> KResult<Place> {
     resolve(cwd, path, true).map(|(i, _)| i)
 }
 
 /// Resolves `path` without following a symbolic link at the end.
-pub fn lookup_nofollow(cwd: &Arc<dyn Inode>, path: &str) -> KResult<Arc<dyn Inode>> {
+pub fn lookup_nofollow(cwd: &Place, path: &str) -> KResult<Place> {
     resolve(cwd, path, false).map(|(i, _)| i)
 }
 
 /// Resolves everything but the last component: (directory, last name).
 /// "path/." and "path/.." have no usable last name: EEXIST-style errors
 /// come from the directory operations themselves.
-pub fn lookup_parent(cwd: &Arc<dyn Inode>, path: &str) -> KResult<(Arc<dyn Inode>, String)> {
-    lookup_parent_within(cwd, path, 0).map(|(dir, _, name)| (dir, name))
+pub fn lookup_parent(cwd: &Place, path: &str) -> KResult<(Place, String)> {
+    lookup_parent_within(cwd, path, 0)
 }
 
-/// [`lookup_parent`] within `limits`, with the directory's absolute path.
-pub fn lookup_parent_within(
-    cwd: &Arc<dyn Inode>,
-    path: &str,
-    limits: u64,
-) -> KResult<(Arc<dyn Inode>, String, String)> {
+/// [`lookup_parent`] within `limits`.
+pub fn lookup_parent_within(cwd: &Place, path: &str, limits: u64) -> KResult<(Place, String)> {
     let trimmed = path.trim_end_matches('/');
     if path.is_empty() {
         return Err(Errno::ENOENT);
@@ -683,11 +732,11 @@ pub fn lookup_parent_within(
     if name.len() > NAME_MAX {
         return Err(Errno::ENAMETOOLONG);
     }
-    let (dir, at) = resolve_within(cwd, dir_path, true, limits)?;
+    let (dir, _) = resolve_within(cwd, dir_path, true, limits)?;
     if dir.file_type() != FileType::Directory {
         return Err(Errno::ENOTDIR);
     }
-    Ok((dir, at, name.to_string()))
+    Ok((dir, name.to_string()))
 }
 
 /// Joins `path` onto the absolute directory `base` and removes ".", ".."
@@ -747,6 +796,8 @@ pub struct File {
     /// The absolute path it was opened by, if known (for /proc/<pid>/fd
     /// and /proc/<pid>/maps: a regular file's inode knows no name).
     path: SpinLock<Option<Arc<str>>>,
+    /// The mount it was opened in, as [`Place::mnt`].
+    mnt: AtomicU64,
 }
 
 impl Drop for File {
@@ -768,7 +819,22 @@ impl File {
             locked: core::sync::atomic::AtomicBool::new(false),
             quiet: core::sync::atomic::AtomicBool::new(false),
             path: SpinLock::new(None),
+            mnt: AtomicU64::new(0),
         })
+    }
+
+    /// The file as something to start a lookup from.
+    pub fn place(&self) -> Place {
+        Place {
+            inode: self.inode.clone(),
+            mnt: self.mnt.load(Ordering::Relaxed),
+        }
+    }
+
+    /// Opened at `path` in the mount `mnt`.
+    pub fn set_place(&self, path: &str, mnt: u64) {
+        self.set_path(path);
+        self.mnt.store(mnt, Ordering::Relaxed);
     }
 
     pub fn set_path(&self, path: &str) {

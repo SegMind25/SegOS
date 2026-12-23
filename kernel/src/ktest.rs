@@ -715,7 +715,7 @@ fn run_captured(path: &str, argv: &[&str]) -> (i32, Vec<u8>) {
     let out = tmp.create(&out_name, FileType::Regular, 0o600).unwrap();
     let err = tmp.create(&err_name, FileType::Regular, 0o600).unwrap();
     let null = fs::lookup(&root, "/dev/null").unwrap();
-    let stdin = fs::File::new(null, open::O_RDONLY);
+    let stdin = fs::File::new(null.inode, open::O_RDONLY);
     let stdout = fs::File::new(out.clone(), open::O_WRONLY);
     let stderr = fs::File::new(err.clone(), open::O_WRONLY);
     let t = proc::spawn(

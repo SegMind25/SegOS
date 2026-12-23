@@ -3,15 +3,18 @@
 //! A mount covers a directory (the mount point) with the root of another
 //! file system. Path lookup crosses down into the mounted root when it
 //! reaches a mount point, and back up to the mount point on "..".
-//! Inodes are told apart by (st_dev, st_ino), as on Linux. Each mount also
-//! knows the mount it sits in and where: that gives the paths of
+//! Inodes are told apart by (st_dev, st_ino), as on Linux. Each mount
+//! knows the mount it sits in and where: a lookup knows which mount it is
+//! in (`Place`), and finds what is mounted there, not what is mounted on the
+//! same directory seen elsewhere (`mount --bind / /new; mount -t tmpfs t
+//! /new/tmp` leaves /tmp as it is). It also gives the paths of
 //! `/proc/<pid>/mountinfo`, and what goes with a mount that is detached.
 //!
 //! Every process has a mount namespace with its own table (see
 //! `proc::ns::MntNs`); calls made without a current process — booting, for
 //! instance — use the initial namespace.
 
-use super::{FileType, Inode};
+use super::{FileType, Inode, Place};
 use crate::abi::{Errno, KResult};
 use crate::proc::ns::current_mnt;
 use crate::sync::Once;
@@ -60,8 +63,7 @@ pub struct Mount {
 /// Mount ids are unique across namespaces, as Linux's are.
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// What mounts cover that nothing leads to: the first "/", and one that
-/// was mounted on itself.
+/// What the first "/" covers.
 static NOWHERE: Once<Arc<dyn Inode>> = Once::new();
 
 fn nowhere() -> Arc<dyn Inode> {
@@ -95,22 +97,64 @@ fn same(a: &Arc<dyn Inode>, b: &Arc<dyn Inode>) -> bool {
     a.dev() == b.dev() && a.ino() == b.ino()
 }
 
-/// If `inode` is a mount point, the root mounted on it (the latest of
-/// stacked mounts); otherwise `inode` itself.
-pub fn cross_down(inode: Arc<dyn Inode>) -> Arc<dyn Inode> {
-    if inode.file_type() != FileType::Directory && !FILES.load(Ordering::Acquire) {
-        return inode;
+/// The mount `id` of the caller's namespace.
+pub fn with_id(id: u64) -> Option<Arc<Mount>> {
+    if id == 0 {
+        return None;
     }
     let ns = current_mnt();
     let mounts = ns.mounts.lock();
-    let mut cur = inode;
-    for _ in 0..16 {
-        match mounts.iter().rev().find(|m| same(&m.point, &cur)) {
-            Some(m) => cur = m.root.clone(),
+    mounts.iter().find(|m| m.id == id).cloned()
+}
+
+/// The root of the namespace's first mount, which sits in no other.
+pub fn top() -> Place {
+    let ns = current_mnt();
+    let mounts = ns.mounts.lock();
+    let first = mounts.iter().find(|m| m.parent == 0);
+    first.map_or_else(
+        || Place {
+            inode: super::base_root(),
+            mnt: 0,
+        },
+        |m| Place {
+            inode: m.root.clone(),
+            mnt: m.id,
+        },
+    )
+}
+
+/// If something is mounted on `place`, its root (the latest of stacked
+/// mounts); otherwise `place` itself.
+pub fn cross_down(place: Place) -> Place {
+    if place.file_type() != FileType::Directory && !FILES.load(Ordering::Acquire) {
+        return place;
+    }
+    let ns = current_mnt();
+    let mounts = ns.mounts.lock();
+    let mut cur = place;
+    for _ in 0..mounts.len() {
+        let on = |m: &&Arc<Mount>| m.parent == cur.mnt && same(&m.point, &cur);
+        match mounts.iter().rev().find(on) {
+            Some(m) => {
+                cur = Place {
+                    inode: m.root.clone(),
+                    mnt: m.id,
+                }
+            }
             None => break,
         }
     }
     cur
+}
+
+/// If `place` is the root of its mount, what that covers.
+pub fn covered(place: &Place) -> Option<Place> {
+    let m = with_id(place.mnt).filter(|m| m.parent != 0 && same(&m.root, place))?;
+    Some(Place {
+        inode: m.point.clone(),
+        mnt: m.parent,
+    })
 }
 
 /// The directories covered by the mounts of the file system (or, for a
@@ -134,7 +178,7 @@ pub fn is_point(inode: &Arc<dyn Inode>) -> bool {
 }
 
 /// The mount whose root is `inode`, in the caller's namespace.
-pub fn mount_at(inode: &Arc<dyn Inode>) -> Option<Arc<Mount>> {
+fn mount_at(inode: &Arc<dyn Inode>) -> Option<Arc<Mount>> {
     let ns = current_mnt();
     ns.mounts
         .lock()
@@ -144,10 +188,13 @@ pub fn mount_at(inode: &Arc<dyn Inode>) -> Option<Arc<Mount>> {
         .cloned()
 }
 
-/// The mount `inode` belongs to: the one whose root is above it. (The
-/// file systems in memory share an st_dev.)
-pub fn mount_of(inode: &Arc<dyn Inode>) -> Option<Arc<Mount>> {
-    let mut cur = inode.clone();
+/// The mount `place` is in. If that is not known, the one whose root is
+/// above it. (The file systems in memory share an st_dev.)
+pub fn mount_of(place: &Place) -> Option<Arc<Mount>> {
+    if let Some(m) = with_id(place.mnt) {
+        return Some(m);
+    }
+    let mut cur = place.inode.clone();
     for _ in 0..super::PATH_MAX / 2 {
         if let Some(m) = mount_at(&cur) {
             return Some(m);
@@ -157,11 +204,11 @@ pub fn mount_of(inode: &Arc<dyn Inode>) -> Option<Arc<Mount>> {
             _ => break,
         }
     }
-    mount_of_dev(inode.dev())
+    mount_of_dev(place.dev())
 }
 
 /// The latest mount with this st_dev.
-pub fn mount_of_dev(dev: u64) -> Option<Arc<Mount>> {
+fn mount_of_dev(dev: u64) -> Option<Arc<Mount>> {
     let ns = current_mnt();
     ns.mounts
         .lock()
@@ -191,89 +238,68 @@ fn path_in(mounts: &[Arc<Mount>], m: &Mount) -> String {
     path
 }
 
-/// The mount `path` leads into, as a lookup from "/" crosses them, and
-/// the path in it.
-fn containing(mounts: &[Arc<Mount>], path: &str) -> (Option<Arc<Mount>>, String) {
-    let mut cur: Option<Arc<Mount>> = None;
-    let mut rest = path.trim_end_matches('/');
-    for _ in 0..mounts.len() {
-        let id = cur.as_ref().map_or(0, |m| m.id);
-        let next = mounts
-            .iter()
-            .rev()
-            .filter(|m| m.parent == id)
-            .filter_map(|m| Some((m, below(rest, &m.at)?)))
-            .max_by_key(|(_, r)| r.len());
-        let Some((m, r)) = next else { break };
-        rest = r;
-        cur = Some(m.clone());
-    }
-    (cur, rest.to_string())
-}
-
-/// The path in the namespace of `root`, a process's "/": "" for the
-/// namespace's own.
-fn root_path(mounts: &[Arc<Mount>], root: Option<Arc<dyn Inode>>) -> String {
+/// The path of `dir` below `root`, a directory of the same file system:
+/// "" (itself) or "/a/b". None if it is not below it.
+fn inside(root: &Arc<dyn Inode>, dir: &Arc<dyn Inode>) -> Option<String> {
     let mut path = String::new();
-    let Some(mut cur) = root else { return path };
+    let mut cur = dir.clone();
     for _ in 0..super::PATH_MAX / 2 {
-        if let Some(m) = mounts.iter().rev().find(|m| same(&m.root, &cur)) {
-            path.insert_str(0, &path_in(mounts, m));
-            break;
+        if same(&cur, root) {
+            return Some(path);
         }
-        let Some(up) = cur.parent().filter(|p| !same(p, &cur)) else {
-            break;
-        };
-        let entries = up.entries().unwrap_or_default();
-        let Some((name, _)) = entries.into_iter().find(|(_, i)| same(i, &cur)) else {
-            break;
-        };
+        let up = cur.parent().filter(|p| !same(p, &cur))?;
+        let entries = up.entries().ok()?;
+        let (name, _) = entries.into_iter().find(|(_, i)| same(i, &cur))?;
         path.insert_str(0, &name);
         path.insert(0, '/');
         cur = up;
     }
-    path
+    None
 }
 
-/// `path`, absolute for the calling process, as a path in its namespace.
-fn global(mounts: &[Arc<Mount>], path: &str) -> String {
-    let root = crate::task::try_current().and_then(|t| t.user().and_then(|u| u.process.root()));
-    let mut out = root_path(mounts, root);
-    out.push_str(path.trim_end_matches('/'));
-    out
+/// Where in `m` `place` is, which the caller finds at `path`: a file does
+/// not know its directory, and by a descriptor it may have no path here;
+/// then only its name is told.
+fn position(m: &Mount, place: &Place, path: &str) -> KResult<String> {
+    if same(&m.root, place) {
+        return Ok(String::new());
+    }
+    if place.file_type() == FileType::Directory {
+        return inside(&m.root, place).ok_or(Errno::ENOENT);
+    }
+    let (dir, name) = path.rsplit_once('/').ok_or(Errno::EINVAL)?;
+    let dir = if dir.is_empty() { "/" } else { dir };
+    let dir = super::lookup(&super::root(), dir).ok();
+    let at = dir.and_then(|d| inside(&m.root, &d));
+    let mut at = at.unwrap_or_default();
+    at.push('/');
+    at.push_str(name);
+    Ok(at)
 }
 
-/// The mount that `path` (absolute, for the caller) leads into, and the
-/// path in it.
-pub fn at_path(path: &str) -> (Option<Arc<Mount>>, String) {
-    let ns = current_mnt();
-    let mounts = ns.mounts.lock().clone();
-    containing(&mounts, &global(&mounts, path))
-}
-
-/// Mounts `m.root` on `m.point`, which the caller finds at `path`.
-fn attach(mut m: Mount, path: &str) -> KResult<()> {
+/// Mounts `m.root` on `point`, which the caller finds at `path`.
+fn attach(mut m: Mount, point: Place, path: &str) -> KResult<()> {
     let dir = |i: &Arc<dyn Inode>| i.file_type() == FileType::Directory;
-    if dir(&m.point) != dir(&m.root) {
+    if dir(&point) != dir(&m.root) {
         return Err(Errno::ENOTDIR);
     }
-    if !dir(&m.point) {
+    if !dir(&point) {
         FILES.store(true, Ordering::Release);
     }
+    let parent = mount_of(&point).ok_or(Errno::EINVAL)?;
+    m.at = position(&parent, &point, path)?;
+    m.parent = parent.id;
+    m.point = point.inode;
     let ns = current_mnt();
-    let table = ns.mounts.lock().clone();
-    let path = global(&table, path);
     let mut mounts = ns.mounts.lock();
     mounts.retain(|o| o.id != m.id);
-    let (parent, at) = containing(&mounts, &path);
-    m.parent = parent.map_or(0, |p| p.id);
-    m.at = at;
     mounts.push(Arc::new(m));
     Ok(())
 }
 
+/// Mounts `root` on `point`, which the caller finds at `path`.
 pub fn add(
-    point: Arc<dyn Inode>,
+    point: Place,
     root: Arc<dyn Inode>,
     source: &str,
     fstype: &str,
@@ -285,7 +311,7 @@ pub fn add(
         id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
         parent: 0,
         at: String::new(),
-        point,
+        point: point.inode.clone(),
         root,
         sub: String::new(),
         source: source.into(),
@@ -293,125 +319,160 @@ pub fn add(
         read_only,
         info,
     };
-    attach(m, path)
+    attach(m, point, path)
 }
 
-/// `mount --bind`: what is at `from` also at `path`. What it is does not
-/// change (libudev wants /sys to be sysfs).
+/// `mount --bind`: `src`, found at `from`, also at `path`; with `deep`
+/// (`--rbind`) what is mounted inside it too. What it is does not change
+/// (libudev wants /sys to be sysfs).
 pub fn bind(
-    point: Arc<dyn Inode>,
+    point: Place,
     path: &str,
-    root: Arc<dyn Inode>,
+    src: Place,
     from: &str,
     read_only: bool,
+    deep: bool,
 ) -> KResult<()> {
-    let (of, rest) = at_path(from);
-    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
-    let m = match of {
-        Some(of) => Mount {
-            id,
-            point,
-            root,
-            sub: alloc::format!("{}{rest}", of.sub),
-            read_only,
-            ..(*of).clone()
-        },
+    let new_id = || NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    let id = new_id();
+    let mut inner = Vec::new();
+    let m = match mount_of(&src) {
+        Some(of) => {
+            let start = position(&of, &src, from)?;
+            if deep {
+                inner = copies_inside(of.id, &start, id, new_id);
+            }
+            Mount {
+                id,
+                sub: of.sub.clone() + &start,
+                root: src.inode,
+                read_only,
+                ..(*of).clone()
+            }
+        }
         None => Mount {
             id,
             parent: 0,
             at: String::new(),
-            point,
-            root,
-            sub: rest,
+            point: point.inode.clone(),
+            root: src.inode,
+            sub: String::new(),
             source: from.into(),
             fstype: "none".into(),
             read_only,
             info: None,
         },
     };
-    attach(m, path)
+    attach(m, point, path)?;
+    current_mnt().mounts.lock().extend(inner);
+    Ok(())
 }
 
-/// The mount of `root` at `path` in the namespace. (EINVAL for another
-/// way to the same directory: that is not where it is mounted.)
-fn position(mounts: &[Arc<Mount>], root: &Arc<dyn Inode>, path: &str) -> KResult<usize> {
+/// Copies of all that is mounted inside the directory `start` of mount
+/// `of`, for a copy of that directory: mount `to`.
+fn copies_inside(of: u64, start: &str, to: u64, new_id: impl Fn() -> u64) -> Vec<Arc<Mount>> {
+    let ns = current_mnt();
+    let mounts = ns.mounts.lock();
+    // (mount, its copy, which part of it the copy shows)
+    let mut done = alloc::vec![(of, to, start)];
+    let mut out = Vec::new();
+    let mut k = 0;
+    while let Some(&(old, new, part)) = done.get(k) {
+        for m in mounts.iter().filter(|m| m.parent == old) {
+            let Some(at) = m.at.strip_prefix(part) else {
+                continue;
+            };
+            if !part.is_empty() && !at.starts_with('/') {
+                continue;
+            }
+            let id = new_id();
+            out.push(Arc::new(Mount {
+                id,
+                parent: new,
+                at: at.into(),
+                ..(**m).clone()
+            }));
+            done.push((m.id, id, ""));
+        }
+        k += 1;
+    }
+    out
+}
+
+/// The mount `place` is the root of, in `mounts`. (EINVAL if it is not
+/// one's root.)
+fn index_of(mounts: &[Arc<Mount>], place: &Place) -> KResult<usize> {
     mounts
         .iter()
-        .rposition(|m| same(&m.root, root) && path_in(mounts, m) == path)
+        .position(|m| m.id == place.mnt && same(&m.root, place))
         .ok_or(Errno::EINVAL)
 }
 
-/// Detaches the mount of `root` at `path`. If others sit inside it: EBUSY,
-/// or with `lazy` (MNT_DETACH) they go too. Returns those detached.
-pub fn remove(root: &Arc<dyn Inode>, path: &str, lazy: bool) -> KResult<Vec<Arc<Mount>>> {
-    let ns = current_mnt();
-    let table = ns.mounts.lock().clone();
-    let path = global(&table, path);
-    let mut mounts = ns.mounts.lock();
-    let i = position(&mounts, root, &path)?;
-    let mut gone = alloc::vec![mounts[i].id];
+/// Mount `id` and all that sit inside it.
+fn tree(mounts: &[Arc<Mount>], id: u64) -> Vec<u64> {
+    let mut ids = alloc::vec![id];
     let mut k = 0;
-    while k < gone.len() {
-        let inside = mounts.iter().filter(|m| m.parent == gone[k]);
+    while k < ids.len() {
+        let inside = mounts.iter().filter(|m| m.parent == ids[k]);
         let inside: Vec<u64> = inside.map(|m| m.id).collect();
-        if !inside.is_empty() && !lazy {
-            return Err(Errno::EBUSY);
-        }
-        gone.extend(inside);
+        ids.extend(inside);
         k += 1;
+    }
+    ids
+}
+
+/// Whether mount `id` is `above` or sits somewhere inside it.
+fn sits_in(mounts: &[Arc<Mount>], mut id: u64, above: u64) -> bool {
+    for _ in 0..=mounts.len() {
+        if id == above {
+            return true;
+        }
+        match mounts.iter().find(|m| m.id == id) {
+            Some(m) => id = m.parent,
+            None => break,
+        }
+    }
+    false
+}
+
+/// Detaches the mount `place` is the root of. If others sit inside it:
+/// EBUSY, or with `lazy` (MNT_DETACH) they go too. Returns those detached.
+pub fn remove(place: &Place, lazy: bool) -> KResult<Vec<Arc<Mount>>> {
+    let ns = current_mnt();
+    let mut mounts = ns.mounts.lock();
+    let gone = tree(&mounts, mounts[index_of(&mounts, place)?].id);
+    if gone.len() > 1 && !lazy {
+        return Err(Errno::EBUSY);
     }
     let (out, left) = mounts.drain(..).partition(|m| gone.contains(&m.id));
     *mounts = left;
     Ok(out)
 }
 
-/// Moves the mount of `root` at `from` onto `point` (`mount --move`).
-pub fn move_to(
-    root: &Arc<dyn Inode>,
-    from: &str,
-    point: Arc<dyn Inode>,
-    path: &str,
-) -> KResult<()> {
+/// Moves the mount `from` is the root of onto `point` (`mount --move`).
+pub fn move_to(from: &Place, point: Place, path: &str) -> KResult<()> {
     let ns = current_mnt();
     let table = ns.mounts.lock().clone();
-    let m = &table[position(&table, root, &global(&table, from))?];
+    let m = &table[index_of(&table, from)?];
     // Not into itself.
-    let mut up = containing(&table, &global(&table, path)).0;
-    while let Some(u) = up {
-        if u.id == m.id {
-            return Err(Errno::ELOOP);
-        }
-        up = table.iter().find(|o| o.id == u.parent).cloned();
+    if sits_in(&table, point.mnt, m.id) {
+        return Err(Errno::ELOOP);
     }
-    let m = Mount {
-        point,
-        ..(**m).clone()
-    };
-    attach(m, path)
+    attach((**m).clone(), point, path)
 }
 
-/// Makes the mount of `root` at `path` read-only or writable, with
+/// Makes the mount `place` is the root of read-only or writable, with
 /// `deep` those inside it too. (None: only whether there is one.)
-pub fn set_read_only(
-    root: &Arc<dyn Inode>,
-    path: &str,
-    ro: Option<bool>,
-    deep: bool,
-) -> KResult<()> {
+pub fn set_read_only(place: &Place, ro: Option<bool>, deep: bool) -> KResult<()> {
     let ns = current_mnt();
-    let table = ns.mounts.lock().clone();
-    let path = global(&table, path);
     let mut mounts = ns.mounts.lock();
-    let i = position(&mounts, root, &path)?;
+    let i = index_of(&mounts, place)?;
     let Some(ro) = ro else { return Ok(()) };
-    let mut ids = alloc::vec![mounts[i].id];
-    let mut k = 0;
-    while deep && k < ids.len() {
-        let inside = mounts.iter().filter(|m| m.parent == ids[k]);
-        let inside: Vec<u64> = inside.map(|m| m.id).collect();
-        ids.extend(inside);
-        k += 1;
-    }
+    let ids = if deep {
+        tree(&mounts, mounts[i].id)
+    } else {
+        alloc::vec![mounts[i].id]
+    };
     for m in mounts.iter_mut().filter(|m| ids.contains(&m.id)) {
         *m = Arc::new(Mount {
             read_only: ro,
@@ -421,39 +482,26 @@ pub fn set_read_only(
     Ok(())
 }
 
-/// `pivot_root`: the mount of `new` (at `path`) becomes "/" for the
-/// caller and for every process of its namespace that had the same "/",
-/// which moves to `old`, a directory in the new one.
-pub fn pivot(new: Arc<dyn Inode>, path: &str, old: Arc<dyn Inode>, old_path: &str) -> KResult<()> {
+/// `pivot_root`: the mount `new` is the root of becomes "/" for the caller
+/// and for every process of its namespace that had the same "/", which
+/// moves to `old` (found at `old_path`), a directory in the new one.
+pub fn pivot(new: Place, old: Place, old_path: &str) -> KResult<()> {
     let ns = current_mnt();
-    let was = super::root();
-    if same(&new, &was) || same(&old, &was) {
+    let (was, system) = (super::root(), super::system_root());
+    if new.mnt == was.mnt || old.mnt == was.mnt {
         return Err(Errno::EBUSY);
     }
-    let table = ns.mounts.lock().clone();
-    let (path, old_path) = (global(&table, path), global(&table, old_path));
-    let root_path = global(&table, "");
+    let holds = mount_of(&old).ok_or(Errno::EINVAL)?;
+    let at = position(&holds, &old, old_path)?;
     {
         let mut mounts = ns.mounts.lock();
-        let at = |i: &Arc<dyn Inode>, p: &str| -> KResult<Arc<Mount>> {
-            Ok(mounts[position(&mounts, i, p)?].clone())
-        };
-        let mut top = (*at(&new, &path)?).clone();
-        let mut root = (*at(&was, &root_path)?).clone();
-        if below(&old_path, &path_in(&mounts, &top)).is_none() {
+        let mut top = (*mounts[index_of(&mounts, &new)?]).clone();
+        let mut root = (*mounts[index_of(&mounts, &was)?]).clone();
+        if !sits_in(&mounts, holds.id, top.id) {
             return Err(Errno::EINVAL);
         }
-        let (inside, rest) = containing(&mounts, &old_path);
-        // A directory mounted on itself (for this call) covers itself no
-        // more: nothing in the namespace leads there now.
-        top.point = if same(&root.point, &root.root) {
-            nowhere()
-        } else {
-            root.point
-        };
-        (top.parent, top.at) = (root.parent, root.at);
-        root.point = old;
-        (root.parent, root.at) = (inside.map_or(top.id, |m| m.id), rest);
+        (top.parent, top.at, top.point) = (root.parent, root.at, root.point);
+        (root.parent, root.at, root.point) = (holds.id, at, old.inode);
         mounts.retain(|m| m.id != top.id && m.id != root.id);
         mounts.push(Arc::new(top));
         mounts.push(Arc::new(root));
@@ -464,34 +512,33 @@ pub fn pivot(new: Arc<dyn Inode>, path: &str, old: Arc<dyn Inode>, old_path: &st
         }
         let fs = p.fs();
         let mut root = fs.root.lock();
-        if root.as_ref().is_none_or(|r| same(r, &was)) {
+        if root.as_ref().unwrap_or(&system).is(&was) {
             *root = Some(new.clone());
         }
         drop(root);
         let mut cwd = fs.cwd.lock();
-        if same(&cwd, &was) {
+        if cwd.is(&was) {
             *cwd = new.clone();
         }
     }
     Ok(())
 }
 
-/// Whether what the caller finds at `path` (`inode`) is on a read-only
-/// mount. `path` is only asked for if the file system has one.
-pub fn is_read_only(inode: &Arc<dyn Inode>, path: impl FnOnce() -> String) -> bool {
-    let ns = current_mnt();
-    let any = |m: &Arc<Mount>| m.read_only && m.root.dev() == inode.dev();
-    if !ns.mounts.lock().iter().any(any) {
-        return false;
-    }
-    at_path(&path()).0.is_some_and(|m| m.read_only)
+/// Whether `place` is on a read-only mount.
+pub fn is_read_only(place: &Place) -> bool {
+    with_id(place.mnt).is_some_and(|m| m.read_only)
 }
 
 /// The mounts of a process that its "/" reaches, with their paths there,
 /// for `/proc/<pid>/mounts` and `mountinfo`.
 pub fn seen_by(p: &crate::proc::Process) -> Vec<(Arc<Mount>, String)> {
     let mounts = p.mnt_ns.lock().mounts.lock().clone();
-    let base = root_path(&mounts, p.root());
+    // The path in the namespace of the process's "/".
+    let base = p.root().and_then(|r| {
+        let m = mounts.iter().find(|m| m.id == r.mnt)?;
+        Some(path_in(&mounts, m) + &inside(&m.root, &r)?)
+    });
+    let base = base.unwrap_or_default();
     let of = |m: &Arc<Mount>| {
         // (As on Linux, not the first "/" once a disk's is over it.)
         if m.parent == 0 && mounts.iter().any(|o| o.parent == m.id && o.at.is_empty()) {

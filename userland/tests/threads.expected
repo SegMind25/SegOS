@@ -89,6 +89,7 @@ ok   sigaltstack(&st, &got) == 0 && got.ss_flags == 0 && stack_flags() == SS_DIS
 ok   threads_in_status() == 4
 ok   task_entries() == 4
 ok   access(path, R_OK) == 0
+ok   stat("/proc/self/task/", &links) == 0 && links.st_nlink == 6
 ok   threads_in_state('R') == 1 && threads_in_state('S') == 3
 ok   threads_after_join() == 1
 ok   WIFEXITED(st) && WEXITSTATUS(st) == 1

@@ -31,7 +31,7 @@ pub mod signal;
 pub mod signal32;
 
 use crate::abi::{Errno, KResult};
-use crate::fs::{self, FdTable, File, Inode};
+use crate::fs::{self, FdTable, File, Inode, Place};
 use crate::hal::gdt::Segments;
 use crate::hal::idt::TrapFrame;
 use crate::hal::percpu::this_cpu;
@@ -134,6 +134,10 @@ pub struct Process {
     pub(crate) stop_wait: WaitQueue,
     /// Signal sent to the parent on exit (normally SIGCHLD).
     exit_signal: i32,
+    /// `/proc/<pid>/oom_score_adj` and the least it may be set to without
+    /// CAP_SYS_RESOURCE. (Kept for who asks: a cgroup out of memory
+    /// kills by size alone.)
+    pub oom_adj: SpinLock<(i32, i32)>,
     /// The controlling terminal (the console or a pty).
     pub ctty: SpinLock<Option<Arc<crate::tty::Tty>>>,
     /// The live threads (the first is the oldest).
@@ -440,7 +444,7 @@ impl UserThread {
 pub fn console_stdio() -> KResult<[Arc<File>; 3]> {
     use crate::abi::open::O_RDWR;
     let console = fs::lookup(&fs::root(), "/dev/console")?;
-    let f = File::new(console, O_RDWR);
+    let f = File::new(console.inode, O_RDWR);
     Ok([f.clone(), f.clone(), f])
 }
 
@@ -477,13 +481,13 @@ pub fn initial_frame(rip: u64, rsp: u64, small: bool) -> TrapFrame {
 /// What CLONE_FS shares: the root directory (`chroot`; None: the
 /// system's), the working directory and the umask.
 pub struct FsState {
-    pub root: SpinLock<Option<Arc<dyn Inode>>>,
-    pub cwd: SpinLock<Arc<dyn Inode>>,
+    pub root: SpinLock<Option<Place>>,
+    pub cwd: SpinLock<Place>,
     pub umask: AtomicU32,
 }
 
 impl FsState {
-    fn new(cwd: Arc<dyn Inode>) -> Arc<FsState> {
+    fn new(cwd: Place) -> Arc<FsState> {
         Arc::new(FsState {
             root: SpinLock::new(None),
             cwd: SpinLock::new(cwd),
@@ -506,12 +510,12 @@ impl Process {
         self.fs.lock().clone()
     }
 
-    pub fn cwd(&self) -> Arc<dyn Inode> {
+    pub fn cwd(&self) -> Place {
         self.fs().cwd.lock().clone()
     }
 
     /// The root directory as this process sees it.
-    pub fn root(&self) -> Option<Arc<dyn Inode>> {
+    pub fn root(&self) -> Option<Place> {
         self.fs().root.lock().clone()
     }
 
@@ -539,7 +543,7 @@ fn new_process(
     pgid: u32,
     sid: u32,
     files: FdTable,
-    cwd: Arc<dyn Inode>,
+    cwd: Place,
 ) -> Process {
     Process {
         pid,
@@ -571,6 +575,7 @@ fn new_process(
         continued: AtomicBool::new(false),
         stop_wait: WaitQueue::new(),
         exit_signal: signo::SIGCHLD,
+        oom_adj: SpinLock::new((0, 0)),
         ctty: SpinLock::new(None),
         threads: SpinLock::new(Vec::new()),
         thread_exit_wait: WaitQueue::new(),
@@ -861,6 +866,7 @@ pub fn clone(
         cwd,
     );
     child.exit_signal = (flags & CSIGNAL) as i32;
+    *child.oom_adj.get_mut() = *parent.oom_adj.lock();
     *child.name.get_mut() = parent.name.lock().clone();
     *child.exe.get_mut() = parent.exe.lock().clone();
     *child.exe_file.get_mut() = parent.exe_file.lock().clone();

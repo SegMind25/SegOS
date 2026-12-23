@@ -32,6 +32,8 @@ ok   opens(path, O_RDONLY) && !opens(path, O_RDWR) && !opens(path, O_RDONLY | O_
 ok   fd >= 0 && write(fd, "x", 1) == 1 && close(fd) == 0
 ok   !opens(path, O_RDWR) && errno == EACCES
 ok   chown(path, -1, -1) == 0 && chown(path, me, my_gid) == 0
+ok   fchownat(fd, "", me, my_gid, AT_EMPTY_PATH) == 0
+ok   fchownat(fd, "", me, my_gid, 0) == -1 && errno == ENOENT && close(fd) == 0
 ok   chown(path, me == 1 ? 2 : 1, -1) == -1 && errno == EPERM
 ok   chown("/", -1, -1) == 0
 ok   chown("/", 0, -1) == -1 && errno == EPERM

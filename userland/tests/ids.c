@@ -143,6 +143,10 @@ static void files(void)
 	CHECK(!opens(path, O_RDWR) && errno == EACCES);
 	/* Owners: anything to itself, nothing to others. */
 	CHECK(chown(path, -1, -1) == 0 && chown(path, me, my_gid) == 0);
+	/* An open file alone, without a path. */
+	fd = open(path, O_RDONLY);
+	CHECK(fchownat(fd, "", me, my_gid, AT_EMPTY_PATH) == 0);
+	CHECK(fchownat(fd, "", me, my_gid, 0) == -1 && errno == ENOENT && close(fd) == 0);
 	CHECK(chown(path, me == 1 ? 2 : 1, -1) == -1 && errno == EPERM);
 	/* Changing nothing is allowed on any file. */
 	CHECK(chown("/", -1, -1) == 0);

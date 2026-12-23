@@ -133,7 +133,6 @@ pub fn mount_root(boot: &BootInfo) -> Option<alloc::string::String> {
         {
             continue;
         }
-        let sys = super::sysfs::create();
         let mut extra: alloc::vec::Vec<(&str, &str, Arc<dyn Inode>)> = alloc::vec![
             ("dev", "devtmpfs", super::dev_dir()),
             (
@@ -143,30 +142,23 @@ pub fn mount_root(boot: &BootInfo) -> Option<alloc::string::String> {
             ),
             ("tmp", "tmpfs", super::tmpfs::Dir::new_root(0o1777)),
             ("run", "tmpfs", super::tmpfs::Dir::new_root(0o755)),
-            ("sys", "sysfs", sys.clone()),
+            ("sys", "sysfs", super::sysfs::create()),
         ];
         if read_only {
             // Somewhere to write a shell history and the like.
             extra.push(("root", "tmpfs", super::tmpfs::Dir::new_root(0o700)));
         }
         for (dir, fstype, fsroot) in extra {
-            match root.lookup(dir) {
+            let path = format!("/{dir}");
+            match super::lookup(&super::root(), &path) {
                 Ok(point) => {
-                    let _ = mount::add(
-                        point,
-                        fsroot,
-                        fstype,
-                        fstype,
-                        &format!("/{dir}"),
-                        false,
-                        None,
-                    );
+                    let _ = mount::add(point, fsroot, fstype, fstype, &path, false, None);
                 }
                 Err(_) => crate::warn!("root: no /{dir} on {source}"),
             }
         }
         // cgroup v2's unified hierarchy where systemd and others look.
-        if let Ok(point) = sys.lookup("fs").and_then(|d| d.lookup("cgroup")) {
+        if let Ok(point) = super::lookup(&super::root(), "/sys/fs/cgroup") {
             let _ = mount::add(
                 point,
                 super::cgroup::mount_root(),

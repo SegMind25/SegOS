@@ -68,9 +68,37 @@ the other. An installed program runs with `/artix` as its root directory
 and SegOS's `/home`, `/tmp`, `/dev`, `/proc`, `/sys`, `/run` and `/mnt` in
 it, as the user who starts it: it sees your files, but its `/etc` and `/usr`
 are Artix's. `artix` alone opens a shell in there. Background services
-(daemons started at boot) and the AUR are not set up. On the live disc,
+(daemons started at boot) are not set up. On the live disc,
 what you install is in memory (have 2 GB or more) and gone when the computer
 goes off.
+
+### `.deb` files, the AUR and AppImages
+
+They work in the Terminal as on Arch. The tools that make packages are
+Artix's, so install them first:
+
+```bash
+sudo pacman -S binutils fakeroot pkgfile namcap make gcc git
+```
+
+`artix` opens a shell in which `makepkg -si` builds a package of the AUR,
+run as yourself. A `.deb` file is turned into a package of pacman's (what
+`debtap` from the AUR does) and installed with `sudo pacman -U FILE`;
+Debian's `hello`, `galculator` and `x11-apps` were tried that way. Files in
+`/home` are seen from there.
+
+An AppImage starts from the Files window or by its name in the Terminal.
+SegOS has no FUSE, so it unpacks itself each time it starts.
+
+### Steam
+
+```bash
+sudo pacman -S steam vulkan-swrast lib32-vulkan-swrast lib32-libxrandr
+```
+
+`steam` then fetches its client (0.5 GB) and opens its sign-in window. That
+far it was tried; signing in and games were not. SegOS draws on the processor, so
+expect only simple games to be fast enough.
 
 ### Windows programs
 

@@ -748,7 +748,7 @@ pub mod in_mask {
 use in_mask::*;
 
 /// Events an instance queues at most (Linux's max_queued_events).
-const INOTIFY_MAX_EVENTS: usize = 16384;
+pub const INOTIFY_MAX_EVENTS: usize = 16384;
 
 struct Watch {
     wd: i32,
@@ -1745,7 +1745,7 @@ pub(crate) mod fan_tests {
     pub(crate) fn permission_requests() {
         let f = instance();
         let object = FanObject {
-            inode: crate::fs::root(),
+            inode: crate::fs::root().inode,
             path: None,
         };
         let key = (object.inode.dev(), object.inode.ino());

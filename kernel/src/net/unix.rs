@@ -294,7 +294,7 @@ impl Inode for NameNode {
     }
 }
 
-fn cwd() -> Arc<dyn Inode> {
+fn cwd() -> fs::Place {
     crate::task::current()
         .user()
         .map(|u| u.process.cwd())
@@ -324,7 +324,7 @@ fn lookup(name: &[u8]) -> KResult<Arc<UnixSocket>> {
         return Err(Errno::ECONNREFUSED);
     }
     // Connecting writes to the socket.
-    fs::perm::permission(&*inode, fs::perm::MAY_WRITE)?;
+    fs::perm::permission(&**inode, fs::perm::MAY_WRITE)?;
     match inode.as_any().and_then(|a| a.downcast_ref::<NameNode>()) {
         Some(n) => n.sock.upgrade(),
         None => ON_DISK
@@ -383,7 +383,7 @@ impl Socket for UnixSocket {
             if dir.lookup(&file).is_ok() {
                 return Err(Errno::EADDRINUSE);
             }
-            fs::perm::may_change_dir(&*dir)?;
+            fs::perm::may_change_dir(&**dir)?;
             crate::proc::landlock::check_dir(&dir, crate::proc::landlock::MAKE_SOCK)?;
             let umask = crate::task::current().user().map_or(0o022, |u| {
                 u.process
@@ -397,13 +397,13 @@ impl Socket for UnixSocket {
                 perm: core::sync::atomic::AtomicU32::new(0o777 & !umask),
                 owner: crate::sync::SpinLock::new(fs::perm::fs_ids()),
             });
-            fs::perm::init_owner(&*dir, &*node);
+            fs::perm::init_owner(&**dir, &*node);
             match dir.insert(&file, node) {
                 Ok(()) => {}
                 // A disk file system: a socket inode of its own.
                 Err(Errno::EXDEV) => {
                     let node = dir.create(&file, FileType::Socket, 0o777 & !umask)?;
-                    fs::perm::init_owner(&*dir, &*node);
+                    fs::perm::init_owner(&**dir, &*node);
                     let mut names = ON_DISK.lock();
                     names.retain(|_, w| w.strong_count() > 0);
                     names.insert((node.dev(), node.ino()), self.me.clone());

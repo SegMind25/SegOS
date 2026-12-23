@@ -115,4 +115,6 @@ ok   WEXITSTATUS(status_of(p)) == 0
 ok   b >= 0 && write(b, "xy", 2) == 2 && read(b, buf, 1) == 1
 ok   read(r, buf, 8) == 0
 ok   unlink(name) == 0
+ok   WEXITSTATUS(status_of(p)) == 0
+ok   fd >= 0
 0 failures

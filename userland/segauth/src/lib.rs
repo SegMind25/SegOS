@@ -222,6 +222,9 @@ fn replace(root: &str, file: &str, text: &str, mode: u32) -> io::Result<()> {
         .create_new(true)
         .mode(mode)
         .open(&new)?;
+    // Set-user-ID root leaves the group the caller's. (Only root may:
+    // the unit tests run as anyone.)
+    let _ = std::os::unix::fs::fchown(&f, Some(0), Some(0));
     f.set_permissions(std::fs::Permissions::from_mode(mode))?;
     let written = f.write_all(text.as_bytes()).and_then(|()| f.sync_all());
     if let Err(e) = written.and_then(|()| std::fs::rename(&new, &path)) {

@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <setjmp.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
 #include <sys/time.h>
@@ -826,6 +827,9 @@ static void proc_and_exec(void)
 	char path[64];
 	snprintf(path, sizeof path, "/proc/self/task/%d/comm", gettid_());
 	CHECK(access(path, R_OK) == 0);
+	/* "." and ".." and one each. */
+	struct stat links;
+	CHECK(stat("/proc/self/task/", &links) == 0 && links.st_nlink == 6);
 	usleep(50000);
 	CHECK(threads_in_state('R') == 1 && threads_in_state('S') == 3);
 	pthread_barrier_wait(&barrier);

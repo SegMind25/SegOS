@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -216,12 +217,49 @@ static void udp(void)
 	close(u2);
 }
 
+/* Whether /proc/net/tcp has `fd`'s connection as this user's, with the
+ * socket's number, as lsof looks for them. */
+static int listed(int fd)
+{
+	char line[256], name[64], link[64] = "";
+	struct stat st;
+	int found = 0;
+	fstat(fd, &st);
+	FILE *f = fopen("/proc/net/tcp", "r");
+	while (f && fgets(line, sizeof line, f)) {
+		unsigned port, to, state, uid;
+		unsigned long ino;
+		if (sscanf(line, " %*d: %*8x:%x %*8x:%x %x %*s %*s %*s %u %*d %lu", &port, &to, &state, &uid, &ino) == 5 &&
+		    (int)port == port_of(fd, 0) && (int)to == port_of(fd, 1))
+			found = state == 1 && uid == getuid() && ino == st.st_ino;
+	}
+	if (f)
+		fclose(f);
+	snprintf(name, sizeof name, "/proc/self/fd/%d", fd);
+	ssize_t n = readlink(name, link, sizeof link - 1);
+	snprintf(name, sizeof name, "socket:[%lu]", (unsigned long)st.st_ino);
+	return found && n > 0 && strcmp(link, name) == 0;
+}
+
+static void owners(void)
+{
+	struct sockaddr_in a = loopback(0);
+	int s = socket(AF_INET, SOCK_STREAM, 0), c = socket(AF_INET, SOCK_STREAM, 0);
+	CHECK(bind(s, (struct sockaddr *)&a, sizeof a) == 0 && listen(s, 1) == 0);
+	a = loopback(port_of(s, 0));
+	CHECK(connect(c, (struct sockaddr *)&a, sizeof a) == 0);
+	int d = accept(s, NULL, NULL);
+	CHECK(d >= 0 && listed(c) && listed(d));
+	close(d), close(c), close(s);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IONBF, 0);
 	signal(SIGPIPE, SIG_IGN);
 	tcp();
 	udp();
+	owners();
 	printf("%s\n", failures ? "SOME CHECKS FAILED" : "all checks passed");
 	return failures != 0;
 }

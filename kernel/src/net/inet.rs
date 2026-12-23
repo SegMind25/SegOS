@@ -282,7 +282,7 @@ impl TcpSocket {
         })
     }
 
-    fn tcb(&self) -> Option<Arc<Tcb>> {
+    pub fn tcb(&self) -> Option<Arc<Tcb>> {
         match &*self.st.lock() {
             TState::Conn { t, .. } => Some(t.clone()),
             _ => None,

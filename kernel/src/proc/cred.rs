@@ -35,6 +35,7 @@ pub const CAP_MAC_OVERRIDE: u32 = 32;
 pub const CAP_IPC_OWNER: u32 = 15;
 pub const CAP_SYS_CHROOT: u32 = 18;
 pub const CAP_SYS_ADMIN: u32 = 21;
+pub const CAP_SYS_RESOURCE: u32 = 24;
 
 pub const fn bit(cap: u32) -> u64 {
     1 << cap

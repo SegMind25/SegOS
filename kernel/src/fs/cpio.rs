@@ -1,10 +1,9 @@
 //! Unpacks a `newc` cpio archive (Linux's initramfs format) into the root
 //! file system: directories, files and symbolic links.
 
-use super::{FileType, Inode, lookup_parent, root};
+use super::{FileType, lookup_parent, root};
 use crate::abi::{Errno, KResult, mode};
 use alloc::string::String;
-use alloc::sync::Arc;
 
 const HEADER: usize = 110;
 
@@ -29,7 +28,7 @@ pub struct Summary {
 /// Unpacks `archive` into the root. Directories must come before their
 /// contents (as every cpio writer emits them).
 pub fn unpack(archive: &[u8]) -> KResult<Summary> {
-    let root: Arc<dyn Inode> = root();
+    let root = root();
     let mut s = Summary::default();
     let mut pos = 0;
     loop {

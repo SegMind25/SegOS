@@ -7,7 +7,7 @@
 
 use super::{Process, UserThread, cred, elf, initial_frame, signal};
 use crate::abi::{Errno, KResult};
-use crate::fs::{self, FileType, Inode};
+use crate::fs::{self, FileType, Inode, Place};
 use crate::hal::gdt::Segments;
 use crate::hal::idt::TrapFrame;
 use crate::hal::x86;
@@ -131,17 +131,12 @@ fn for_windows(inode: &Arc<dyn Inode>, start: &[u8]) -> bool {
 
 /// fanotify for a file execve opens: the permission marks' verdict on
 /// FAN_OPEN_PERM and FAN_OPEN_EXEC_PERM, then FAN_OPEN and FAN_OPEN_EXEC.
-fn exec_open(
-    cwd: &Arc<dyn Inode>,
-    path: &str,
-    inode: &Arc<dyn Inode>,
-    canonical: &str,
-) -> KResult<()> {
+fn exec_open(cwd: &Place, path: &str, inode: &Arc<dyn Inode>, canonical: &str) -> KResult<()> {
     use fs::event::{self, fan_mask::*};
     if !event::watching() {
         return Ok(());
     }
-    let dir = fs::lookup_parent(cwd, path).ok().map(|(d, _)| d);
+    let dir = fs::lookup_parent(cwd, path).ok().map(|(d, _)| d.inode);
     let object = event::FanObject {
         inode: inode.clone(),
         path: Some(canonical.to_string()),
@@ -155,7 +150,7 @@ fn exec_open(
 /// for thread `who` (None: the kernel starting `/init`).
 pub fn prepare(
     who: Option<&UserThread>,
-    cwd: &Arc<dyn Inode>,
+    cwd: &Place,
     path: &str,
     mut argv: Vec<String>,
     envp: Vec<String>,
@@ -172,7 +167,7 @@ pub fn prepare(
         if inode.perm() & 0o111 == 0 {
             return Err(Errno::EACCES);
         }
-        fs::perm::permission(&*inode, fs::perm::MAY_EXEC)?;
+        fs::perm::permission(&**inode, fs::perm::MAY_EXEC)?;
         super::landlock::check_file(&canonical, super::landlock::EXECUTE)?;
         exec_open(cwd, &path, &inode, &canonical)?;
         let bytes = read_some(&inode, 0, MAX_SHEBANG)?;
@@ -203,7 +198,7 @@ pub fn prepare(
             if ld.file_type() != FileType::Regular {
                 return Err(Errno::ELIBBAD);
             }
-            fs::perm::permission(&*ld, fs::perm::MAY_EXEC)?;
+            fs::perm::permission(&**ld, fs::perm::MAY_EXEC)?;
             exec_open(&fs::root(), &interp, &ld, &interp)?;
             let (base, entry) = elf::load_interp(&mm, &ld, &interp)?;
             image.interp_base = base;
@@ -212,7 +207,7 @@ pub fn prepare(
         mm.init_brk(image.end);
         let argv_refs: Vec<&str> = argv.iter().map(|s| s.as_str()).collect();
         let envp_refs: Vec<&str> = envp.iter().map(|s| s.as_str()).collect();
-        let (creds, caps, aux, secure) = exec_creds(who, &*inode);
+        let (creds, caps, aux, secure) = exec_creds(who, &**inode);
         let rsp = elf::build_stack(&mm, &image, &execfn, &argv_refs, &envp_refs, aux, secure)?;
         return Ok(Prepared {
             creds,
@@ -221,7 +216,7 @@ pub fn prepare(
             entry: image.start,
             rsp,
             exe: canonical,
-            file: inode,
+            file: inode.inode,
             invoked: execfn,
             argv,
             trace: envp

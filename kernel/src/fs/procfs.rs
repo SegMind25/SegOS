@@ -5,7 +5,7 @@
 //! present. `/proc/self` points at the reading process; BusyBox runs its
 //! applets by executing `/proc/self/exe`.
 
-use super::{FileType, Inode, path_of};
+use super::{FileType, Inode, Place, path_of};
 use crate::abi::{Errno, KResult};
 use crate::mm::vm::StartInfo;
 use crate::proc::ns::{Ids, PidNs, UserNs};
@@ -197,6 +197,37 @@ fn setgroups_file(pid: u32, ino: u64, parent: &Arc<dyn Inode>) -> Arc<dyn Inode>
     })
 }
 
+/// `/proc/<pid>/oom_score_adj`: how much sooner or later than others the
+/// process should go when memory runs out, from -1000 to 1000.
+fn oom_file(pid: u32, ino: u64, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
+    Arc::new(RwFile {
+        ino,
+        generate: Box::new(move || {
+            let adj = process(pid).map(|p| p.oom_adj.lock().0);
+            adj.map(|a| format!("{a}\n").into_bytes())
+                .unwrap_or_default()
+        }),
+        write: Box::new(move |_, data| {
+            use crate::proc::cred::{CAP_SYS_RESOURCE, capable};
+            let text = core::str::from_utf8(data).map_err(|_| Errno::EINVAL)?;
+            let to: i32 = text.trim().parse().map_err(|_| Errno::EINVAL)?;
+            if !(-1000..=1000).contains(&to) {
+                return Err(Errno::EINVAL);
+            }
+            let me = crate::task::current();
+            let may = me.user().is_some_and(|u| capable(u, CAP_SYS_RESOURCE));
+            let p = process(pid)?;
+            let mut adj = p.oom_adj.lock();
+            if to < adj.1 && !may {
+                return Err(Errno::EACCES);
+            }
+            *adj = (to, if may { to } else { adj.1 });
+            Ok(data.len())
+        }),
+        parent: Arc::downgrade(parent),
+    })
+}
+
 /// `/proc/<pid>/ns`: links naming the process's namespaces. Following
 /// one reaches the namespace file itself (as a "magic" link does), which
 /// `setns` takes.
@@ -209,7 +240,10 @@ fn ns_dir(pid: u32, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
             let l: Arc<dyn Inode> = Arc::new(Link {
                 ino: ino_of(pid, item),
                 target: Box::new(move || target.clone()),
-                inode: ns.ok().map(NsFile::create),
+                to: ns.ok().map(|ns| Place {
+                    inode: NsFile::create(ns),
+                    mnt: 0,
+                }),
             });
             (String::from(name), l)
         };
@@ -242,7 +276,7 @@ struct Link {
     /// What a lookup through the link reaches whatever its name, as with
     /// Linux's "magic links": for `/proc/<pid>/fd/<n>` the open file itself
     /// (a memfd, a deleted file), for `cwd` and `root` the directory.
-    inode: Option<Arc<dyn Inode>>,
+    to: Option<Place>,
 }
 
 impl Inode for Link {
@@ -264,8 +298,8 @@ impl Inode for Link {
     fn readlink(&self) -> KResult<String> {
         (self.target)()
     }
-    fn magic_target(&self) -> Option<Arc<dyn Inode>> {
-        self.inode.clone()
+    fn magic_target(&self) -> Option<Place> {
+        self.to.clone()
     }
 }
 
@@ -302,6 +336,15 @@ impl GenDir {
 impl Inode for GenDir {
     fn file_type(&self) -> FileType {
         FileType::Directory
+    }
+    /// "." and ".." and the directories in it: Chromium counts its threads
+    /// by the links of /proc/self/task.
+    fn nlink(&self) -> u64 {
+        let list = (self.list)(&self.me());
+        let dirs = list
+            .iter()
+            .filter(|(_, i)| i.file_type() == FileType::Directory);
+        2 + dirs.count() as u64
     }
     fn ino(&self) -> u64 {
         self.ino
@@ -356,13 +399,13 @@ fn link(ino: u64, target: impl Fn() -> KResult<String> + Send + Sync + 'static) 
     Arc::new(Link {
         ino,
         target: Box::new(target),
-        inode: None,
+        to: None,
     })
 }
 
 /// `/proc/<pid>/cwd` and `root`: links that lead straight to a directory
 /// of the process's, for those who may trace it (others: EACCES).
-fn dir_link(pid: u32, ino: u64, get: fn(&Process) -> KResult<Arc<dyn Inode>>) -> Arc<dyn Inode> {
+fn dir_link(pid: u32, ino: u64, get: fn(&Process) -> KResult<Place>) -> Arc<dyn Inode> {
     let dir = process(pid).and_then(|p| {
         let task = crate::task::current();
         let me = task.user().ok_or(Errno::EACCES)?;
@@ -374,8 +417,8 @@ fn dir_link(pid: u32, ino: u64, get: fn(&Process) -> KResult<Arc<dyn Inode>>) ->
     let target = dir.clone();
     Arc::new(Link {
         ino,
-        target: Box::new(move || target.as_ref().map(path_of).map_err(|e| *e)),
-        inode: dir.ok(),
+        target: Box::new(move || target.as_ref().map(Place::path).map_err(|e| *e)),
+        to: dir.ok(),
     })
 }
 
@@ -463,75 +506,97 @@ pub fn root(root: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> {
 }
 
 /// `/proc/sys`: the `kernel` settings programs read (host and domain
-/// names, release, SysV shared memory limits).
+/// names, release, SysV shared memory limits), and inotify's limits.
 fn sys_dir(proc_dir: &Arc<dyn Inode>) -> Arc<dyn Inode> {
     GenDir::create(INO_BASE | 17, Arc::downgrade(proc_dir), |sys| {
-        alloc::vec![(
-            "kernel".into(),
-            GenDir::create(INO_BASE | 18, Arc::downgrade(sys), |k| {
-                use crate::ipc::msg::{MSGMAX, MSGMNB, MSGMNI};
-                use crate::ipc::sem::{SEMMNI, SEMMNS, SEMMSL, SEMOPM};
-                use crate::ipc::{SHMALL, SHMMAX, SHMMNI};
-                alloc::vec![
-                    ("hostname".into(), uts_file(INO_BASE | 19, k, false)),
-                    ("segos_gaming".into(), gaming_file(INO_BASE | 41, k)),
-                    ("domainname".into(), uts_file(INO_BASE | 20, k, true)),
-                    (
-                        "osrelease".into(),
-                        file(INO_BASE | 21, k, || format!(
-                            "6.6.0-segos-{}\n",
-                            crate::VERSION
-                        ))
-                    ),
-                    ("ostype".into(), file(INO_BASE | 22, k, || "Linux\n".into())),
-                    (
-                        "shmmax".into(),
-                        file(INO_BASE | 23, k, || format!("{SHMMAX}\n"))
-                    ),
-                    (
-                        "shmall".into(),
-                        file(INO_BASE | 24, k, || format!("{SHMALL}\n"))
-                    ),
-                    (
-                        "shmmni".into(),
-                        file(INO_BASE | 25, k, || format!("{SHMMNI}\n"))
-                    ),
-                    (
-                        "sem".into(),
-                        file(INO_BASE | 28, k, || format!(
-                            "{SEMMSL}\t{SEMMNS}\t{SEMOPM}\t{SEMMNI}\n"
-                        ))
-                    ),
-                    (
-                        "msgmax".into(),
-                        file(INO_BASE | 29, k, || format!("{MSGMAX}\n"))
-                    ),
-                    (
-                        "msgmnb".into(),
-                        file(INO_BASE | 30, k, || format!("{MSGMNB}\n"))
-                    ),
-                    (
-                        "cap_last_cap".into(),
-                        file(INO_BASE | 34, k, || format!(
-                            "{}\n",
-                            crate::proc::cred::CAP_LAST_CAP
-                        ))
-                    ),
-                    (
-                        "overflowuid".into(),
-                        file(INO_BASE | 45, k, || "65534\n".into())
-                    ),
-                    (
-                        "overflowgid".into(),
-                        file(INO_BASE | 46, k, || "65534\n".into())
-                    ),
-                    (
-                        "msgmni".into(),
-                        file(INO_BASE | 31, k, || format!("{MSGMNI}\n"))
-                    ),
-                ]
-            })
-        )]
+        alloc::vec![
+            ("fs".into(), sys_fs_dir(sys)),
+            (
+                "kernel".into(),
+                GenDir::create(INO_BASE | 18, Arc::downgrade(sys), |k| {
+                    use crate::ipc::msg::{MSGMAX, MSGMNB, MSGMNI};
+                    use crate::ipc::sem::{SEMMNI, SEMMNS, SEMMSL, SEMOPM};
+                    use crate::ipc::{SHMALL, SHMMAX, SHMMNI};
+                    alloc::vec![
+                        ("hostname".into(), uts_file(INO_BASE | 19, k, false)),
+                        ("segos_gaming".into(), gaming_file(INO_BASE | 41, k)),
+                        ("domainname".into(), uts_file(INO_BASE | 20, k, true)),
+                        (
+                            "osrelease".into(),
+                            file(INO_BASE | 21, k, || format!(
+                                "6.6.0-segos-{}\n",
+                                crate::VERSION
+                            ))
+                        ),
+                        ("ostype".into(), file(INO_BASE | 22, k, || "Linux\n".into())),
+                        (
+                            "shmmax".into(),
+                            file(INO_BASE | 23, k, || format!("{SHMMAX}\n"))
+                        ),
+                        (
+                            "shmall".into(),
+                            file(INO_BASE | 24, k, || format!("{SHMALL}\n"))
+                        ),
+                        (
+                            "shmmni".into(),
+                            file(INO_BASE | 25, k, || format!("{SHMMNI}\n"))
+                        ),
+                        (
+                            "sem".into(),
+                            file(INO_BASE | 28, k, || format!(
+                                "{SEMMSL}\t{SEMMNS}\t{SEMOPM}\t{SEMMNI}\n"
+                            ))
+                        ),
+                        (
+                            "msgmax".into(),
+                            file(INO_BASE | 29, k, || format!("{MSGMAX}\n"))
+                        ),
+                        (
+                            "msgmnb".into(),
+                            file(INO_BASE | 30, k, || format!("{MSGMNB}\n"))
+                        ),
+                        (
+                            "cap_last_cap".into(),
+                            file(INO_BASE | 34, k, || format!(
+                                "{}\n",
+                                crate::proc::cred::CAP_LAST_CAP
+                            ))
+                        ),
+                        (
+                            "overflowuid".into(),
+                            file(INO_BASE | 45, k, || "65534\n".into())
+                        ),
+                        (
+                            "overflowgid".into(),
+                            file(INO_BASE | 46, k, || "65534\n".into())
+                        ),
+                        (
+                            "msgmni".into(),
+                            file(INO_BASE | 31, k, || format!("{MSGMNI}\n"))
+                        ),
+                    ]
+                })
+            )
+        ]
+    })
+}
+
+/// `/proc/sys/fs`. SegOS limits neither instances nor watches: Linux's
+/// usual numbers, for programs that plan by them.
+fn sys_fs_dir(sys: &Arc<dyn Inode>) -> Arc<dyn Inode> {
+    GenDir::create(INO_BASE | 47, Arc::downgrade(sys), |fs| {
+        let inotify = GenDir::create(INO_BASE | 48, Arc::downgrade(fs), |me| {
+            let one = |name: &str, ino: u64, n: usize| {
+                let ino = INO_BASE | ino;
+                (String::from(name), file(ino, me, move || format!("{n}\n")))
+            };
+            alloc::vec![
+                one("max_queued_events", 49, super::event::INOTIFY_MAX_EVENTS),
+                one("max_user_instances", 50, 1024),
+                one("max_user_watches", 51, 524_288),
+            ]
+        });
+        alloc::vec![("inotify".into(), inotify)]
     })
 }
 
@@ -1041,12 +1106,15 @@ fn pid_maps(p: &Process) -> String {
 
 /// What `/proc/<pid>/fd/<n>` points to.
 fn fd_target(f: &super::File) -> String {
+    if f.inode.file_type() == FileType::Socket && f.path().is_none() {
+        return format!("socket:[{}]", f.inode.ino());
+    }
     if let Some(name) = f.inode.anon_name() {
         return format!("anon_inode:{name}");
     }
     match f.inode.file_type() {
         FileType::Fifo => format!("pipe:[{}]", f.inode.ino()),
-        FileType::CharDevice => {
+        FileType::CharDevice if f.path().is_none() => {
             let rdev = f.inode.rdev();
             match rdev {
                 0x501 => "/dev/console".into(),
@@ -1148,6 +1216,7 @@ fn pid_dir(pid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> 
                 "setgroups".into(),
                 setgroups_file(pid, ino_of(pid, 0x22), me)
             ),
+            ("oom_score_adj".into(), oom_file(pid, ino_of(pid, 0x3c), me)),
             ("ns".into(), ns_dir(pid, me)),
             ("fdinfo".into(), fdinfo_dir(pid, me)),
             // Its cgroup, as the reader's cgroup namespace sees it.
@@ -1366,7 +1435,7 @@ fn fd_dir(pid: u32, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
                 let l: Arc<dyn Inode> = Arc::new(Link {
                     ino: ino_of(pid, 0x100 + fd as u64),
                     target: Box::new(move || Ok(target.clone())),
-                    inode: Some(f.inode.clone()),
+                    to: Some(f.place()),
                 });
                 (fd.to_string(), l)
             })

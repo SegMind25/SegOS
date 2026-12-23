@@ -1499,10 +1499,29 @@ pub fn proc_tcp(v6: bool) -> alloc::string::String {
     let mut list: Vec<Arc<Tcb>> = LISTENERS.lock().clone();
     list.extend(CONNS.lock().values().cloned());
     list.retain(|t| as_v4(t.c.lock().local.0).is_none() == v6);
+    // The sockets processes have open: lsof looks for whose a connection
+    // is by the inode's number.
+    let mut open: Vec<(Arc<Tcb>, u32, u64)> = Vec::new();
+    for p in crate::proc::all() {
+        let files = p.files.lock().list();
+        open.extend(files.iter().filter_map(|(_, f)| {
+            let s = super::socket::socket_of(&*f.inode).ok()?;
+            let s = s.sock.as_any().downcast_ref::<super::inet::TcpSocket>()?;
+            Some((s.tcb()?, f.inode.owner().0, f.inode.ino()))
+        }));
+    }
+    let task = crate::task::current();
+    let ns = task.user().map(|u| u.process.user_ns.lock().clone());
+    let see = |uid: u32| {
+        ns.as_ref()
+            .map_or(uid, |ns| ns.view(crate::proc::ns::Ids::Uid, uid))
+    };
     for (i, t) in list.iter().enumerate() {
         let c = t.c.lock();
+        let of = open.iter().find(|(o, ..)| Arc::ptr_eq(o, t));
+        let (uid, ino) = of.map_or((0, 0), |&(_, uid, ino)| (see(uid), ino));
         s.push_str(&format!(
-            "{:4}: {}:{:04X} {}:{:04X} {:02X} {:08X}:{:08X} 00:00000000 00000000     0        0 0\n",
+            "{:4}: {}:{:04X} {}:{:04X} {:02X} {:08X}:{:08X} 00:00000000 00000000 {uid:5}        0 {ino}\n",
             i,
             show(c.local.0),
             c.local.1,

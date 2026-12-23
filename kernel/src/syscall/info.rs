@@ -194,6 +194,8 @@ fn rlimit(resource: u32) -> KResult<[u64; 2]> {
     const RLIMIT_NPROC: u32 = 6;
     const RLIMIT_NOFILE: u32 = 7;
     const RLIMIT_MEMLOCK: u32 = 8;
+    const RLIMIT_NICE: u32 = 13;
+    const RLIMIT_RTPRIO: u32 = 14;
     const RLIM_NLIMITS: u32 = 16;
     Ok(match resource {
         RLIMIT_STACK => [crate::mm::vm::STACK_SIZE, RLIM_INFINITY],
@@ -201,6 +203,7 @@ fn rlimit(resource: u32) -> KResult<[u64; 2]> {
         RLIMIT_NPROC => [4096, 4096],
         RLIMIT_NOFILE => [crate::fs::MAX_FDS as u64, crate::fs::MAX_FDS as u64],
         RLIMIT_MEMLOCK => [8 << 20, 8 << 20],
+        RLIMIT_NICE | RLIMIT_RTPRIO => [0, 0],
         r if r < RLIM_NLIMITS => [RLIM_INFINITY, RLIM_INFINITY],
         _ => return Err(Errno::EINVAL),
     })

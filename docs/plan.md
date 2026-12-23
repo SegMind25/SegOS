@@ -885,3 +885,14 @@ The demo: Firefox and Chromium run on the Wayland desktop.
     the launcher follow each run of pacman. `cargo xtask test-install`
     installs, runs and removes packages on the live disc and on the
     installed system.
+12. **X11 programs** (`userland/segdesk/src/x`, done for ordinary ones):
+    an X11 server that is a Wayland client of the desktop, a process of its
+    own (`segdesk --segx`) that starts when the first X11 program connects.
+    Core drawing, RENDER, SHM, XKB, input, the clipboard, and GLX for Mesa's
+    drawing on the processor. No DRI3: nothing is drawn by the graphics
+    card.
+13. **Mounts belong to places** (done): a lookup knows the mount it is in
+    (`fs::Place`), as do an open file, the working and the root directory.
+    What is mounted on a directory is seen where it was mounted, not where
+    a bind mount shows the same directory again; `--rbind` copies the
+    mounts inside. Containers build their root this way.

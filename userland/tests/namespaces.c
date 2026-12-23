@@ -943,6 +943,52 @@ static void limits(void)
 	CHECK(umount("/new/again") == 0 && rmdir("/new/again") == 0);
 }
 
+/* What is mounted belongs to the place it was mounted at, not to every
+ * other place that shows the same directory. */
+static void places(void)
+{
+	char at[128], name[64];
+	CHECK(mkdir("/tree", 0755) == 0 && mkdir("/tree/a", 0755) == 0 && mkdir("/tree/a/b", 0755) == 0);
+	CHECK(mkdir("/tree/in", 0755) == 0 && mkdir("/copy", 0755) == 0 && mkdir("/deep", 0755) == 0);
+	CHECK(put("/tree/a/f", "tree") == 0);
+	CHECK(mount("tmpfs", "/tree/in", "tmpfs", 0, NULL) == 0 && put("/tree/in/x", "in") == 0);
+	CHECK(mount("/tree", "/copy", NULL, MS_BIND, NULL) == 0);
+	CHECK(mount("/tree", "/deep", NULL, MS_BIND | MS_REC, NULL) == 0);
+
+	/* Mounts inside come along only if asked. */
+	CHECK(fails(access("/copy/in/x", F_OK), ENOENT) && !info_of("/copy/in"));
+	CHECK(holds("/deep/in/x", "in") && info_is("/deep/in", "/ rw tmpfs"));
+
+	/* A mount over one leaves the others as they are. */
+	CHECK(mount("tmpfs", "/copy/a", "tmpfs", 0, NULL) == 0);
+	CHECK(fails(access("/copy/a/f", F_OK), ENOENT));
+	CHECK(holds("/tree/a/f", "tree") && holds("/deep/a/f", "tree"));
+	CHECK(put("/copy/a/g", "copy") == 0 && fails(access("/tree/a/g", F_OK), ENOENT));
+
+	/* A directory knows by which way it was reached. */
+	CHECK(chdir("/deep/a/b") == 0 && getcwd(at, sizeof at) && strcmp(at, "/deep/a/b") == 0);
+	CHECK(chdir("..") == 0 && holds("f", "tree"));
+	CHECK(chdir("../../copy/a") == 0 && holds("g", "copy"));
+	CHECK(getcwd(at, sizeof at) && strcmp(at, "/copy/a") == 0);
+	CHECK(chdir("..") == 0 && getcwd(at, sizeof at) && strcmp(at, "/copy") == 0);
+	int fd = open("/copy", O_PATH | O_CLOEXEC);
+	snprintf(name, sizeof name, "/proc/self/fd/%d", fd);
+	ssize_t n = readlink(name, at, sizeof at - 1);
+	at[n > 0 ? n : 0] = 0;
+	CHECK(strcmp(at, "/copy") == 0);
+	strcat(name, "/a/g");
+	CHECK(holds(name, "copy") && fails(openat(fd, "in/x", O_RDONLY), ENOENT));
+	close(fd);
+
+	/* Read-only in one place alone. */
+	CHECK(mount("none", "/deep", NULL, MS_BIND | MS_REMOUNT | MS_RDONLY, NULL) == 0);
+	CHECK(fails(put("/deep/a/f", "x"), EROFS) && put("/tree/a/f", "x") == 0 && holds("/deep/a/f", "x"));
+
+	CHECK(chdir("/") == 0 && umount("/copy/a") == 0 && umount("/copy") == 0);
+	CHECK(umount2("/deep", MNT_DETACH) == 0 && holds("/tree/in/x", "in"));
+	CHECK(umount("/tree/in") == 0 && fails(access("/tree/in/x", F_OK), ENOENT));
+}
+
 /* A child finds itself behind the same "/". */
 static void proc_seen(void)
 {
@@ -1001,12 +1047,20 @@ static void sandbox(void)
 	CHECK(put("/src/sub/f", "four") == 0 && holds("/new/dir/sub/f", "four"));
 
 	limits();
+	places();
 
 	/* An open file by its descriptor alone. */
 	int f = open("/file", O_WRONLY);
 	struct stat st;
 	CHECK(syscall(452, f, "", 0640, 0x1000) == 0);
 	CHECK(fstat(f, &st) == 0 && (st.st_mode & 07777) == 0640 && close(f) == 0);
+
+	/* A device by its descriptor, where there is no /dev. */
+	int null = open("/old/dev/null", O_PATH | O_CLOEXEC);
+	snprintf(at, sizeof at, "/proc/self/fd/%d", null);
+	CHECK(put("/new/null", "") == 0 && mount(at, "/new/null", NULL, MS_BIND, NULL) == 0);
+	CHECK(put("/new/null", "x") == 0 && holds("/new/null", "") && info_of("/new/null"));
+	CHECK(umount("/new/null") == 0 && unlink("/new/null") == 0 && close(null) == 0);
 
 	/* The old "/" goes, with all that is mounted in it. */
 	CHECK(mount("tmpfs", "/old/tmp", "tmpfs", 0, NULL) == 0);
