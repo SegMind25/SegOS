@@ -353,6 +353,7 @@ pub struct Desk {
     /// What was typed in the launcher, to find a program.
     pub menu_find: String,
     pub apps: Vec<App>,
+    pub apps_stamp: Option<std::time::SystemTime>,
     pub font: Option<Font>,
     pub bold: Option<Font>,
     pub wallpaper: Vec<u32>,
@@ -428,6 +429,7 @@ impl Desk {
             menu_open: false,
             menu_find: String::new(),
             apps: crate::apps::load(),
+            apps_stamp: crate::apps::stamp(),
             font,
             bold,
             wallpaper: crate::theme::wallpaper(theme, w, h),

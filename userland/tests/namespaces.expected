@@ -83,7 +83,8 @@ ok   pipe(ready) == 0 && pipe(go) == 0
 ok   strncmp(before, "mnt:[", 5) == 0
 ok   unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0
 ok   strncmp(after, "mnt:[", 5) == 0 && strcmp(before, after) != 0
-ok   mount("tmpfs", mnt_dir, "tmpfs", 0, NULL) == 0
+ok   mount("tmpfs", mnt_dir, "tmpfs", 0, "mode=750,size=1m") == 0
+ok   stat(mnt_dir, &top) == 0 && (top.st_mode & 07777) == 0750
 ok   read_all("/proc/self/mounts") > 0 && strstr(bigbuf, mnt_dir) != NULL
 ok   ready >= 0
 ok   pid > 0 && read(ready[0], &c, 1) == 1

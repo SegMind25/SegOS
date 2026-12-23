@@ -101,6 +101,13 @@ pub fn add(tree: &Path) -> Result<(), String> {
     std::fs::copy(&bin, &auth).map_err(|e| format!("{}: {e}", bin.display()))?;
     std::fs::set_permissions(&auth, PermissionsExt::from_mode(0o4755))
         .map_err(|e| e.to_string())?;
+    // Artix Linux's packages (see artix.rs).
+    std::fs::create_dir_all(tree.join("usr/local/artix")).map_err(|e| e.to_string())?;
+    for name in ["pacman", "pacman-key", "artix"] {
+        let link = dest.join(name);
+        let _ = std::fs::remove_file(&link);
+        std::os::unix::fs::symlink("segauth", &link).map_err(|e| e.to_string())?;
+    }
     // In place of BusyBox's, which it would need that bit for.
     for name in ["login", "su", "sudo", "passwd", "adduser", "deluser"] {
         for (dir, target) in [("bin", "/usr/bin/segauth"), ("usr/bin", "segauth")] {

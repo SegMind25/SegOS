@@ -748,6 +748,8 @@ pub fn fcntl(ctx: &Ctx, fd: i32, cmd: u32, arg: u64) -> KResult<u64> {
     const F_GETLK: u32 = 5;
     const F_SETLK: u32 = 6;
     const F_SETLKW: u32 = 7;
+    const F_OFD_GETLK: u32 = 36;
+    const F_OFD_SETLKW: u32 = 38;
     const F_DUPFD_CLOEXEC: u32 = 1030;
     const F_GETPIPE_SZ: u32 = 1032;
     const F_ADD_SEALS: u32 = 1033;
@@ -787,17 +789,78 @@ pub fn fcntl(ctx: &Ctx, fd: i32, cmd: u32, arg: u64) -> KResult<u64> {
             *fl = (*fl & !changeable) | (arg as u32 & changeable);
             Ok(0)
         }
-        // Record locks: one process at a time uses a file so far; grant.
-        F_SETLK | F_SETLKW => Ok(0),
-        F_GETLK => {
-            // struct flock: l_type F_UNLCK (2) means "would succeed".
+        F_GETLK | F_SETLK | F_SETLKW => {
+            let owner = fs::reclock::Owner::Table(files.id());
             drop(files);
-            ctx.mm().write(arg, &2u16)?;
-            Ok(0)
+            record_lock(ctx, &f, owner, cmd - F_GETLK, arg)
+        }
+        F_OFD_GETLK..=F_OFD_SETLKW => {
+            drop(files);
+            let owner = fs::reclock::Owner::File(Arc::as_ptr(&f) as usize);
+            record_lock(ctx, &f, owner, cmd - F_OFD_GETLK, arg)
         }
         F_GETPIPE_SZ if f.inode.file_type() == FileType::Fifo => Ok(64 * 1024),
         _ => Err(Errno::EINVAL),
     }
+}
+
+/// `fcntl`'s record locks: `op` 0 tests, 1 sets or fails, 2 sets or waits.
+/// `arg`: struct flock (l_type, l_whence, l_start, l_len, l_pid).
+fn record_lock(ctx: &Ctx, f: &File, owner: fs::reclock::Owner, op: u32, arg: u64) -> KResult<u64> {
+    use fs::reclock::{self, F_RDLCK, F_UNLCK, F_WRLCK, Owner, Range};
+    if *f.flags.lock() & O_PATH != 0 {
+        return Err(Errno::EBADF);
+    }
+    let [kind, whence]: [u16; 2] = ctx.mm().read(arg)?;
+    let [start, len]: [i64; 2] = ctx.mm().read(arg + 8)?;
+    let pid: i32 = ctx.mm().read(arg + 24)?;
+    let ofd = matches!(owner, Owner::File(_));
+    if kind > F_UNLCK || ofd && pid != 0 {
+        return Err(Errno::EINVAL);
+    }
+    let base = match whence {
+        0 => 0,
+        1 => *f.offset.lock(),
+        2 => f.inode.size(),
+        _ => return Err(Errno::EINVAL),
+    };
+    let start = start.checked_add_unsigned(base).ok_or(Errno::EOVERFLOW)?;
+    let end = start.checked_add(len).ok_or(Errno::EOVERFLOW)?;
+    let (from, to) = if len < 0 { (end, start) } else { (start, end) };
+    let range = Range {
+        start: u64::try_from(from).map_err(|_| Errno::EINVAL)?,
+        end: if len == 0 { u64::MAX } else { to as u64 },
+    };
+    let exclusive = kind == F_WRLCK;
+    if op == 0 {
+        if kind == F_UNLCK {
+            return Err(Errno::EINVAL);
+        }
+        let Some(l) = reclock::test(f, owner, range, exclusive) else {
+            ctx.mm().write(arg, &F_UNLCK)?;
+            return Ok(0);
+        };
+        let len = match l.range.end {
+            u64::MAX => 0,
+            end => (end - l.range.start) as i64,
+        };
+        let pid = if l.pid == 0 { -1 } else { l.pid as i32 };
+        let kind = if l.exclusive { F_WRLCK } else { F_RDLCK };
+        ctx.mm().write(arg, &[kind, 0])?;
+        ctx.mm().write(arg + 8, &[l.range.start as i64, len])?;
+        ctx.mm().write(arg + 24, &pid)?;
+        return Ok(0);
+    }
+    if kind == F_UNLCK {
+        reclock::unlock(f, owner, range);
+        return Ok(0);
+    }
+    if exclusive && !f.writable() || !exclusive && !f.readable() {
+        return Err(Errno::EBADF);
+    }
+    let pid = if ofd { 0 } else { ctx.process().pid };
+    reclock::lock(f, owner, pid, range, exclusive, op == 2)?;
+    Ok(0)
 }
 
 pub fn fsync(ctx: &Ctx, fd: i32) -> KResult<u64> {
@@ -1111,11 +1174,14 @@ pub fn symlinkat(ctx: &Ctx, target: u64, newdir: i32, path: u64) -> KResult<u64>
 }
 
 pub fn readlinkat(ctx: &Ctx, dirfd: i32, path: u64, buf: u64, size: u64) -> KResult<u64> {
-    let path = path_arg(ctx, path)?;
+    let path = ctx.mm().read_cstr(path, fs::PATH_MAX)?;
     if size as i64 <= 0 {
         return Err(Errno::EINVAL);
     }
-    let inode = if path.is_empty() && dirfd != AT_FDCWD {
+    let inode = if path.is_empty() {
+        if dirfd == AT_FDCWD {
+            return Err(Errno::ENOENT);
+        }
         // The link itself, opened with O_PATH | O_NOFOLLOW.
         file(ctx, dirfd)?.inode.clone()
     } else {
@@ -1875,7 +1941,14 @@ fn make_fs(
 /// proc, devtmpfs and ext2/3/4 (read-only for now), bind mounts,
 /// read-only remounts. Propagation changes are accepted and mean nothing;
 /// mounts affect only the calling process's mount namespace.
-pub fn mount(ctx: &Ctx, source: u64, target: u64, fstype: u64, flags: u64) -> KResult<u64> {
+pub fn mount(
+    ctx: &Ctx,
+    source: u64,
+    target: u64,
+    fstype: u64,
+    flags: u64,
+    data: u64,
+) -> KResult<u64> {
     const MS_RDONLY: u64 = 1;
     const MS_REMOUNT: u64 = 32;
     const MS_BIND: u64 = 4096;
@@ -1920,6 +1993,15 @@ pub fn mount(ctx: &Ctx, source: u64, target: u64, fstype: u64, flags: u64) -> KR
     }
     let fstype = ctx.mm().read_cstr(fstype, 64)?;
     let (root, info) = make_fs(ctx, &fstype, &source, &point)?;
+    if fstype == "tmpfs" && data != 0 {
+        let options = ctx.mm().read_cstr(data, 4096)?;
+        for o in options.split(',') {
+            if let Some(mode) = o.strip_prefix("mode=") {
+                let mode = u32::from_str_radix(mode, 8).map_err(|_| Errno::EINVAL)?;
+                root.set_perm(mode & 0o7777)?;
+            }
+        }
+    }
     let ro = flags & MS_RDONLY != 0 || info.as_ref().is_some_and(|i| i.read_only());
     fs::mount::add(point, root, &source, &fstype, &path, ro, info)?;
     Ok(0)

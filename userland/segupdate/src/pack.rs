@@ -11,6 +11,8 @@ fn skipped(path: &str) -> bool {
     let first = path.split('/').next().unwrap_or("");
     matches!(first, "dev" | "proc" | "sys" | "run" | "tmp" | "home") && path.contains('/')
         || path == "root/.ssh"
+        // pacman's: `pacman -Syu` updates it.
+        || first == "artix"
         || path == "etc/segos-test"
         || path == crate::INSTALLED
 }

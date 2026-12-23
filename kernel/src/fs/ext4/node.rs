@@ -397,6 +397,7 @@ impl IState {
             return Ok(());
         }
         fs.forget_dir(ino);
+        fs.orphan_remove(st, ino)?;
         if self.has_block_map(fs) {
             self.free_from(fs, st, ino, 0)?;
             if self.raw.has_extents() {
@@ -931,23 +932,27 @@ impl Inode for Ext4Inode {
         self.st.lock().raw.links as u64
     }
     fn link_added(&self) {
-        let _ = self.fs.modify(|_| {
+        let _ = self.fs.modify(|st| {
             let mut s = self.st.lock();
             if s.deleted {
                 return Ok(());
             }
             s.raw.links = s.raw.links.saturating_add(1);
+            self.fs.orphan_remove(st, self.ino)?;
             s.touch_ctime();
             self.fs.write_raw_inode(self.ino, &s.raw)
         });
     }
     fn link_removed(&self) {
-        let _ = self.fs.modify(|_| {
+        let _ = self.fs.modify(|st| {
             let mut s = self.st.lock();
             if s.deleted {
                 return Ok(());
             }
             s.raw.links = s.raw.links.saturating_sub(1);
+            if s.raw.links == 0 && self.ty != FileType::Directory {
+                self.fs.orphan_add(st, self.ino);
+            }
             s.touch_ctime();
             self.fs.write_raw_inode(self.ino, &s.raw)
         });
@@ -1215,6 +1220,9 @@ impl Inode for Ext4Inode {
                 // With no links left the file goes when its last user
                 // (an open file, a mapping) lets go: see `Drop`.
                 c.raw.links = c.raw.links.saturating_sub(1);
+                if c.raw.links == 0 {
+                    fs.orphan_add(st, ino);
+                }
                 c.touch_ctime();
                 fs.write_raw_inode(ino, &c.raw)
             }

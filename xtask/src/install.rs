@@ -252,6 +252,52 @@ fn log_in(m: &mut Machine) -> Result<(), String> {
     Ok(())
 }
 
+/// Artix Linux's packages, as a person has them from the Terminal: `sudo`
+/// (or nothing, for root on the disc) comes before what needs root.
+fn packages(m: &mut Machine, sudo: &str) -> Result<(), String> {
+    if !root().join("target/rootfs/artix").exists() || !nettest::available() {
+        println!("xtask: install: no Artix packages here: not tested");
+        return Ok(());
+    }
+    // (sudo's question for the password ends without a new line.)
+    // The mirror on this machine instead of Artix's.
+    let mirror = format!(
+        "Server = https://segos-host:{}/artix/$repo/os/$arch",
+        nettest::HTTPS_PORT
+    );
+    m.run(
+        &format!(
+            "echo '{mirror}' > /tmp/mirror; cat > /tmp/mirror.sh <<'END'\ncp /tmp/mirror /artix/etc/pacman.d/mirrorlist\ncat /etc/segos-test/ca.pem >> /artix/etc/ca-certificates/extracted/tls-ca-bundle.pem\nEND\nartix true && {sudo} sh /tmp/mirror.sh; echo MIRROR-$?"
+        ),
+        "MIRROR-0",
+        60,
+    )?;
+    m.run(
+        &format!("{sudo} pacman -S --noconfirm htop tree; echo PACMAN-$?"),
+        "PACMAN-0",
+        900,
+    )?;
+    m.run(
+        "htop --version | sed 's/ .*/-IS-THERE/'; tree --noreport ~ | head -n 1; pacman -Q tree | wc -l; grep ^Htop /usr/local/artix/apps; echo RAN-$?",
+        "\nRAN-0",
+        60,
+    )
+    .and_then(|said| {
+        let home = said.contains("/root") || said.contains("/home/user");
+        match home && said.contains("htop-IS-THERE") {
+            true => Ok(()),
+            false => Err(format!("the installed programs do not run:\n{said}")),
+        }
+    })?;
+    m.run(
+        &format!("{sudo} pacman -Rs --noconfirm tree; tree; echo GONE-$?"),
+        "GONE-127",
+        120,
+    )?;
+    println!("xtask: install: pacman installs, runs and removes Artix's packages");
+    Ok(())
+}
+
 /// Updates the installed system over the network to one with a new version
 /// number, kernel and files, and cuts the power in the middle.
 fn update(disk: &Path, opts: &Opts) -> Result<(), String> {
@@ -293,6 +339,13 @@ fn update(disk: &Path, opts: &Opts) -> Result<(), String> {
         &run(&format!("{from} --check")),
         &format!("SegOS version {new} is there; this is {old}"),
         60,
+    )?;
+    // Two files without a name that are still open when the power goes: the
+    // next start frees them, or e2fsck would complain below.
+    m.run(
+        "for i in 1 2; do (exec 9>gone$i; head -c 300000 /dev/zero >&9; rm gone$i; exec sleep 9999) & done; sleep 2; echo \"GONE=$(ls gone* 2>/dev/null | wc -l)\"",
+        "\nGONE=0",
+        30,
     )?;
     m.run(&run(&from), "installing: do not turn", 600)?;
     drop(m);
@@ -336,6 +389,8 @@ pub fn test(iso: &Path, opts: &Opts) -> Result<(), String> {
     ])?;
     m.wait("root@segos:~# ", 300)?;
     println!("xtask: install: the disc boots to a shell");
+    let servers = nettest::available().then(nettest::start).transpose()?;
+    packages(&mut m, "")?;
     let log = m.run(
         &format!(
             "SEGINSTALL_PASSWORD='{PASSWORD}' seginstall --auto \"$(seginstall --list | cut -f1)\" {HOSTNAME}; echo \"INSTALL=$?\""
@@ -395,6 +450,8 @@ pub fn test(iso: &Path, opts: &Opts) -> Result<(), String> {
             part_bytes / 1024
         ));
     }
+    packages(&mut m, &format!("echo '{PASSWORD}' | sudo"))?;
+    drop(servers);
     println!(
         "xtask: install: the root file system has {kb} KB of its {} KB partition",
         part_bytes / 1024

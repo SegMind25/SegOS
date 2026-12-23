@@ -9,6 +9,8 @@ machine, and choose *Install SegOS* in the launcher to put it on a disk.
   Firefox); a disk of at least 4 GB to install on.
 - On the disc: SegOS's desktop and its programs, Firefox, LibreOffice,
   bash, Python and gcc.
+- More programs from Artix Linux in the Terminal: `sudo pacman -S NAME`.
+  Many of its programs with windows do not start yet.
 - Tested in virtual machines, **not yet on real PCs**. Installing erases the
   disk you choose.
 - Not there yet: drivers for AMD, Intel and NVIDIA graphics cards, Wi-Fi,
@@ -17,5 +19,6 @@ machine, and choose *Install SegOS* in the launcher to put it on a disk.
 `SHA256SUMS` has the checksum: `sha256sum -c SHA256SUMS --ignore-missing`.
 
 The disc also contains unmodified packages from Ubuntu 24.04 (sources:
-`apt-get source PACKAGE`) and Firefox from Mozilla, under their own
-licences.
+`apt-get source PACKAGE`), Artix Linux (sources:
+https://gitea.artixlinux.org/packages) and Firefox from Mozilla, under
+their own licences.

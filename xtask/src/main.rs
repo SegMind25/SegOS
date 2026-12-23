@@ -7,6 +7,7 @@
 //! would build them. Running needs qemu-system-x86_64 and OVMF.
 
 mod arch;
+mod artix;
 mod cpio;
 mod desktop;
 mod fat;
@@ -60,6 +61,7 @@ environment:
             busybox-static, downloaded with apt-get into target/busybox)
   SEGOS_REUSE_ROOTFS  keep target/rootfs.img from the last build (kernel work)
   SEGOS_NO_FIREFOX    leave Firefox off the root disk
+  SEGOS_NO_ARTIX      leave Artix Linux's pacman off (making it takes root)
   SEGOS_UPDATE_KEY    the secret key's file: the images trust updates that
                       it signed (without it they cannot update)
   SEGOS_BOOT_KEY      the Secure Boot key's file: signs the bootloader, the
@@ -447,16 +449,19 @@ fn root_disk(u: &userland::Userland) -> Result<PathBuf, String> {
     desktop::add_windows(sweep.parent().unwrap())?;
     let copied = glibc::add(&tree, &firefox_libs)?;
     release::mark(&tree, release::version()?, release::key()?.as_ref())?;
+    artix::add(&tree)?;
     // Arch Linux's disk needs the test server (its mirror and AUR).
     let _ = std::fs::remove_file(target.join("arch.img"));
     if nettest::prepare(&tree)? {
+        artix::serve(&nettest::www())?;
         arch::prepare(&nettest::www(), &nettest::cert()?)?;
     }
     if copied > 0 {
         eprintln!("xtask: root disk: {copied} files of Ubuntu's glibc userland");
     }
     let part = target.join("rootfs.ext4");
-    let root_sectors = make_ext4(&tree, &part, 96)?;
+    // Room for what the tests write.
+    let root_sectors = make_ext4(&tree, &part, 480)?;
     let fs = read(&part)?;
     let sector = gpt::SECTOR as usize;
     let mut disk = vec![0u8; (ROOT_FIRST_LBA + root_sectors + 2048) as usize * sector];
@@ -483,7 +488,8 @@ fn root_disk(u: &userland::Userland) -> Result<PathBuf, String> {
 /// ext4's own structures and `spare_mib` more; returns its size in
 /// sectors.
 fn make_ext4(tree: &Path, out: &Path, spare_mib: u64) -> Result<u64, String> {
-    let mib = (glibc::tree_size(tree) / (1 << 20)) * 5 / 4 + spare_mib;
+    // Its structures are the inodes, a sixtieth of it, and the journal.
+    let mib = (glibc::tree_size(tree) / (1 << 20)) * 26 / 25 + 64 + spare_mib;
     let sectors = mib * 1024 * 1024 / gpt::SECTOR;
     let _ = std::fs::remove_file(out);
     status(
@@ -505,6 +511,10 @@ fn own_by_root(tree: &Path, ext4: &Path) -> Result<(), String> {
     fn walk(dir: &Path, at: &str, script: &mut String) -> std::io::Result<()> {
         for e in std::fs::read_dir(dir)? {
             let e = e?;
+            // Has others' files too: see artix.rs.
+            if at.is_empty() && e.file_name() == "artix" {
+                continue;
+            }
             let meta = e.path().symlink_metadata()?;
             let path = format!("{at}/{}", e.file_name().to_string_lossy());
             for (field, id) in [("uid", meta.uid()), ("gid", meta.gid())] {
@@ -520,6 +530,7 @@ fn own_by_root(tree: &Path, ext4: &Path) -> Result<(), String> {
     }
     let mut script = String::from("sif / uid 0\nsif / gid 0\n");
     walk(tree, "", &mut script).map_err(|e| format!("{}: {e}", tree.display()))?;
+    script.push_str(&artix::owners_script(tree)?);
     let file = root().join("target/owners.debugfs");
     std::fs::write(&file, script).map_err(|e| e.to_string())?;
     status(
@@ -555,7 +566,7 @@ fn iso(opts: &Opts) -> Result<PathBuf, String> {
     .map_err(|e| e.to_string())?;
     let ext4 = target.join("live.ext4");
     // Room for what the live session writes before /tmp and /run hold it.
-    let made = make_ext4(&tree, &ext4, 64);
+    let made = make_ext4(&tree, &ext4, 96);
     let _ = std::fs::remove_file(&live);
     std::fs::write(&apps, normal_apps).map_err(|e| e.to_string())?;
     made?;
@@ -572,6 +583,11 @@ fn iso(opts: &Opts) -> Result<PathBuf, String> {
         ],
     )?;
     let _ = std::fs::remove_file(&ext4);
+    let len = std::fs::metadata(&out).map_err(|e| e.to_string())?.len();
+    println!("xtask: the disc has {} MB", len / 1_000_000);
+    if len >= 2 << 30 {
+        eprintln!("xtask: WARNING: GitHub's releases take files of less than 2 GiB");
+    }
     Ok(out)
 }
 
@@ -1348,7 +1364,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ("echo SEGOS-$((6 * 7))-OK", "SEGOS-42-OK"),
         (
             "ls /tests | grep expected | wc -l | sed 's/^/COUNT=/'",
-            "COUNT=23",
+            "COUNT=24",
         ),
         ("hello | tr a-z A-Z", "HELLO, WORLD!"),
         ("cat /proc/self/comm | tr a-z A-Z", "CAT"),
@@ -1846,15 +1862,6 @@ fn shell_session(img: &Path) -> Result<(), String> {
         // Phase 8 demo: Firefox as a Wayland client of weston, showing the
         // test page (red on top, blue below) full screen.
         if firefox {
-            // Draw on, slowly, when weston has asked for no frame in a
-            // while. See below: the pointer does not always bring it back.
-            at = step(
-                "echo 'pref(\"widget.wayland.vsync.keep-firing-at-idle\", true);' >> /opt/firefox/defaults/pref/segos.js; echo IDLE-$((2+4))",
-                "IDLE-6",
-                at,
-                30,
-                &mut child,
-            )?;
             // Without KVM a frame can take longer than the 60th of a second
             // Firefox gives it: it then draws all the time, and what it does
             // when idle (loading the page) never comes. Ask for fewer.
@@ -1892,13 +1899,15 @@ fn shell_session(img: &Path) -> Result<(), String> {
             // output, which the parent's commits normally cause. When
             // Firefox's toplevel finishes painting before the subsurface's
             // first frame (a matter of timing), nothing repaints, the
-            // subsurface gets no frame callbacks and Firefox stops (it then
-            // believes it is occluded). A pointer motion schedules a repaint,
-            // as a person moving the mouse would: every 10 s, a small one.
+            // subsurface gets no frame callbacks, and after some seconds
+            // Firefox believes it is occluded and stops for good. A pointer
+            // motion schedules a repaint, as a person moving the mouse
+            // would: a small one each second, before Firefox gives up.
+            // (SegOS's own desktop repaints for a subsurface by itself.)
             let mut last_nudge = start;
             let mut nudge = 4;
             loop {
-                if last_nudge.elapsed() > Duration::from_secs(10) {
+                if last_nudge.elapsed() > Duration::from_secs(1) {
                     last_nudge = std::time::Instant::now();
                     nudge = -nudge;
                     let _ = qmp(&format!(

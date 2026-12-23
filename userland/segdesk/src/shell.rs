@@ -26,6 +26,15 @@ pub const LEAVE: [(Icon, &str); 4] = [
 ];
 
 impl Desk {
+    /// Reads the launcher's list again if pacman has changed it.
+    fn look_for_apps(&mut self) {
+        let stamp = crate::apps::stamp();
+        if stamp != self.apps_stamp {
+            self.apps_stamp = stamp;
+            self.apps = crate::apps::load();
+        }
+    }
+
     pub(crate) fn task_rects(&self) -> Vec<(usize, Rect)> {
         let mut shown: Vec<usize> = (0..self.wins.len()).collect();
         shown.sort_by_key(|&i| self.wins[i].opened);
@@ -710,6 +719,7 @@ impl Desk {
                 match self.hover {
                     Hover::Launcher => {
                         self.menu_open = true;
+                        self.look_for_apps();
                         self.menu = None;
                         self.menu_find.clear();
                     }
@@ -949,6 +959,7 @@ impl Desk {
             // The logo key alone opens the launcher, its first entry
             // chosen for Enter.
             self.menu_open = !self.menu_open;
+            self.look_for_apps();
             self.menu = Some(0);
             self.menu_find.clear();
             self.dirty = true;

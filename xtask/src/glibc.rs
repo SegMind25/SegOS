@@ -382,7 +382,7 @@ pub fn tree_size(dir: &Path) -> u64 {
         if meta.is_dir() {
             total += tree_size(&e.path());
         } else {
-            total += meta.len();
+            total += meta.len().next_multiple_of(4096);
         }
     }
     total

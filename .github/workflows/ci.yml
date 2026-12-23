@@ -40,6 +40,14 @@ jobs:
             target/cache/arch/repo
             target/cache/arch/yay-*
           key: arch-${{ hashFiles('xtask/src/arch.rs') }}
+      # Artix Linux's packages for the disc, those of the day it was cached.
+      - name: Cache the Artix Linux packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/cache/artix/repo
+            target/cache/artix/artix.tar.zst
+          key: artix-${{ hashFiles('xtask/src/artix.rs', 'xtask/src/artix.sh') }}
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show
       - name: Format
@@ -111,6 +119,14 @@ jobs:
             target/cache/arch/repo
             target/cache/arch/yay-*
           key: arch-${{ hashFiles('xtask/src/arch.rs') }}
+      # Artix Linux's packages for the disc, those of the day it was cached.
+      - name: Cache the Artix Linux packages
+        uses: actions/cache@v4
+        with:
+          path: |
+            target/cache/artix/repo
+            target/cache/artix/artix.tar.zst
+          key: artix-${{ hashFiles('xtask/src/artix.rs', 'xtask/src/artix.sh') }}
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show
       - name: Kernel tests in QEMU

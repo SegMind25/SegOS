@@ -9,6 +9,7 @@
 //!     passwd [-l] [USER]         changes a password (root: -l locks it)
 //!     adduser [-a] USER [NAME]   (root) a new account; -a: may use sudo
 //!     deluser USER               (root) removes it; its home stays
+//!     pacman, artix, ...         Artix Linux's programs (see artix.rs)
 //!     segauth check              is the line on stdin the caller's
 //!                                password? (the desktop's lock screen)
 
@@ -17,7 +18,20 @@ use std::os::unix::fs::PermissionsExt;
 use std::os::unix::process::CommandExt;
 use std::process::Command;
 
+/// The programs that are in here.
+const OWN: [&str; 7] = [
+    "segauth", "login", "su", "sudo", "passwd", "adduser", "deluser",
+];
+
 fn main() {
+    // Under any other name (a link in /usr/local/artix/bin): that program.
+    let mut all = std::env::args_os();
+    let name = all.next().unwrap_or_default();
+    let name = name.to_string_lossy();
+    let name = name.rsplit('/').next().unwrap_or("");
+    if !OWN.contains(&name.trim_start_matches('-')) {
+        segauth::artix::main(name, &all.collect::<Vec<_>>());
+    }
     segauth::harden();
     let args: Vec<String> = std::env::args_os()
         .map(|a| a.to_string_lossy().into_owned())

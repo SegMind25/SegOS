@@ -360,7 +360,7 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         132 | 235 | 280 => fs::utimes(ctx, nr, a),
         133 => fs::mknodat(ctx, AT_FDCWD, a[0], a[1] as u32),
         259 => fs::mknodat(ctx, fd, a[1], a[2] as u32),
-        165 => fs::mount(ctx, a[0], a[1], a[2], a[3]),
+        165 => fs::mount(ctx, a[0], a[1], a[2], a[3], a[4]),
         // Extended attributes: none exist; setting them is unsupported.
         188..=190 => Err(Errno::EOPNOTSUPP),
         191..=193 | 197..=199 => Err(Errno::ENODATA),

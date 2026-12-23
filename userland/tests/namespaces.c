@@ -489,7 +489,9 @@ static void mnt_ns_child(int ready, int go)
 	CHECK(unshare(CLONE_NEWUSER | CLONE_NEWNS) == 0);
 	ns_link("mnt", after, sizeof after);
 	CHECK(strncmp(after, "mnt:[", 5) == 0 && strcmp(before, after) != 0);
-	CHECK(mount("tmpfs", mnt_dir, "tmpfs", 0, NULL) == 0);
+	CHECK(mount("tmpfs", mnt_dir, "tmpfs", 0, "mode=750,size=1m") == 0);
+	struct stat top;
+	CHECK(stat(mnt_dir, &top) == 0 && (top.st_mode & 07777) == 0750);
 	CHECK(read_all("/proc/self/mounts") > 0 && strstr(bigbuf, mnt_dir) != NULL);
 	/* Hold the mount in place until the parent has looked at its own
 	 * table and at ours through /proc/<pid>/mounts. */

@@ -26,6 +26,7 @@ pub mod perm;
 pub mod pidfd;
 pub mod pipe;
 pub mod procfs;
+pub mod reclock;
 pub mod sysfs;
 pub mod tmpfs;
 
@@ -663,7 +664,8 @@ pub struct File {
     pub offset: Mutex<u64>,
     /// Access mode and status flags (O_APPEND, O_NONBLOCK, ...).
     pub flags: SpinLock<u32>,
-    /// Whether it has held a `flock` lock (to release on the last close).
+    /// Whether it has held a `flock` or `F_OFD_SETLK` lock (to release on
+    /// the last close).
     pub locked: core::sync::atomic::AtomicBool,
     /// Opened for a fanotify listener: its use reports no events
     /// (FMODE_NONOTIFY).
@@ -676,7 +678,9 @@ pub struct File {
 impl Drop for File {
     fn drop(&mut self) {
         if self.locked.load(Ordering::Relaxed) {
-            flock::release(self as *const File as usize);
+            let me = self as *const File as usize;
+            flock::release(me);
+            reclock::release(reclock::Owner::File(me));
         }
     }
 }
@@ -754,15 +758,45 @@ pub struct FdEntry {
 }
 
 /// A process's file descriptors.
-#[derive(Clone, Default)]
 pub struct FdTable {
     fds: Vec<Option<FdEntry>>,
+    /// As the owner of record locks.
+    id: u64,
+}
+
+impl Default for FdTable {
+    fn default() -> Self {
+        Self {
+            fds: Vec::new(),
+            id: reclock::next_table(),
+        }
+    }
+}
+
+/// `fork`: the same files, but none of the record locks.
+impl Clone for FdTable {
+    fn clone(&self) -> Self {
+        Self {
+            fds: self.fds.clone(),
+            id: reclock::next_table(),
+        }
+    }
+}
+
+impl Drop for FdTable {
+    fn drop(&mut self) {
+        reclock::release(reclock::Owner::Table(self.id));
+    }
 }
 
 /// Highest descriptor count (RLIMIT_NOFILE's usual soft limit).
 pub const MAX_FDS: usize = 1024;
 
 impl FdTable {
+    pub fn id(&self) -> u64 {
+        self.id
+    }
+
     pub fn get(&self, fd: i32) -> KResult<Arc<File>> {
         usize::try_from(fd)
             .ok()
@@ -786,14 +820,18 @@ impl FdTable {
         if self.fds.len() <= i {
             self.fds.resize(i + 1, None);
         }
-        self.fds[i] = Some(FdEntry { file, cloexec });
+        if let Some(old) = self.fds[i].replace(FdEntry { file, cloexec }) {
+            reclock::closed(self.id, &old.file);
+        }
     }
 
     pub fn close(&mut self, fd: i32) -> KResult<()> {
         let i = usize::try_from(fd).map_err(|_| Errno::EBADF)?;
         match self.fds.get_mut(i) {
             Some(e @ Some(_)) => {
-                *e = None;
+                if let Some(old) = e.take() {
+                    reclock::closed(self.id, &old.file);
+                }
                 Ok(())
             }
             _ => Err(Errno::EBADF),
@@ -803,8 +841,8 @@ impl FdTable {
     /// Closes every descriptor marked close-on-exec.
     pub fn close_on_exec(&mut self) {
         for e in self.fds.iter_mut() {
-            if e.as_ref().is_some_and(|e| e.cloexec) {
-                *e = None;
+            if let Some(old) = e.take_if(|e| e.cloexec) {
+                reclock::closed(self.id, &old.file);
             }
         }
     }

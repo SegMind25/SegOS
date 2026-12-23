@@ -1,0 +1,50 @@
+ok   byte 0: -
+ok   lk(fd, F_SETLK, F_WRLCK, 10, 20) == 0
+ok   byte 9: -
+ok   byte 10: w 10 20 1
+ok   byte 29: w 10 20 1
+ok   byte 30: -
+ok   lk(fd, F_SETLK, F_RDLCK, 15, 5) == 0
+ok   byte 12: w 10 5 1
+ok   byte 15: r 15 5 1
+ok   byte 20: w 20 10 1
+ok   lk(fd, F_SETLK, F_UNLCK, 22, 2) == 0
+ok   byte 21: w 20 2 1
+ok   byte 22: -
+ok   byte 24: w 24 6 1
+ok   lk(fd, F_SETLK, F_WRLCK, 100, 0) == 0
+ok   byte 1000000: w 100 0 1
+ok   lk(fd, F_SETLK, F_WRLCK, 60, -10) == 0
+ok   byte 50: w 50 10 1
+ok   lk(fd, F_SETLK, F_WRLCK, 5, -10) fails: EINVAL
+ok   lk(fd, F_SETLK, 9, 0, 1) fails: EINVAL
+ok   lk(ro, F_SETLK, F_WRLCK, 0, 1) fails: EBADF
+ok   lk(77, F_SETLK, F_WRLCK, 0, 1) fails: EBADF
+ok   byte 1000000: -
+ok   byte 10: -
+ok   pipe(go) == 0 && pipe(done) == 0
+ok   lk(fd, F_SETLK, F_WRLCK, 0, 10) == 0
+ok   read(go[0], &c, 1) == 1
+ok   fcntl(done[0], F_SETFL, O_NONBLOCK) == 0
+ok   read(done[0], &c, 1) fails: EAGAIN
+ok   lk(fd, F_SETLK, F_UNLCK, 0, 0) == 0
+ok   status_of(kid) == 0
+ok   lk(fd, F_SETLK, F_WRLCK, 0, 0) == 0
+ok   lk(fd, F_SETLK, F_UNLCK, 0, 0) == 0
+ok   lk(fd, F_SETLK, F_WRLCK, 0, 1) == 0
+ok   read(go[0], &c, 1) == 1
+ok   lk(fd, F_SETLKW, F_WRLCK, 1, 1) fails: EDEADLK
+ok   lk(fd, F_SETLK, F_UNLCK, 0, 0) == 0
+ok   status_of(kid) == 0
+ok   lk(a, F_OFD_SETLKW, F_WRLCK, 0, 0) == 0
+ok   lk(b, F_OFD_SETLK, F_RDLCK, 3, 1) fails: EAGAIN
+ok   lk(b, F_SETLK, F_RDLCK, 3, 1) fails: EAGAIN
+ok   byte 3: w 0 0 0
+ok   fcntl(b, F_OFD_GETLK, &l) == 0 && l.l_type == F_WRLCK && l.l_pid == -1
+ok   fcntl(b, F_OFD_SETLK, &l) fails: EINVAL
+ok   lk(b, F_OFD_SETLK, F_RDLCK, 3, 1) fails: EAGAIN
+ok   lk(b, F_OFD_SETLK, F_RDLCK, 3, 1) == 0
+ok   symlink("nowhere", "l") == 0
+ok   readlinkat(fd, "", to, sizeof to) == 7 && strcmp(to, "nowhere") == 0
+ok   readlinkat(AT_FDCWD, "", to, sizeof to) fails: ENOENT
+PASSED

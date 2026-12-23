@@ -16,7 +16,8 @@ SegOS's own (no Wine).
 [Roadmap](docs/plan.md)
 
 - **Linux programs**: bash, Python, gcc, Firefox and LibreOffice as Ubuntu
-  and Mozilla build them; Arch and Artix Linux's packages with pacman.
+  and Mozilla build them, and [Artix Linux's packages](#install-programs-with-pacman):
+  `sudo pacman -S` in the Terminal.
 - **Windows programs**: Notepad++, gVim and 7-Zip have been tried.
 - **A full desktop**: files, text editor, image viewer, calculator, system
   monitor, settings, terminal, seven themes, accounts and screen lock.
@@ -39,6 +40,35 @@ its kernel answers the **same system calls as Linux** (same numbers, same
 data structures, same error codes) and provides the same `/proc`, `/sys` and
 `/dev` files. A program cannot tell it is not on Linux, so it runs
 unmodified.
+
+### Install programs with pacman
+
+The disc has Artix Linux's `pacman`. In the Terminal:
+
+```bash
+sudo pacman -S htop
+```
+
+```bash
+htop
+```
+
+The first time it makes this computer's keyring and fetches the list of
+packages; every package's signature is checked. `sudo pacman -Syu` updates
+them, `pacman -Ss WORD` looks for some, `sudo pacman -Rs NAME` removes one.
+Programs for the terminal such as `htop`, `git`, `python` and `nano` work.
+Many programs with windows do not yet: today's GTK loads its pictures in a
+sandbox (`bwrap`) that SegOS's kernel cannot run so far. Those that do
+appear in the launcher.
+
+Artix's files are in `/artix`, apart from SegOS's own, so neither can break
+the other. An installed program runs with `/artix` as its root directory
+and SegOS's `/home`, `/tmp`, `/dev`, `/proc`, `/sys`, `/run` and `/mnt` in
+it, as the user who starts it: it sees your files, but its `/etc` and `/usr`
+are Artix's. `artix` alone opens a shell in there. Background services
+(daemons started at boot) and the AUR are not set up. On the live disc,
+what you install is in memory (have 2 GB or more) and gone when the computer
+goes off.
 
 ### Windows programs
 
@@ -465,7 +495,7 @@ MIT or Apache-2.0, at your option.
 The disk image also contains programs that are not part of this repository,
 unmodified and under their own licences: BusyBox (GPL-2.0) and other
 packages from Ubuntu 24.04, whose sources `apt-get source PACKAGE` gets
-from Ubuntu, and Firefox from Mozilla (MPL-2.0).
+from Ubuntu, from Artix Linux (sources: https://gitea.artixlinux.org/packages), and Firefox from Mozilla (MPL-2.0).
 
 The Linux distribution that was in this repository before SegOS, SegLinux,
 is in the git history up to commit

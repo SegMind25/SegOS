@@ -1,5 +1,5 @@
 # Read by login shells.
-export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+export PATH=/usr/local/artix/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME="${HOME:-/root}"
 export PS1='\u@\h:\w\$ '
 alias ll='ls -l'

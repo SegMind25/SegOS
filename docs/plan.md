@@ -425,7 +425,8 @@ reaching the client, and the console back after weston exits.
 - **What weston, libudev and libinput needed**: `/sys` laid out as udev
   expects (class and dev links, `uevent`, `subsystem`), the udev database
   in `/run/udev/data`, tmpfs on `/run`, `memfd_create` with seals,
-  `mremap` (grow, shrink, move; wl_shm pools), `flock`, `fallocate`,
+  `mremap` (grow, shrink, move; wl_shm pools), `flock`,
+  record locks (`F_SETLK`, `F_OFD_SETLK`), `fallocate`,
   `O_PATH` on symbolic links, `statx` mount ids, SYSFS_MAGIC.
 
 Not yet: drivers for AMD's and Intel's graphics cards.
@@ -850,3 +851,12 @@ The demo: Firefox and Chromium run on the Wayland desktop.
     of the initramfs. `cargo xtask test-secure-boot` boots them on OVMF
     with Secure Boot on, and sees each refused when a bit of it changed.
     The root file system is not checked at start-up.
+11. **Artix Linux's packages** (`xtask/src/artix.rs`,
+    `userland/segauth/src/artix.rs`, done): `/artix` on the disc holds a
+    small Artix that its own pacman installed at build time, signatures
+    checked. The set-user-ID program `segauth` runs `pacman` and what it
+    installs in there, as the caller, with SegOS's /home, /tmp, /dev, /run
+    and others mounted in it; links in `/usr/local/artix/bin` and lines in
+    the launcher follow each run of pacman. `cargo xtask test-install`
+    installs, runs and removes packages on the live disc and on the
+    installed system.

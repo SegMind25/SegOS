@@ -499,6 +499,14 @@ fn sys_dir(proc_dir: &Arc<dyn Inode>) -> Arc<dyn Inode> {
                         ))
                     ),
                     (
+                        "overflowuid".into(),
+                        file(INO_BASE | 45, k, || "65534\n".into())
+                    ),
+                    (
+                        "overflowgid".into(),
+                        file(INO_BASE | 46, k, || "65534\n".into())
+                    ),
+                    (
                         "msgmni".into(),
                         file(INO_BASE | 31, k, || format!("{MSGMNI}\n"))
                     ),

@@ -5,6 +5,7 @@
 //! they are in: "" for the running system, or where the installer
 //! mounted the new one.
 
+pub mod artix;
 pub mod sha512;
 pub mod tty;
 
@@ -462,7 +463,7 @@ pub fn become_ids(uid: u32, gid: u32, groups: &[u32]) -> io::Result<()> {
 }
 
 /// The path a user's (or root's) programs are looked for in.
-pub const PATH: &str = "/usr/sbin:/usr/bin:/sbin:/bin";
+pub const PATH: &str = "/usr/local/artix/bin:/usr/sbin:/usr/bin:/sbin:/bin";
 
 /// The environment a session of `u` starts with.
 pub fn environment(u: &User) -> Vec<(&'static str, String)> {

@@ -49,7 +49,7 @@ fn cache() -> PathBuf {
     root().join("target/cache/arch")
 }
 
-fn have(cmd: &str) -> bool {
+pub fn have(cmd: &str) -> bool {
     Command::new("sh")
         .args(["-c", &format!("command -v {cmd}")])
         .stdout(Stdio::null())
@@ -57,7 +57,7 @@ fn have(cmd: &str) -> bool {
         .is_ok_and(|s| s.success())
 }
 
-fn run(cmd: &mut Command) -> Result<String, String> {
+pub fn run(cmd: &mut Command) -> Result<String, String> {
     let out = cmd
         .output()
         .map_err(|e| format!("cannot run {:?}: {e}", cmd.get_program()))?;
@@ -70,7 +70,7 @@ fn run(cmd: &mut Command) -> Result<String, String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
-fn sha256(file: &Path) -> Option<String> {
+pub fn sha256(file: &Path) -> Option<String> {
     let out = Command::new("sha256sum").arg(file).output().ok()?;
     out.status.success().then(|| {
         String::from_utf8_lossy(&out.stdout)
@@ -82,7 +82,7 @@ fn sha256(file: &Path) -> Option<String> {
 }
 
 /// Downloads `url` to `to` (through a temporary name) unless it is there.
-fn fetch(url: &str, to: &Path) -> Result<(), String> {
+pub fn fetch(url: &str, to: &Path) -> Result<(), String> {
     if to.exists() {
         return Ok(());
     }
@@ -111,7 +111,7 @@ fn mirror() -> String {
 }
 
 /// A package database entry: `%KEY%` sections of `desc`.
-type Desc = BTreeMap<String, Vec<String>>;
+pub type Desc = BTreeMap<String, Vec<String>>;
 
 fn parse_desc(text: &str) -> Desc {
     let mut out = Desc::new();
@@ -130,7 +130,7 @@ fn parse_desc(text: &str) -> Desc {
     out
 }
 
-fn first<'a>(d: &'a Desc, key: &str) -> &'a str {
+pub fn first<'a>(d: &'a Desc, key: &str) -> &'a str {
     d.get(key)
         .and_then(|v| v.first())
         .map(String::as_str)
@@ -138,12 +138,12 @@ fn first<'a>(d: &'a Desc, key: &str) -> &'a str {
 }
 
 /// A dependency's name, without its version constraint.
-fn dep_name(dep: &str) -> &str {
+pub fn dep_name(dep: &str) -> &str {
     dep.split(['<', '>', '=']).next().unwrap_or(dep)
 }
 
 /// Every `desc` of a sync database (a gzipped tar), by package name.
-fn read_db(db: &Path) -> Result<BTreeMap<String, Desc>, String> {
+pub fn read_db(db: &Path) -> Result<BTreeMap<String, Desc>, String> {
     let dir = db.with_extension("d");
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
@@ -269,8 +269,8 @@ fn mirror_repo(tree: &Path) -> Result<PathBuf, String> {
     Ok(repo)
 }
 
-/// Extracts the bootstrap into `tree` (its `root.x86_64/` is the root).
-fn extract(tarball: &Path, tree: &Path) -> Result<(), String> {
+/// Extracts the bootstrap into `tree` (its one directory is the root).
+pub fn extract(tarball: &Path, tree: &Path) -> Result<(), String> {
     if tree.exists() {
         // Read-only directories (dr-xr-xr-x) first need write permission.
         let _ = Command::new("chmod")
@@ -298,11 +298,11 @@ fn extract(tarball: &Path, tree: &Path) -> Result<(), String> {
 }
 
 /// An entry's owner and permission bits, from the tarball's listing.
-struct Owner {
-    path: String,
-    uid: u32,
-    gid: u32,
-    mode: u32,
+pub struct Owner {
+    pub path: String,
+    pub uid: u32,
+    pub gid: u32,
+    pub mode: u32,
 }
 
 /// The permission bits of a tar listing mode string (`drwxr-xr-x`).
@@ -337,8 +337,9 @@ fn parse_mode(text: &str) -> u32 {
 }
 
 /// The owners and modes the tarball gives its files, for a build that
-/// could not give them (not running as root).
-fn owners(tarball: &Path) -> Result<Vec<Owner>, String> {
+/// could not give them (not running as root). `top` is its directory
+/// that is the root.
+pub fn owners(tarball: &Path, top: &str) -> Result<Vec<Owner>, String> {
     let list = run(Command::new("tar")
         .args(["--zstd", "-tvf"])
         .arg(tarball)
@@ -351,6 +352,11 @@ fn owners(tarball: &Path) -> Result<Vec<Owner>, String> {
         else {
             continue;
         };
+        // A second name of a file that has its owner and mode already; the
+        // list does not say which type of file it is.
+        if mode.starts_with('h') {
+            continue;
+        }
         let name: Vec<&str> = f.collect();
         let mut name = name.join(" ");
         for sep in [" -> ", " link to "] {
@@ -358,7 +364,7 @@ fn owners(tarball: &Path) -> Result<Vec<Owner>, String> {
                 name.truncate(i);
             }
         }
-        let Some(rel) = name.strip_prefix("root.x86_64") else {
+        let Some(rel) = name.strip_prefix(top) else {
             continue;
         };
         let rel = rel.trim_end_matches('/');
@@ -696,7 +702,7 @@ pub fn prepare(www: &Path, ca: &[u8]) -> Result<Option<Arch>, String> {
     let uid = run(Command::new("id").arg("-u"))?;
     let unprivileged = uid.trim() != "0";
     let entries = if unprivileged {
-        Some(owners(&tarball)?)
+        Some(owners(&tarball, "root.x86_64")?)
     } else {
         None
     };

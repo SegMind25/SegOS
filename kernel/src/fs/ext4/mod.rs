@@ -304,6 +304,12 @@ struct FsState {
     last_group: u64,
 }
 
+/// The orphan list: files without a name that something still has open.
+/// Should the power go, the next mount frees them. On disk it is a chain:
+/// the superblock names the last one, and each one's deletion time is the
+/// number of the one before it.
+type Orphans = Vec<u32>;
+
 /// A mounted ext2/3/4 file system.
 pub struct Ext4Fs {
     dev: Arc<dyn BlockDevice>,
@@ -328,6 +334,8 @@ pub struct Ext4Fs {
     dirs: SpinLock<BTreeMap<u32, Arc<Ext4Inode>>>,
     /// Unlinked inodes whose last user is gone, to delete (`reap`).
     unlinked: SpinLock<Vec<(u32, RawInode)>>,
+    /// See `Orphans`.
+    orphans: SpinLock<Orphans>,
 }
 
 /// How many directories `dirs` keeps.
@@ -458,6 +466,7 @@ impl Ext4Fs {
             inodes: SpinLock::new(BTreeMap::new()),
             dirs: SpinLock::new(BTreeMap::new()),
             unlinked: SpinLock::new(Vec::new()),
+            orphans: SpinLock::new(Vec::new()),
         };
         // The superblock's free counts are only updated now and then; the
         // group descriptors are exact.
@@ -747,7 +756,18 @@ impl Ext4Fs {
 
     /// Writes inode `ino` back (with its checksum).
     fn write_raw_inode(&self, ino: u32, raw: &RawInode) -> KResult<()> {
-        let bytes = raw.serialize(self, ino);
+        let before = match raw.links {
+            0 => self.orphan_before(ino),
+            _ => None,
+        };
+        let bytes = match before {
+            Some(before) => {
+                let mut raw = raw.clone();
+                raw.dtime = before;
+                raw.serialize(self, ino)
+            }
+            None => raw.serialize(self, ino),
+        };
         let (blk, off) = self.inode_location(ino)?;
         self.write_at(blk, off as u64, &bytes)
     }
@@ -824,6 +844,45 @@ impl Ext4Fs {
 
     /// Writes the superblock if anything in it changed: free counts,
     /// write time, checksum.
+    /// If `ino` is on the orphan list, the one before it (0: none).
+    fn orphan_before(&self, ino: u32) -> Option<u32> {
+        let list = self.orphans.lock();
+        let i = list.iter().rposition(|&o| o == ino)?;
+        Some(if i == 0 { 0 } else { list[i - 1] })
+    }
+
+    /// The last name of `ino` is gone. The caller writes the inode, and
+    /// `modify` then the superblock.
+    fn orphan_add(&self, st: &mut FsState, ino: u32) {
+        let mut list = self.orphans.lock();
+        if !list.contains(&ino) {
+            list.push(ino);
+            put32(&mut st.sb, 0xe8, ino);
+            st.sb_dirty = true;
+        }
+    }
+
+    /// `ino` has a name again, or is about to be freed: on disk too, the
+    /// list must not lead to it any more.
+    fn orphan_remove(&self, st: &mut FsState, ino: u32) -> KResult<()> {
+        let mut list = self.orphans.lock();
+        let Some(i) = list.iter().rposition(|&o| o == ino) else {
+            return Ok(());
+        };
+        list.remove(i);
+        let after = list.get(i).copied();
+        let last = list.last().copied().unwrap_or(0);
+        drop(list);
+        match after {
+            Some(after) => self.write_raw_inode(after, &self.read_raw_inode(after)?),
+            None => {
+                put32(&mut st.sb, 0xe8, last);
+                st.sb_dirty = true;
+                self.flush_sb(st)
+            }
+        }
+    }
+
     fn flush_sb(&self, st: &mut FsState) -> KResult<()> {
         if !st.sb_dirty {
             return Ok(());
