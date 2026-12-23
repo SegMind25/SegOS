@@ -1637,10 +1637,11 @@ fn shell_session(img: &Path) -> Result<(), String> {
             "sleep 0.2; aplay -q /tmp/440.wav & aplay -q -M /tmp/660.wav; echo MIXED-$?; wait; amixer sset Master 80% | grep -o '80%. .-10.00dB' | head -1; amixer -q sset Master 100%",
             "MIXED-0",
         ));
-        // The timer that ticks with what plays.
+        // The timer that ticks with what plays; it is listened to first, as
+        // slow machines may take longer than the sound.
         steps.push((
-            "aplay -q -M /tmp/440.wav & python3 -c \"import fcntl,os,struct,time; time.sleep(.3); f=os.open('/dev/snd/timer',os.O_RDONLY); fcntl.ioctl(f,0x40045402,struct.pack('i',1)); fcntl.ioctl(f,0x40345410,struct.pack('5i32x',3,-1,0,0,0)); fcntl.ioctl(f,0x54a0); b=os.read(f,32); print('TICK',struct.unpack('i',b[:4])[0],struct.unpack('I',b[24:28])[0]>0)\"; wait",
-            "TICK 1 True",
+            "python3 -c \"import fcntl,os,struct,subprocess as p; f=os.open('/dev/snd/timer',os.O_RDONLY); fcntl.ioctl(f,0x40045402,struct.pack('i',1)); fcntl.ioctl(f,0x40345410,struct.pack('5i32x',3,-1,0,0,0)); fcntl.ioctl(f,0x54a0); a=p.Popen(['aplay','-q','-M','/tmp/440.wav']); b=os.read(f,32); print('TICK',struct.unpack('i',b[:4])[0],struct.unpack('I',b[24:28])[0]>0,a.wait())\"",
+            "TICK 1 True 0",
         ));
         if audio_input().is_some() {
             steps.push((
