@@ -276,16 +276,6 @@ impl Ui {
     pub fn face(&self) -> u32 {
         lerp(self.t.menu, self.t.text, 26) & 0xff_ffff
     }
-    /// The words on an accent-coloured button.
-    fn on_accent(&self) -> u32 {
-        let a = self.t.accent;
-        let bright = (a >> 16 & 0xff) * 3 + (a >> 8 & 0xff) * 6 + (a & 0xff);
-        if bright > 1650 {
-            0x10_12_18
-        } else {
-            0xff_ff_ff
-        }
-    }
 
     pub fn fill(&mut self, r: Rect, color: u32) {
         self.canvas().fill(r, rgb(color));
@@ -334,7 +324,7 @@ impl Ui {
     fn button_box(&mut self, r: Rect, look: Look, over: bool) -> u32 {
         let t = self.t;
         let (face, ink) = match look {
-            Look::Main => (t.accent, self.on_accent()),
+            Look::Main => (t.accent, t.on_accent()),
             Look::Danger => (t.close, 0xff_ff_ff),
             _ => (self.face(), t.text),
         };

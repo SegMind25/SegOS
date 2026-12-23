@@ -378,6 +378,19 @@ impl Desk {
                 cv.text_fit(f, 12, r.x + 36, base, title, r.w - 44, col);
             }
         }
+        // A newer SegOS.
+        if let (Some(r), Some(f)) = (self.update_rect(), font.as_deref_mut()) {
+            let lit = self.hover == Hover::Update;
+            let col = if lit { lighten(t.accent, 30) } else { t.accent };
+            if t.pixel {
+                bevel(cv, Rect::new(r.x, r.y + 2, r.w, r.h - 2), col, false);
+            } else {
+                cv.round_rect(r, 6, rgb(col));
+            }
+            let text = "Update";
+            let x = r.x + (r.w - f.width(text, 13)) / 2;
+            cv.text(f, 13, x, r.y + r.h / 2 + 5, text, rgb(t.on_accent()));
+        }
         // The clock.
         let (hh, mm, date) = crate::shell::clock();
         if let Some(f) = bold {

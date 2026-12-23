@@ -30,6 +30,7 @@ mod installer;
 mod lock;
 mod look;
 mod monitor;
+mod news;
 #[path = "../../../kernel/src/font.rs"]
 mod pixfont;
 mod png;
@@ -165,6 +166,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
     d.runtime_dir = runtime.clone();
     d.log = args.iter().any(|a| a == "--log");
     d.start_bus();
+    news::watch(&d.news);
     d.cursor_changed = true;
     match x::Door::open() {
         Ok(door) => d.x11 = Some(door),

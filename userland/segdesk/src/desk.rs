@@ -425,6 +425,8 @@ pub struct Desk {
     pub lock: Option<crate::lock::Lock>,
     /// What the pointer is over in the shell (for hover highlights).
     pub hover: Hover,
+    /// There is a newer SegOS (`news.rs`).
+    pub news: std::sync::Arc<std::sync::atomic::AtomicBool>,
     pub last_click: Option<(Instant, SKey)>,
     pub log: bool,
 }
@@ -441,6 +443,8 @@ pub enum Hover {
     Maximize(SKey),
     Minimize(SKey),
     Clock,
+    /// "There is a newer SegOS."
+    Update,
 }
 
 /// How far outside a window its edges can be dragged.
@@ -498,6 +502,7 @@ impl Desk {
             sleep: false,
             lock: None,
             hover: Hover::Nothing,
+            news: Default::default(),
             last_click: None,
             log: false,
         };

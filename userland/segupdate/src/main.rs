@@ -6,11 +6,12 @@ use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
-usage: segos-update [--check] [--from URL|DIRECTORY]
-  --check   only say whether there is an update
+usage: segos-update [--check] [--apps] [--from URL|DIRECTORY]
+  --check   only say whether there is an update (anyone may)
+  --apps    then update the programs installed with pacman too
   --from    where to look for it (instead of /etc/segos/update.url)
-  --ask     as a program of the desktop: gets root with sudo, and waits at
-            the end
+  --ask     as a program of the desktop: asks about the programs, and waits
+            at the end
   --resume  finish an update that was interrupted (done at every start)
   --root DIRECTORY, --boot DIRECTORY
             update the system there, not the running one";
@@ -105,8 +106,56 @@ impl Drop for Boot {
     }
 }
 
+/// A directory of this process's own, gone when it is dropped.
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> io::Result<Temp> {
+        use std::os::unix::fs::DirBuilderExt;
+        let p = std::env::temp_dir().join(format!("segos-update-{}", std::process::id()));
+        std::fs::DirBuilder::new().mode(0o700).create(&p)?;
+        Ok(Temp(p))
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+/// The same command with sudo, which asks for the password.
+fn with_sudo() -> io::Result<()> {
+    let s = std::process::Command::new("/usr/bin/sudo")
+        .arg("/usr/bin/segos-update")
+        .args(std::env::args_os().skip(1))
+        .status()?;
+    std::process::exit(s.code().unwrap_or(1));
+}
+
+/// Whether there are programs installed with pacman to update: it has its
+/// list of packages once it was used.
+fn has_apps() -> bool {
+    Path::new("/artix/var/lib/pacman/sync/system.db").exists()
+}
+
+fn update_apps() -> io::Result<()> {
+    if !has_apps() {
+        println!("no programs were installed with pacman");
+        return Ok(());
+    }
+    println!("\nupdating the programs installed with pacman");
+    let s = std::process::Command::new("/usr/bin/pacman")
+        .arg("-Syu")
+        .status()?;
+    if !s.success() {
+        return Err(io::Error::other("pacman did not finish"));
+    }
+    Ok(())
+}
+
 fn run() -> io::Result<()> {
-    let (mut check, mut resume) = (false, false);
+    let (mut check, mut resume, mut apps) = (false, false, false);
     let (mut from, mut root, mut boot) = (None, PathBuf::from("/"), None);
     let mut args = std::env::args().skip(1);
     while let Some(a) = args.next() {
@@ -114,6 +163,7 @@ fn run() -> io::Result<()> {
         match a.as_str() {
             "--check" => check = true,
             "--resume" => resume = true,
+            "--apps" => apps = true,
             "--from" => from = Some(value()?),
             "--root" => root = value()?.into(),
             "--boot" => boot = Some(PathBuf::from(value()?)),
@@ -121,15 +171,30 @@ fn run() -> io::Result<()> {
         }
     }
     let here = root == Path::new("/");
-    if here && segauth::caller() != 0 {
-        return Err(io::Error::other("only root may do this (try sudo)"));
+    if here && !check && segauth::caller() != 0 {
+        return with_sudo();
     }
     if here && Path::new("/etc/segos-live").exists() {
         return Err(io::Error::other(
             "this is the live disc: install SegOS first",
         ));
     }
-    let mut target = Target { root, boot };
+    let target = Target { root, boot };
+    system(target, from, here, check, resume)?;
+    if apps && here && !check {
+        update_apps()?;
+    }
+    Ok(())
+}
+
+/// Updates (or with `check` only looks for an update of) SegOS itself.
+fn system(
+    mut target: Target,
+    from: Option<String>,
+    here: bool,
+    check: bool,
+    resume: bool,
+) -> io::Result<()> {
     if resume && !target.ready() {
         return Ok(());
     }
@@ -147,7 +212,10 @@ fn run() -> io::Result<()> {
             None => read(segupdate::URL, "no address for updates")?,
         };
         let now = target.installed()?.version;
-        let (new, text) = target.offered(&from, &key)?;
+        let (new, text) = {
+            let temp = check.then(Temp::new).transpose()?;
+            target.offered(&from, &key, temp.as_ref().map(|t| t.0.as_path()))?
+        };
         if new.version <= now {
             println!("SegOS is up to date (version {now})");
             return Ok(());
@@ -190,9 +258,17 @@ fn install(target: &Target) -> io::Result<()> {
 /// window stays until its text is read.
 fn ask() {
     println!("SegOS looks for a newer version of itself.\n");
-    let r = std::process::Command::new("/usr/bin/sudo")
-        .arg("/usr/bin/segos-update")
-        .status();
+    let mut c = std::process::Command::new("/usr/bin/sudo");
+    c.arg("/usr/bin/segos-update");
+    if has_apps() {
+        println!("Update the programs installed with pacman too? [Y/n]");
+        let mut say = String::new();
+        let _ = io::stdin().read_line(&mut say);
+        if !say.trim().to_lowercase().starts_with('n') {
+            c.arg("--apps");
+        }
+    }
+    let r = c.status();
     if let Err(e) = r {
         eprintln!("sudo: {e}");
     }

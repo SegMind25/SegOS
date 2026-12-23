@@ -44,6 +44,7 @@ const BASE: &[&str] = &[
     "shadow",
     // Many packages' scripts call it (Steam's, dpkg, makepkg).
     "tar",
+    "gzip",
     "esysusers",
     "etmpfiles",
 ];
@@ -147,7 +148,7 @@ fn tarball() -> Result<PathBuf, String> {
     let boot = work.join("boot");
     std::fs::create_dir_all(&boot).map_err(|e| e.to_string())?;
     for f in base.values() {
-        run(Command::new("tar")
+        run(Command::new("tar", "gzip")
             .args(["--zstd", "--warning=no-unknown-keyword", "-xf"])
             .arg(repo().join(f))
             .arg("-C")
@@ -187,7 +188,14 @@ fn tarball() -> Result<PathBuf, String> {
     let part = out.with_extension("part");
     let _ = std::fs::remove_file(&part);
     as_root(
-        &["tar", "--numeric-owner", "--sort=name", "--zstd", "-cf"],
+        &[
+            "tar",
+            "gzip",
+            "--numeric-owner",
+            "--sort=name",
+            "--zstd",
+            "-cf",
+        ],
         &[&part, Path::new("-C"), &boot, Path::new("new")],
     )?;
     as_root(&["chmod", "0644"], &[&part])?;
@@ -218,7 +226,7 @@ pub fn add(tree: &Path) -> Result<(), String> {
     if std::env::var_os("SEGOS_NO_ARTIX").is_some() {
         return Ok(());
     }
-    for tool in ["curl", "tar", "zstd", "sha256sum", "unshare"] {
+    for tool in ["curl", "tar", "gzip", "zstd", "sha256sum", "unshare"] {
         if !have(tool) {
             return Err(format!("no {tool} here to make /artix with"));
         }

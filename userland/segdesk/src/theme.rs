@@ -34,6 +34,19 @@ pub struct Theme {
     pub wall: Wall,
 }
 
+impl Theme {
+    /// The words on an accent-coloured button.
+    pub fn on_accent(&self) -> u32 {
+        let a = self.accent;
+        let bright = (a >> 16 & 0xff) * 3 + (a >> 8 & 0xff) * 6 + (a & 0xff);
+        if bright > 1650 {
+            0x10_12_18
+        } else {
+            0xff_ff_ff
+        }
+    }
+}
+
 pub enum Wall {
     /// A diagonal gradient with two soft glows and, optionally, a faint
     /// ribbon of light.

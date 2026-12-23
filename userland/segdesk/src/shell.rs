@@ -39,7 +39,7 @@ impl Desk {
         let mut shown: Vec<usize> = (0..self.wins.len()).collect();
         shown.sort_by_key(|&i| self.wins[i].opened);
         let left = PANEL + 6;
-        let right = self.w - 120;
+        let right = self.update_rect().map_or(self.w - 120, |r| r.x - 6);
         let n = shown.len().max(1) as i32;
         let tw = ((right - left) / n).min(TASK_W);
         shown
@@ -52,6 +52,12 @@ impl Desk {
                 )
             })
             .collect()
+    }
+
+    /// The button that tells of a newer SegOS, left of the clock.
+    pub(crate) fn update_rect(&self) -> Option<Rect> {
+        let there = self.news.load(std::sync::atomic::Ordering::Relaxed);
+        there.then(|| Rect::new(self.w - 120 - 96, self.h - PANEL + 5, 92, PANEL - 10))
     }
 
     /// The launcher's programs that match what was typed in it.
@@ -693,6 +699,8 @@ impl Desk {
                 .find(|(_, r)| r.contains(x, y))
             {
                 h = Hover::Task(wi);
+            } else if self.update_rect().is_some_and(|r| r.contains(x, y)) {
+                h = Hover::Update;
             } else if x > self.w - 120 {
                 h = Hover::Clock;
             }
@@ -908,6 +916,7 @@ impl Desk {
                     Hover::MenuFoot(_) => self.quit = true,
                     Hover::Launcher => self.menu_open = false,
                     _ if !self.menu_rect().contains(x, y) => self.menu_open = false,
+                    Hover::Update => self.spawn(crate::news::UPDATE),
                     _ => {}
                 }
                 self.dirty = true;

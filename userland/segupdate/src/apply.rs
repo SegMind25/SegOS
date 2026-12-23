@@ -124,9 +124,15 @@ impl Target {
         self.root.join(STAGE)
     }
 
-    /// The list at `base`, if `key` signed it.
-    pub fn offered(&self, base: &str, key: &[u8; 32]) -> io::Result<(Manifest, String)> {
-        let stage = self.stage();
+    /// The list at `base`, if `key` signed it; `dir` is for downloads,
+    /// if not the update's own.
+    pub fn offered(
+        &self,
+        base: &str,
+        key: &[u8; 32],
+        dir: Option<&Path>,
+    ) -> io::Result<(Manifest, String)> {
+        let stage = dir.map_or_else(|| self.stage(), Path::to_path_buf);
         at(&stage, fs::create_dir_all(&stage))?;
         let tmp = stage.join("download");
         let text = fetch(base, MANIFEST, None, &tmp)?;
@@ -515,8 +521,8 @@ mod tests {
             boot: Some(boot.clone()),
         };
         let base = out.to_str().unwrap();
-        assert!(t.offered(base, &ed25519::public(&[6; 32])).is_err());
-        let (m, text) = t.offered(base, &key).unwrap();
+        assert!(t.offered(base, &ed25519::public(&[6; 32]), None).is_err());
+        let (m, text) = t.offered(base, &key, None).unwrap();
         // A damaged pack changes nothing.
         let good = fs::read(out.join(PACK)).unwrap();
         fs::write(out.join(PACK), vec![0; good.len()]).unwrap();

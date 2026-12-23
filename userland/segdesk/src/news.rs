@@ -1,0 +1,61 @@
+//! Tells of a newer SegOS: a thread asks `segos-update --check` now and
+//! then, and the panel shows a button while there is one.
+
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+/// What the button starts.
+pub const UPDATE: &str = "segterm -e /usr/bin/segos-update --ask";
+
+/// Whether there is one; None if it could not be found out.
+fn there_is() -> Option<bool> {
+    let o = Command::new("/usr/bin/segos-update")
+        .arg("--check")
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()
+        .ok()?;
+    o.status
+        .success()
+        .then(|| says_so(&String::from_utf8_lossy(&o.stdout)))
+}
+
+fn says_so(text: &str) -> bool {
+    text.contains(" is there; this is ") || text.contains("not finished")
+}
+
+/// Starts looking, if this SegOS can be updated: it is installed and has
+/// the key its updates are signed with.
+pub fn watch(new: &Arc<AtomicBool>) {
+    if Path::new("/etc/segos-live").exists() || !Path::new("/etc/segos/update.pub").exists() {
+        return;
+    }
+    let new = new.clone();
+    std::thread::spawn(move || {
+        // Not while the desktop and the network start.
+        let mut wait = 60;
+        loop {
+            std::thread::sleep(Duration::from_secs(wait));
+            wait = match there_is() {
+                Some(yes) => {
+                    new.store(yes, Ordering::Relaxed);
+                    // Soon again if there is one: it may get installed.
+                    if yes { 15 * 60 } else { 6 * 3600 }
+                }
+                None => 30 * 60,
+            };
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn what_the_updater_says() {
+        assert!(super::says_so("SegOS version 5 is there; this is 4\n"));
+        assert!(!super::says_so("SegOS is up to date (version 5)\n"));
+    }
+}

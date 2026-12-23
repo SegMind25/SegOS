@@ -411,10 +411,17 @@ with the same key. Tried in QEMU with OVMF, not on real PCs yet.
 
 ### Updates
 
-An installed SegOS updates itself with **Update SegOS** in the launcher or
-`sudo segos-update`: it downloads only the files that changed, checks that
-they are signed, keeps your settings and files, and finishes at the next
-start if the power went. To make releases, first make the key that signs
+When there is a newer SegOS, an **Update** button appears next to the clock.
+**Update SegOS** in the launcher looks for one at once, as this does:
+
+```bash
+segos-update --apps
+```
+
+It downloads only the files that changed, checks that they are signed, keeps
+your settings and files, and finishes at the next start if the power went.
+With `--apps` it then updates the programs installed with `pacman` too;
+`--check` only looks. To make releases, first make the key that signs
 them, once, and keep it to yourself:
 
 ```bash
@@ -425,8 +432,10 @@ cargo xtask key ~/segos-update.key
 SEGOS_UPDATE_KEY=~/segos-update.key cargo xtask release
 ```
 
-On GitHub, **Actions > Release > Run workflow** does the same and publishes
-it, with the key from the repository's secret `SEGOS_UPDATE_KEY`.
+On GitHub, a push to `main` with a new version in the file `VERSION` does the
+same and publishes it once every check is green (or **Actions > Release > Run
+workflow** by hand), with the key from the repository's secret
+`SEGOS_UPDATE_KEY`.
 
 `target/release-files` then has the disc, `segos.iso`, and the update's
 files, for a GitHub release or any HTTPS server

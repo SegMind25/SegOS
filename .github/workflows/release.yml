@@ -2,7 +2,8 @@
 # SEGOS_UPDATE_KEY, the signed files that installed systems update from.
 # With the secret SEGOS_BOOT_KEY (`cargo xtask boot-key`), it is signed for
 # Secure Boot.
-# Started by hand: Actions > Release > Run workflow.
+# CI calls it when all is green on main and VERSION names a version that is
+# not out yet. Or by hand: Actions > Release > Run workflow.
 name: Release
 
 on:
@@ -12,6 +13,11 @@ on:
         description: "Version, such as 0.1.0"
         required: true
         default: "0.1.0"
+  workflow_call:
+    inputs:
+      version:
+        type: string
+        required: true
 
 permissions:
   contents: write
@@ -41,7 +47,9 @@ jobs:
           key: firefox-${{ hashFiles('xtask/src/firefox.rs') }}
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show
+      # (Called from CI, that has just done it.)
       - name: Install from the disc in QEMU
+        if: github.event_name == 'workflow_dispatch'
         run: cargo xtask test-install --release
       - name: Build the release
         env:
@@ -70,5 +78,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ inputs.version }}
         run: |
+          if gh release view "v$VERSION" >/dev/null 2>&1; then
+            echo "::notice::v$VERSION is already out"; exit 0
+          fi
           gh release create "v$VERSION" target/release-files/* --target "$GITHUB_SHA" \
             --title "SegOS $VERSION" --notes-file docs/release-notes.md --latest

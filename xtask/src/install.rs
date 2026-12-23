@@ -358,6 +358,14 @@ fn update(disk: &Path, opts: &Opts) -> Result<(), String> {
         &format!("SegOS version {new} is there; this is {old}"),
         60,
     )?;
+    // Looking for one is for everybody: the desktop does.
+    m.run(
+        &format!(
+            "CURL_CA_BUNDLE=/etc/segos-test/ca.pem segos-update {from} --check | sed s/^/ANY-/"
+        ),
+        &format!("ANY-SegOS version {new} is there; this is {old}"),
+        60,
+    )?;
     // Two files without a name that are still open when the power goes: the
     // next start frees them, or e2fsck would complain below.
     m.run(
