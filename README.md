@@ -1,6 +1,9 @@
 # SegOS
 
-![SegOS: written from scratch in Rust. Linux and Windows programs, side by side.](docs/images/banner.png)
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
+  <img src="docs/images/banner-light.png" alt="SegOS: one light system for Linux and Windows programs. Its desktop shows Notepad++ for Windows beside a Linux terminal.">
+</picture>
 
 A light operating system written from scratch in Rust: its own UEFI
 bootloader, kernel and desktop. **Unmodified Linux programs** run on it,
@@ -11,8 +14,6 @@ SegOS's own (no Wine).
 [Website](https://seglinux.vercel.app) ·
 [Download the ISO](https://github.com/SegMind25/SegOS/releases/latest) ·
 [Roadmap](docs/plan.md)
-
-![Notepad++ for Windows beside SegOS's terminal](docs/screenshots/40-windows.png)
 
 - **Linux programs**: bash, Python, gcc, Firefox and LibreOffice as Ubuntu
   and Mozilla build them; Arch and Artix Linux's packages with pacman.
