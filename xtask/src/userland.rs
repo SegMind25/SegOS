@@ -117,7 +117,11 @@ fn arch_busybox(dir: &Path, bin: &Path) -> Result<PathBuf, String> {
     let _ = std::fs::remove_dir_all(&dl);
     std::fs::create_dir_all(&dl).map_err(|e| format!("cannot create {}: {e}", dl.display()))?;
     let pkg = dl.join("busybox.pkg.tar.zst");
-    let url = "https://archlinux.org/packages/extra/x86_64/busybox/download/";
+    // The newest one, or else the archive's copy of a known one.
+    let urls = [
+        "https://archlinux.org/packages/extra/x86_64/busybox/download/",
+        "https://archive.archlinux.org/packages/b/busybox/busybox-1.36.1-4-x86_64.pkg.tar.zst",
+    ];
     println!("xtask: downloading Arch Linux's static busybox package");
     let fail = |what: &str| {
         format!(
@@ -125,13 +129,17 @@ fn arch_busybox(dir: &Path, bin: &Path) -> Result<PathBuf, String> {
              x86-64 busybox, or make sure curl and tar are installed"
         )
     };
-    let ok = Command::new("curl")
-        .args(["-fsSL", "--retry", "4", "--retry-all-errors", "-o"])
-        .arg(&pkg)
-        .arg(url)
-        .status()
-        .map_err(|_| fail("curl not found"))?
-        .success();
+    let mut ok = false;
+    for url in urls {
+        ok = ok
+            || Command::new("curl")
+                .args(["-fsSL", "--retry", "4", "--retry-all-errors", "-o"])
+                .arg(&pkg)
+                .arg(url)
+                .status()
+                .map_err(|_| fail("curl not found"))?
+                .success();
+    }
     if !ok {
         return Err(fail("cannot download Arch Linux's busybox package"));
     }

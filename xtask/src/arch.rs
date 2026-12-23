@@ -35,6 +35,8 @@ use std::process::{Command, Stdio};
 pub const BOOTSTRAP: &str = "2026.12.01";
 const BOOTSTRAP_SHA256: &str = "9aae9261f3cbbbec396f73ca0173834f0f451e33679ad753f1a80a0dec7eeb0c";
 const DEFAULT_MIRROR: &str = "https://geo.mirror.pkgbuild.com";
+/// Asked for what that does not give.
+const SECOND_MIRROR: &str = "https://mirrors.dotsrc.org/archlinux";
 /// What the session installs with pacman.
 const INSTALL: &[&str] = &["base-devel", "git"];
 pub const YAY_VERSION: &str = "13.1.0";
@@ -86,13 +88,18 @@ fn fetch(url: &str, to: &Path) -> Result<(), String> {
     }
     std::fs::create_dir_all(to.parent().unwrap()).map_err(|e| e.to_string())?;
     let part = to.with_extension("part");
-    let ok = Command::new("curl")
-        .args(["-fsSL", "--retry", "4", "--retry-all-errors", "-o"])
-        .arg(&part)
-        .arg(url)
-        .status()
-        .is_ok_and(|s| s.success());
-    if !ok {
+    let get = |url: &str| {
+        Command::new("curl")
+            .args(["-fsSL", "--retry", "4", "--retry-all-errors", "-o"])
+            .arg(&part)
+            .arg(url)
+            .status()
+            .is_ok_and(|s| s.success())
+    };
+    let second = url
+        .strip_prefix(DEFAULT_MIRROR)
+        .map(|path| format!("{SECOND_MIRROR}{path}"));
+    if !get(url) && !second.is_some_and(|u| get(&u)) {
         let _ = std::fs::remove_file(&part);
         return Err(format!("cannot download {url}"));
     }
