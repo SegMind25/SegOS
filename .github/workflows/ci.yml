@@ -83,10 +83,16 @@ jobs:
       - uses: actions/checkout@v5
       - name: Install packages with pacman
         run: |
-          pacman -Syu --noconfirm --needed \
-            base-devel git rustup musl e2fsprogs curl tar zstd \
-            qemu-system-x86 qemu-hw-display-virtio-gpu \
-            qemu-hw-display-virtio-gpu-pci edk2-ovmf openssh python openssl
+          # A mirror stalls at times. What has arrived is kept.
+          for try in 1 2 3 4; do
+            pacman -Syu --noconfirm --needed \
+              base-devel git rustup musl e2fsprogs curl tar zstd \
+              qemu-system-x86 qemu-hw-display-virtio-gpu \
+              qemu-hw-display-virtio-gpu-pci edk2-ovmf openssh python openssl \
+              && exit 0
+            sleep $((try * 30))
+          done
+          exit 1
       # The runner's kernel is Ubuntu's: see the kernel job. (The image has
       # no sysctl program.)
       - name: Allow unprivileged user namespaces

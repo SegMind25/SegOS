@@ -1,5 +1,7 @@
 # SegOS
 
+![SegOS: written from scratch in Rust. Linux and Windows programs, side by side.](docs/images/banner.png)
+
 A light operating system written from scratch in Rust: its own UEFI
 bootloader, kernel and desktop. **Unmodified Linux programs** run on it,
 because the kernel answers Linux's own system calls, and **ordinary 64-bit
