@@ -1,7 +1,7 @@
 //! Ed25519 signatures (RFC 8032), made and checked. Written for clarity:
 //! it is not constant-time, so make signatures on a computer of your own.
 
-use segauth::sha512::sha512;
+use crate::sha512::{sha512, sha512_of};
 
 /// A number mod 2^255 - 19, in four 64-bit limbs, not always reduced.
 #[derive(Clone, Copy)]
@@ -60,7 +60,7 @@ fn mul4(a: &[u64; 4], b: &[u64; 4]) -> [u64; 8] {
 }
 
 fn from_le(b: &[u8]) -> [u64; 4] {
-    std::array::from_fn(|i| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()))
+    core::array::from_fn(|i| u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap()))
 }
 
 fn to_le(v: &[u64; 4]) -> [u8; 32] {
@@ -87,7 +87,7 @@ fn mod_l(v: &[u64; 8]) -> [u64; 4] {
 }
 
 fn hash_mod_l(parts: &[&[u8]]) -> [u64; 4] {
-    let h = sha512(&parts.concat());
+    let h = sha512_of(parts);
     let mut wide = [0; 8];
     wide[..4].copy_from_slice(&from_le(&h[..32]));
     wide[4..].copy_from_slice(&from_le(&h[32..]));
@@ -167,7 +167,7 @@ impl Fe {
 
 /// `v` shifted right by `n` bits (1 to 63).
 fn shr(v: &[u64; 4], n: u32) -> [u64; 4] {
-    std::array::from_fn(|i| v[i] >> n | v.get(i + 1).map_or(0, |h| h << (64 - n)))
+    core::array::from_fn(|i| v[i] >> n | v.get(i + 1).map_or(0, |h| h << (64 - n)))
 }
 
 /// A point on the curve in extended coordinates.
@@ -329,7 +329,7 @@ mod tests {
     use super::*;
 
     fn hex<const N: usize>(s: &str) -> [u8; N] {
-        crate::from_hex(s).unwrap().try_into().unwrap()
+        core::array::from_fn(|i| u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).unwrap())
     }
 
     /// Made with OpenSSL.

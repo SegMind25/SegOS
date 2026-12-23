@@ -267,6 +267,7 @@ cargo xtask run          # build the disk image and boot it in QEMU: a shell
 ```bash
 cargo xtask test         # userland tests on Linux, kernel tests, a scripted shell session
 cargo xtask test-install # install from the disc on an empty disk in QEMU, check it, boot it, update it
+cargo xtask test-secure-boot # firmware with Secure Boot starts what is signed, and nothing else
 ```
 
 ```bash
@@ -278,8 +279,8 @@ written by `xtask` itself: segboot, the kernel and the initramfs (a `newc`
 cpio archive of `userland/rootfs`, BusyBox with its applet links, and the
 test programs). In QEMU the shell is on the window and on the terminal you
 started it from (serial); type `poweroff -f` to turn it off. To boot a
-real PC from a USB stick (UEFI only, Secure Boot off; this erases the
-stick):
+real PC from a USB stick (UEFI only, Secure Boot off or
+[set up](#secure-boot); this erases the stick):
 
 ```bash
 sudo dd if=target/segos.img of=/dev/sdX bs=4M conv=fsync
@@ -311,6 +312,28 @@ truncate -s 8G disk.img
 ```bash
 qemu-system-x86_64 -M q35 -m 3G -smp 4 -bios /usr/share/ovmf/OVMF.fd -cdrom target/segos.iso -drive file=disk.img,format=raw,if=none,id=d -device ide-hd,drive=d -device qemu-xhci -device usb-kbd -device usb-mouse
 ```
+
+### Secure Boot
+
+PCs come with Microsoft's keys, and SegOS is not signed with those: turn
+Secure Boot off, or give the PC your own key as well. Make the key once and
+keep it to yourself:
+
+```bash
+cargo xtask boot-key ~/segos-boot.key
+```
+
+```bash
+SEGOS_BOOT_KEY=~/segos-boot.key cargo xtask iso
+```
+
+The disc's boot partition then has the key's certificate, `segos.cer`. In
+the PC's firmware setup, look for Secure Boot's custom or key management
+page and add that file to the allowed signatures (`db`); keep the keys that
+are there. From then on the firmware starts only signed bootloaders, and
+SegOS's starts only a kernel and an initramfs signed with your key. The
+root file system is not checked at start-up, and updates have to be signed
+with the same key. Tried in QEMU with OVMF, not on real PCs yet.
 
 ### Updates
 
@@ -411,6 +434,7 @@ musl-gcc -static -O2 -o /tmp/t userland/tests/NAME.c && /tmp/t > userland/tests/
 |---|---|
 | `boot/` | segboot, the UEFI bootloader: loads the kernel ELF, page tables, memory map, framebuffer |
 | `bootinfo/` | the boot protocol: what segboot hands the kernel |
+| `sign/` | SHA-512, Ed25519 and the signature of the boot files: used by the bootloader, updates and accounts |
 | `kernel/src/hal/` | x86-64: instructions, serial, GDT/TSS, IDT and the trap path, `syscall` entry, ACPI tables (CPUs, I/O APIC, power off), local APIC and timer, I/O APIC, RTC, per-CPU data, starting CPUs |
 | `kernel/src/mm/` | frame allocator with reference counts, page tables, kernel heap allocator, process address spaces with copy-on-write (`vm.rs`) |
 | `kernel/src/proc/` | processes: `fork`/`clone`, `execve` (with `#!`), exit and `wait4`, process groups and sessions, signals, the ELF loader, user faults, namespaces (user, PID, mount, network, UTS, IPC, cgroup), `ptrace`, `process_vm_*`, pidfds |

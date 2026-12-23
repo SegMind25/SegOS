@@ -4,7 +4,7 @@
 //! system, and the disk then boots on its own: its user logs in on the
 //! console, and on the login screen, which starts their desktop.
 
-use crate::{Opts, gpt, nettest, qemu_base, release, root, status};
+use crate::{Opts, gpt, nettest, qemu_base, qemu_with, release, root, status};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -18,7 +18,7 @@ const HOSTNAME: &str = "segos-box";
 const PASSWORD: &str = "correct horse";
 
 /// A running machine, with its serial port's shell.
-struct Machine {
+pub struct Machine {
     child: Child,
     stdin: ChildStdin,
     output: Arc<Mutex<Vec<u8>>>,
@@ -35,7 +35,16 @@ impl Drop for Machine {
 
 impl Machine {
     fn start(args: &[String]) -> Result<Machine, String> {
-        let mut child = qemu_base()
+        Self::spawn(qemu_base(), args)
+    }
+
+    /// A machine with other firmware.
+    pub fn start_with(firmware: &[String], args: &[String]) -> Result<Machine, String> {
+        Self::spawn(qemu_with(firmware), args)
+    }
+
+    fn spawn(mut qemu: Command, args: &[String]) -> Result<Machine, String> {
+        let mut child = qemu
             .args(args)
             .args(["-display", "none"])
             .args(["-device", "qemu-xhci,id=xhci"])
@@ -70,7 +79,7 @@ impl Machine {
     }
 
     /// Waits for `want`, `secs` seconds at most; what came before it.
-    fn wait(&mut self, want: &str, secs: u64) -> Result<String, String> {
+    pub fn wait(&mut self, want: &str, secs: u64) -> Result<String, String> {
         let start = Instant::now();
         loop {
             let ended = self.child.try_wait().map_err(|e| e.to_string())?;

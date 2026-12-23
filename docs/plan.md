@@ -31,7 +31,7 @@ written in Rust (section 16). Wine and Proton are Linux programs and are
 not part of SegOS.
 
 Non-goals (at least for the first years): running Linux kernel modules,
-NVIDIA's proprietary driver, Secure Boot signed by Microsoft, legacy BIOS
+NVIDIA's proprietary driver, a Secure Boot signature by Microsoft, legacy BIOS
 boot (every PC since about 2012 has UEFI), 32-bit-only hardware,
 architectures other than x86-64 (aarch64 later).
 
@@ -844,4 +844,9 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    The desktop compares each new picture of a window with the last one
    and draws only what differs, and only those rows go to the screen
    (`DIRTYFB` with rectangles).
-10. **Not yet**: Secure Boot.
+10. **Secure Boot** (`xtask/src/secureboot.rs`, `sign/`; done with a key
+    of one's own): the bootloader has an Authenticode signature for the
+    firmware and checks an Ed25519 signature at the end of the kernel and
+    of the initramfs. `cargo xtask test-secure-boot` boots them on OVMF
+    with Secure Boot on, and sees each refused when a bit of it changed.
+    The root file system is not checked at start-up.

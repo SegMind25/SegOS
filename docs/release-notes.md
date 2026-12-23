@@ -4,7 +4,8 @@ programs and ordinary 64-bit Windows programs run on it side by side.
 **Download `segos.iso`**, write it to a USB stick or start it in a virtual
 machine, and choose *Install SegOS* in the launcher to put it on a disk.
 
-- 64-bit PC with UEFI, Secure Boot off; 1 GB of memory (2 GB or more for
+- 64-bit PC with UEFI, Secure Boot off (or with
+  your own key, see the README); 1 GB of memory (2 GB or more for
   Firefox); a disk of at least 4 GB to install on.
 - On the disc: SegOS's desktop and its programs, Firefox, LibreOffice,
   bash, Python and gcc.

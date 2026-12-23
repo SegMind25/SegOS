@@ -13,6 +13,8 @@ name = "segboot"
 test = false
 bench = false
 
-# No third-party crates: only the in-tree boot protocol definitions.
+# No third-party crates: only the in-tree boot protocol definitions and
+# signature checks.
 [dependencies]
 bootinfo = { path = "../bootinfo" }
+segsign = { path = "../sign" }

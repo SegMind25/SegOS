@@ -3,7 +3,8 @@
 //! file by file with rename(2). If the machine stops in the middle, the
 //! next start finishes (`segos-update --resume`).
 
-use crate::{Data, Entry, INSTALLED, Kind, MANIFEST, Manifest, PACK, SIGNATURE, ed25519, hash};
+use crate::{Data, Entry, INSTALLED, Kind, MANIFEST, Manifest, PACK, SIGNATURE, hash};
+use segsign::ed25519;
 use std::fs::{self, File, Permissions};
 use std::io::{self, Read, Write};
 use std::os::unix::fs::{MetadataExt, PermissionsExt, lchown, symlink};

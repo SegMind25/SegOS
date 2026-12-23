@@ -11,6 +11,7 @@ repository.workspace = true
 name = "segos-update"
 path = "src/main.rs"
 
-# No third-party crates: Ed25519 and inflate are here, SHA-512 in segauth.
+# No third-party crates: inflate is here, Ed25519 and SHA-512 in segsign.
 [dependencies]
 segauth = { path = "../segauth" }
+segsign = { path = "../../sign" }

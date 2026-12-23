@@ -2,7 +2,7 @@
 //!
 //! Loads `\boot\segkernel` (an ELF64 executable) and, if present,
 //! `\boot\initramfs` from the partition segboot itself was loaded from,
-//! builds the page tables described in the `bootinfo` crate, exits boot
+//! checks their signatures if Secure Boot is on, builds the page tables described in the `bootinfo` crate, exits boot
 //! services and jumps to the kernel.
 
 #![no_std]
@@ -25,6 +25,13 @@ const KERNEL_PATH_STR: &str = "\\boot\\segkernel";
 static KERNEL_PATH: [u16; KERNEL_PATH_STR.len() + 1] = ucs2(KERNEL_PATH_STR);
 const INITRAMFS_PATH_STR: &str = "\\boot\\initramfs";
 static INITRAMFS_PATH: [u16; INITRAMFS_PATH_STR.len() + 1] = ucs2(INITRAMFS_PATH_STR);
+
+const SECURE_BOOT_STR: &str = "SecureBoot";
+static SECURE_BOOT: [u16; SECURE_BOOT_STR.len() + 1] = ucs2(SECURE_BOOT_STR);
+
+/// The key the kernel and the initramfs are signed with (`cargo xtask`
+/// sets it), in hexadecimal.
+const KEY: Option<&str> = option_env!("SEGOS_BOOT_PUBLIC");
 
 const STACK_SIZE: u64 = 64 * 1024;
 const GIB: u64 = 1 << 30;
@@ -141,6 +148,55 @@ const INITRAMFS_FILE: BootFile = BootFile {
     path: &INITRAMFS_PATH,
     name: "\\boot\\initramfs",
 };
+
+impl BootFile {
+    /// The name its signature is for.
+    fn signed_name(&self) -> &'static str {
+        self.name.rsplit('\\').next().unwrap_or(self.name)
+    }
+}
+
+/// Whether the firmware checks what it starts.
+fn secure_boot(st: &efi::SystemTable) -> bool {
+    let mut on = 0u8;
+    let mut size = 1;
+    // SAFETY: valid runtime services, a NUL-terminated name and a buffer
+    // of `size` bytes.
+    let s = unsafe {
+        ((*st.runtime_services).get_variable)(
+            SECURE_BOOT.as_ptr(),
+            &efi::GLOBAL_VARIABLE_GUID,
+            null_mut(),
+            &mut size,
+            (&raw mut on).cast(),
+        )
+    };
+    s == efi::SUCCESS && on == 1
+}
+
+/// Takes the signature off a file's end; with Secure Boot, it must be good.
+fn check_signature(file: &BootFile, data: &mut FileData, secure_boot: bool) -> Result<(), Error> {
+    // SAFETY: read_whole filled `len` bytes.
+    let bytes = unsafe { core::slice::from_raw_parts(data.data, data.len) };
+    let (contents, signature) = segsign::boot::split(bytes);
+    data.len = contents.len();
+    if !secure_boot {
+        return Ok(());
+    }
+    let signature = signature.ok_or(Error::new("is not signed").file(file.name))?;
+    let mut key = [0u8; 32];
+    let digits = KEY.ok_or("this bootloader was built without a Secure Boot key")?;
+    for (k, pair) in key.iter_mut().zip(digits.as_bytes().chunks(2)) {
+        let digit = |i: usize| pair.get(i).and_then(|&d| (d as char).to_digit(16));
+        *k = (digit(0).zip(digit(1)))
+            .map(|(a, b)| (a * 16 + b) as u8)
+            .ok_or("this bootloader has a bad Secure Boot key")?;
+    }
+    if !segsign::boot::good(&key, file.signed_name(), contents, signature) {
+        return Err(Error::new("the signature is wrong").file(file.name));
+    }
+    Ok(())
+}
 
 fn protocol<T>(
     bs: &efi::BootServices,
@@ -456,10 +512,18 @@ fn boot(image: efi::Handle, st: &efi::SystemTable) -> Result<core::convert::Infa
     };
     // SAFETY: the root directory was opened above and is closed once.
     unsafe { ((*root).close)(root) };
-    let file = file?.ok_or(Error::new(
+    let mut file = file?.ok_or(Error::new(
         "kernel not found: \\boot\\segkernel is missing from the boot partition",
     ))?;
-    let initramfs = initramfs?;
+    let mut initramfs = initramfs?;
+    let secure = secure_boot(st);
+    if secure {
+        info!("Secure Boot is on: checking the signatures");
+    }
+    check_signature(&KERNEL_FILE, &mut file, secure)?;
+    if let Some(f) = &mut initramfs {
+        check_signature(&INITRAMFS_FILE, f, secure)?;
+    }
     match &initramfs {
         Some(f) => info!("initramfs: {} KiB", f.len.div_ceil(1024)),
         None => info!("no \\boot\\initramfs: the kernel starts without one"),
@@ -694,14 +758,15 @@ unsafe fn jump(pml4: u64, stack_top: u64, entry: u64, info: u64) -> ! {
             // expects; the pushed return address is never used.
             "mov rsp, {stack}",
             "xor ebp, ebp",
-            "call {entry}",
+            "call rsi",
             "2:",
             "cli",
             "hlt",
             "jmp 2b",
             pml4 = in(reg) pml4,
             stack = in(reg) stack_top,
-            entry = in(reg) entry,
+            // Named: the compiler may pick rbp, which is cleared above.
+            in("rsi") entry,
             in("rdi") info,
             // Scratch register (clobbering an input is fine: noreturn).
             in("rax") 0u64,

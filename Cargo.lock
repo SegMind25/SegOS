@@ -9,12 +9,16 @@ version = "0.1.0"
 [[package]]
 name = "segauth"
 version = "0.1.0"
+dependencies = [
+ "segsign",
+]
 
 [[package]]
 name = "segboot"
 version = "0.1.0"
 dependencies = [
  "bootinfo",
+ "segsign",
 ]
 
 [[package]]
@@ -33,10 +37,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "segsign"
+version = "0.1.0"
+
+[[package]]
 name = "segupdate"
 version = "0.1.0"
 dependencies = [
  "segauth",
+ "segsign",
 ]
 
 [[package]]
@@ -47,5 +56,6 @@ version = "0.1.0"
 name = "xtask"
 version = "0.1.0"
 dependencies = [
+ "segsign",
  "segupdate",
 ]

@@ -47,7 +47,7 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy -p xtask -- -D warnings
-          cargo clippy -p segdesk -p segauth -p segupdate -p wintest --all-targets -- -D warnings
+          cargo clippy -p segdesk -p segauth -p segupdate -p segsign -p wintest --all-targets -- -D warnings
           cargo clippy -p segboot --target x86_64-unknown-uefi -- -D warnings
           cargo clippy -p segkernel --target x86_64-unknown-none -- -D warnings
       # Tests on Linux, in-kernel tests, then a shell session over serial.
@@ -60,6 +60,9 @@ jobs:
       # The install disc: install on an empty disk, then boot that.
       - name: Install from the disc in QEMU
         run: cargo xtask test-install --release
+      # Signed with OVMF's test key; changed files must be refused.
+      - name: Secure Boot in QEMU
+        run: cargo xtask test-secure-boot --release
       - name: Bootable disk image
         run: cargo xtask image --release
       - uses: actions/upload-artifact@v5

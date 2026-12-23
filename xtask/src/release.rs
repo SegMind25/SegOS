@@ -2,7 +2,8 @@
 //! files that `segos-update` (userland/segupdate) updates installed
 //! systems from, and the key that signs them.
 
-use segupdate::{KEY, MANIFEST, PACK, SIGNATURE, ed25519};
+use segsign::ed25519;
+use segupdate::{KEY, MANIFEST, PACK, SIGNATURE};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;

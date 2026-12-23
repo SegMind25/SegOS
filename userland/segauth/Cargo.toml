@@ -7,5 +7,6 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 
-# No third-party crates: SHA-512 and its crypt are here.
+# No third-party crates: SHA-512 is in segsign, its crypt here.
 [dependencies]
+segsign = { path = "../../sign" }

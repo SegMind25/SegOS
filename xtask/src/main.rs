@@ -17,6 +17,7 @@ mod install;
 mod iso;
 mod nettest;
 mod release;
+mod secureboot;
 mod userland;
 
 use std::collections::hash_map::RandomState;
@@ -41,8 +42,11 @@ commands:
   release   build the disc, and next to it in target/release-files what
             installed systems update from (needs SEGOS_UPDATE_KEY)
   key FILE  make the secret key that signs updates
+  boot-key FILE  make the secret key and certificate for Secure Boot
   test-install  build the disc, install from it on an empty disk in QEMU,
             check the result with e2fsck, boot it and update it
+  test-secure-boot  boot on firmware with Secure Boot on, which must
+            start what is signed and refuse what is changed
 
 options:
   --release        optimised build
@@ -58,6 +62,8 @@ environment:
   SEGOS_NO_FIREFOX    leave Firefox off the root disk
   SEGOS_UPDATE_KEY    the secret key's file: the images trust updates that
                       it signed (without it they cannot update)
+  SEGOS_BOOT_KEY      the Secure Boot key's file: signs the bootloader, the
+                      kernel and the initramfs
   SEGOS_VERSION       the version, a number (default: the commit's date)
   XTASK_SKIP_HOST     skip `test`'s cross-check on this Linux machine
   XTASK_SKIP_GPU      skip `test`'s virtio-gpu session (QEMU without it)
@@ -106,6 +112,15 @@ fn main() -> ExitCode {
             }
         };
     }
+    if let ("boot-key", [_, file]) = (cmd.as_str(), &args[..]) {
+        return match secureboot::new_key(Path::new(file)) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                eprintln!("xtask: {e}");
+                ExitCode::FAILURE
+            }
+        };
+    }
     let result = parse_opts(&args[1..]).and_then(|opts| match cmd.as_str() {
         "build" => build_all(&opts, false).map(|_| ()),
         "image" => image(&opts, false).map(|img| println!("{}", img.display())),
@@ -114,6 +129,7 @@ fn main() -> ExitCode {
             release::use_key(&key);
             iso(&opts).and_then(|iso| install::test(&iso, &opts))
         }),
+        "test-secure-boot" => secureboot::test(&opts),
         "release" => release(&opts).map(|dir| println!("{}", dir.display())),
         "run" => image(&opts, false).and_then(|img| run(&img, &opts)),
         "test" => userland::build()
@@ -231,6 +247,10 @@ fn build_bootloader(opts: &Opts) -> Result<PathBuf, String> {
     if opts.release {
         cmd.arg("--release");
     }
+    match secureboot::public()? {
+        Some(key) => cmd.env("SEGOS_BOOT_PUBLIC", key),
+        None => cmd.env_remove("SEGOS_BOOT_PUBLIC"),
+    };
     status(&mut cmd)?;
     Ok(root()
         .join("target/x86_64-unknown-uefi")
@@ -310,7 +330,7 @@ fn without_debug_info(kernel: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// The boot partition's files; builds the root disk too.
-fn boot_files(bootloader: &Path, kernel: &Path) -> Result<[(&'static str, Vec<u8>); 3], String> {
+fn boot_files(bootloader: &Path, kernel: &Path) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
     let u = userland::build()?;
     if std::env::var_os("SEGOS_REUSE_ROOTFS").is_none()
         || !root().join("target/rootfs.img").exists()
@@ -318,11 +338,13 @@ fn boot_files(bootloader: &Path, kernel: &Path) -> Result<[(&'static str, Vec<u8
         root_disk(&u)?;
     }
     let initramfs = userland::initramfs(&u)?;
-    Ok([
+    let mut files = vec![
         ("EFI/BOOT/BOOTX64.EFI", read(bootloader)?),
         ("boot/segkernel", without_debug_info(kernel)?),
         ("boot/initramfs", initramfs),
-    ])
+    ];
+    secureboot::sign(&mut files)?;
+    Ok(files)
 }
 
 /// `target/release-files`: the disc and the update of the same system.
@@ -366,7 +388,7 @@ fn write_update(
 ) -> Result<(), String> {
     let (bootloader, kernel) = build_all(opts, false)?;
     let u = userland::build()?;
-    let boot = [
+    let mut boot = vec![
         ("EFI/BOOT/BOOTX64.EFI", read(&bootloader)?),
         (
             "boot/segkernel",
@@ -374,6 +396,7 @@ fn write_update(
         ),
         ("boot/initramfs", userland::initramfs(&u)?),
     ];
+    secureboot::sign(&mut boot)?;
     let tree = root().join("target/rootfs");
     release::write(&tree, &boot, version, key, level, out)
 }
@@ -555,16 +578,21 @@ fn iso(opts: &Opts) -> Result<PathBuf, String> {
 /// QEMU with the machine every session uses, without disks or devices
 /// but the network card.
 fn qemu_base() -> Command {
-    let mut cmd = Command::new("qemu-system-x86_64");
     let ovmf = std::env::var("OVMF").unwrap_or_else(|_| {
         let known = OVMF_PATHS.iter().find(|p| Path::new(p).exists());
         known.unwrap_or(&OVMF_PATHS[0]).to_string()
     });
     // No PS/2 controller (as on most new PCs): keys and the mouse come
     // through USB.
-    cmd.args(["-M", "q35,i8042=off", "-m", "2G", "-smp", "4", "-no-reboot"])
+    qemu_with(&["-M", "q35,i8042=off", "-bios", &ovmf].map(String::from))
+}
+
+/// [`qemu_base`] with another `firmware` (and board).
+fn qemu_with(firmware: &[String]) -> Command {
+    let mut cmd = Command::new("qemu-system-x86_64");
+    cmd.args(firmware)
+        .args(["-m", "2G", "-smp", "4", "-no-reboot"])
         .args(["-serial", "stdio"])
-        .args(["-bios", &ovmf])
         // A virtio network card on QEMU's user network (NAT; DHCP; the
         // build machine is 10.0.2.2).
         // No option ROM: the firmware would try to boot from the network.
@@ -1818,6 +1846,15 @@ fn shell_session(img: &Path) -> Result<(), String> {
         // Phase 8 demo: Firefox as a Wayland client of weston, showing the
         // test page (red on top, blue below) full screen.
         if firefox {
+            // Draw on, slowly, when weston has asked for no frame in a
+            // while. See below: the pointer does not always bring it back.
+            at = step(
+                "echo 'pref(\"widget.wayland.vsync.keep-firing-at-idle\", true);' >> /opt/firefox/defaults/pref/segos.js; echo IDLE-$((2+4))",
+                "IDLE-6",
+                at,
+                30,
+                &mut child,
+            )?;
             // Without KVM a frame can take longer than the 60th of a second
             // Firefox gives it: it then draws all the time, and what it does
             // when idle (loading the page) never comes. Ask for fewer.

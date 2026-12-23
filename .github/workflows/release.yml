@@ -1,5 +1,7 @@
 # Makes a release: the disc, its checksum and, with the secret
 # SEGOS_UPDATE_KEY, the signed files that installed systems update from.
+# With the secret SEGOS_BOOT_KEY (`cargo xtask boot-key`), it is signed for
+# Secure Boot.
 # Started by hand: Actions > Release > Run workflow.
 name: Release
 
@@ -44,7 +46,13 @@ jobs:
       - name: Build the release
         env:
           KEY: ${{ secrets.SEGOS_UPDATE_KEY }}
+          BOOT_KEY: ${{ secrets.SEGOS_BOOT_KEY }}
         run: |
+          if [ -n "$BOOT_KEY" ]; then
+            (umask 077; printf '%s\n' "$BOOT_KEY" > "$RUNNER_TEMP/boot.key")
+            export SEGOS_BOOT_KEY="$RUNNER_TEMP/boot.key"
+            trap 'rm -f "$SEGOS_BOOT_KEY"' EXIT
+          fi
           if [ -n "$KEY" ]; then
             (umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/update.key")
             SEGOS_UPDATE_KEY="$RUNNER_TEMP/update.key" cargo xtask release

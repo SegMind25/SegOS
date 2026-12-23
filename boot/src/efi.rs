@@ -101,10 +101,36 @@ pub struct SystemTable {
     pub con_out: *mut SimpleTextOutput,
     pub standard_error_handle: Handle,
     pub std_err: *mut SimpleTextOutput,
-    pub runtime_services: *mut c_void,
+    pub runtime_services: *const RuntimeServices,
     pub boot_services: *mut BootServices,
     pub number_of_table_entries: usize,
     pub configuration_table: *const ConfigurationTable,
+}
+
+pub const GLOBAL_VARIABLE_GUID: Guid = Guid {
+    a: 0x8be4df61,
+    b: 0x93ca,
+    c: 0x11d2,
+    d: [0xaa, 0x0d, 0x00, 0xe0, 0x98, 0x03, 0x2b, 0x8c],
+};
+
+/// EFI_RUNTIME_SERVICES up to what segboot calls.
+#[repr(C)]
+pub struct RuntimeServices {
+    pub hdr: TableHeader,
+    pub get_time: usize,
+    pub set_time: usize,
+    pub get_wakeup_time: usize,
+    pub set_wakeup_time: usize,
+    pub set_virtual_address_map: usize,
+    pub convert_pointer: usize,
+    pub get_variable: unsafe extern "efiapi" fn(
+        *const u16,
+        *const Guid,
+        *mut u32,
+        *mut usize,
+        *mut c_void,
+    ) -> Status,
 }
 
 #[repr(C)]

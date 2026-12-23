@@ -8,7 +8,7 @@
 //! for only those parts of the pack.
 
 pub mod apply;
-pub mod ed25519;
+
 pub mod inflate;
 pub mod pack;
 
@@ -76,7 +76,7 @@ pub fn from_hex(s: &str) -> Option<Vec<u8>> {
 }
 
 pub fn hash(data: &[u8]) -> String {
-    to_hex(&segauth::sha512::sha512(data))
+    to_hex(&segsign::sha512::sha512(data))
 }
 
 /// Whether `p` stays below the directory it is joined to.

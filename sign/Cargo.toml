@@ -1,0 +1,11 @@
+[package]
+name = "segsign"
+description = "SHA-512, Ed25519, and the signature SegOS's bootloader asks of the files it loads"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No third-party crates, and no standard library: the bootloader uses it.
+[dependencies]
