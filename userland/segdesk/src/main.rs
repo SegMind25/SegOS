@@ -32,6 +32,7 @@ mod lock;
 mod look;
 mod monitor;
 mod news;
+mod open;
 #[path = "../../../kernel/src/font.rs"]
 mod pixfont;
 mod png;
@@ -71,6 +72,7 @@ fn main() {
         "segmonitor" => Some(monitor::main as _),
         "segsettings" => Some(settings::main as _),
         "segwin" => Some(win::main as _),
+        "segopen" => Some(open::main as _),
         _ => None,
     };
     if let Some(p) = program {

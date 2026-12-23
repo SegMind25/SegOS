@@ -461,31 +461,30 @@ fn init_controller(d: &pci::Device) -> Option<Hda> {
     Some(h)
 }
 
-/// Finds the first HD Audio controller (PCI class 04, subclass 03).
-pub fn init() {
-    for d in pci::devices() {
-        if d.class != 0x04 || d.subclass != 0x03 {
-            continue;
+pub const PCI: pci::Driver = pci::Driver {
+    name: "hda",
+    takes: |d| d.class == 0x04 && d.subclass == 0x03,
+    start: |d| {
+        // The first with a usable codec is the sound card; graphics cards
+        // have one more, for the sound of their screens.
+        if present() {
+            return Ok(());
         }
-        match init_controller(&d) {
-            Some(h) => {
-                crate::info!(
-                    "hda: {:04x}:{:04x} at {:#x}, codec {:08x}, {} DAC(s), {}",
-                    d.vendor,
-                    d.device,
-                    h.base,
-                    h.vendor,
-                    h.dacs,
-                    if h.adc.is_some() {
-                        "records"
-                    } else {
-                        "no input"
-                    }
-                );
-                *HDA.lock() = Some(h);
-                return;
+        let h = init_controller(d).ok_or("no usable codec")?;
+        crate::info!(
+            "hda: {:04x}:{:04x} at {:#x}, codec {:08x}, {} DAC(s), {}",
+            d.vendor,
+            d.device,
+            h.base,
+            h.vendor,
+            h.dacs,
+            if h.adc.is_some() {
+                "records"
+            } else {
+                "no input"
             }
-            None => crate::warn!("hda: {:04x}:{:04x}: no usable codec", d.vendor, d.device),
-        }
-    }
-}
+        );
+        *HDA.lock() = Some(h);
+        Ok(())
+    },
+};

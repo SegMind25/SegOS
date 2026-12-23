@@ -17,6 +17,28 @@ pub mod virtio_gpu;
 pub mod virtio_net;
 pub mod xhci;
 
+/// The drivers of PCI devices, in the order they start: disks first, and
+/// USB's network cards before the others. A new driver needs a line here.
+const DRIVERS: [pci::Driver; 9] = [
+    virtio_blk::PCI,
+    nvme::PCI,
+    ahci::PCI,
+    hda::PCI,
+    xhci::PCI,
+    virtio_gpu::PCI,
+    virtio_net::PCI,
+    e1000::PCI,
+    realtek::PCI,
+];
+
+/// Finds the devices and starts their drivers.
+pub fn start() {
+    pci::init();
+    crate::battery::init();
+    pci::start(&DRIVERS);
+    xhci::look_around();
+}
+
 /// Interrupt vectors of the devices routed through the I/O APIC.
 pub const KEYBOARD_VECTOR: u8 = 0x21;
 pub const SERIAL_VECTOR: u8 = 0x24;

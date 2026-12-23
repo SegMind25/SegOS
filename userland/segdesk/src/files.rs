@@ -235,20 +235,6 @@ pub(crate) fn date(t: SystemTime) -> (i64, i64, i64, i64, i64) {
     )
 }
 
-/// Whether `p` looks like text.
-fn is_text(p: &Path) -> bool {
-    use std::io::Read;
-    let mut b = [0u8; 4096];
-    let n = fs::File::open(p)
-        .and_then(|mut f| f.read(&mut b))
-        .unwrap_or(0);
-    // A character may be cut at the end.
-    match std::str::from_utf8(&b[..n]) {
-        Ok(s) => !s.contains('\0'),
-        Err(e) => e.valid_up_to() + 4 > n && !b[..n].contains(&0),
-    }
-}
-
 impl Files {
     fn go(&mut self, to: PathBuf, remember: bool) {
         if remember && to != self.at {
@@ -322,34 +308,9 @@ impl Files {
         if e.dir {
             return self.go(p, true);
         }
-        // A program in one file, which is downloaded without the
-        // permission to run it.
-        if e.name.to_lowercase().ends_with(".appimage") {
-            use std::os::unix::fs::PermissionsExt;
-            let r = std::fs::metadata(&p).and_then(|m| {
-                let mode = m.permissions().mode();
-                if mode & 0o100 == 0 {
-                    let more = std::fs::Permissions::from_mode(mode | 0o100);
-                    std::fs::set_permissions(&p, more)?;
-                }
-                ui::start(&p, &[])
-            });
-            if let Err(err) = r {
-                let name = e.name.clone();
-                self.say("The program cannot be started", format!("{name}: {err}"));
-            }
-            return;
-        }
-        let program = match kind(&e.name) {
-            Icon::Image => "segview",
-            Icon::Globe => "firefox",
-            Icon::Music if e.name.ends_with(".wav") => "aplay",
-            _ if e.name.to_lowercase().ends_with(".exe") => "segwin",
-            _ if is_text(&p) => "segedit",
-            _ => return self.say("No program opens this file", e.name.clone()),
-        };
-        if let Err(e) = ui::start(program, &[p.as_os_str()]) {
-            self.say("The file cannot be opened", format!("{program}: {e}"));
+        let name = e.name.clone();
+        if let Err(e) = crate::open::open(&p, false) {
+            self.say("This cannot be opened", format!("{name}: {e}"));
         }
     }
 

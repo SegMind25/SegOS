@@ -41,8 +41,5 @@ pub fn netlink_socket(ty: u32, protocol: u32) -> KResult<Arc<dyn Socket>> {
 
 /// Brings networking up: `lo`, the cards the drivers found, DHCP.
 pub fn init() {
-    crate::drivers::virtio_net::init();
-    crate::drivers::e1000::init();
-    crate::drivers::realtek::init();
     iface::init();
 }

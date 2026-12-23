@@ -682,7 +682,8 @@ pub fn self_test() {
 #[cfg(feature = "ktest")]
 pub fn both_protocols() {
     super::pci::init();
-    xhci::init();
+    super::pci::start(&[xhci::PCI]);
+    xhci::look_around();
     let has = |p| {
         CARDS
             .lock()

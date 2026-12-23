@@ -694,25 +694,20 @@ fn place(x: i32, y: i32) -> (u32, u32, u32, u32) {
     )
 }
 
-/// Finds a virtio-gpu device, initialises its control queue and registers
-/// it as the scanout backend in `drm.rs`. Does nothing if there is none.
-pub fn init() {
-    for d in pci::devices() {
-        if d.vendor != VENDOR || !DEVICE_IDS.contains(&d.device) {
-            continue;
-        }
-        if d.device == 0x1001 && d.addr.read16(0x2e) != SUBSYSTEM_GPU {
-            continue;
-        }
-        match setup(&d) {
-            Ok(gpu) => {
-                crate::info!("virtio-gpu: {}x{} scanout", gpu.width(), gpu.height());
-                crate::drm::register_gpu(gpu);
-            }
-            Err(e) => crate::warn!("virtio-gpu at {:?}: {e}", d.addr),
-        }
-    }
-}
+pub const PCI: pci::Driver = pci::Driver {
+    name: "virtio-gpu",
+    takes: |d| {
+        d.vendor == VENDOR
+            && DEVICE_IDS.contains(&d.device)
+            && (d.device != 0x1001 || d.addr.read16(0x2e) == SUBSYSTEM_GPU)
+    },
+    start: |d| {
+        let gpu = setup(d)?;
+        crate::info!("virtio-gpu: {}x{} scanout", gpu.width(), gpu.height());
+        crate::drm::register_gpu(gpu);
+        Ok(())
+    },
+};
 
 impl Gpu {
     pub(crate) fn width(&self) -> u32 {

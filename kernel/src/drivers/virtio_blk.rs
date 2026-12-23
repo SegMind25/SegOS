@@ -400,21 +400,13 @@ fn setup(d: &pci::Device) -> Result<VirtioBlk, &'static str> {
     })
 }
 
-/// Finds every virtio block device and registers it.
-pub fn init() {
-    for d in pci::devices() {
-        if d.vendor != VENDOR || !DEVICE_IDS.contains(&d.device) {
-            continue;
-        }
-        // Transitional devices are block devices only if their subsystem says so.
-        if d.device == 0x1001 || d.addr.read16(0x2e) == 2 || d.device == 0x1042 {
-            match setup(&d) {
-                Ok(dev) => {
-                    let minor = (dev.rdev & 0xff) as u32;
-                    block::register_disk(Arc::new(dev), MAJOR, minor);
-                }
-                Err(e) => crate::warn!("virtio-blk at {:?}: {e}", d.addr),
-            }
-        }
-    }
-}
+pub const PCI: pci::Driver = pci::Driver {
+    name: "virtio-blk",
+    takes: |d| d.vendor == VENDOR && DEVICE_IDS.contains(&d.device),
+    start: |d| {
+        let dev = setup(d)?;
+        let minor = (dev.rdev & 0xff) as u32;
+        block::register_disk(Arc::new(dev), MAJOR, minor);
+        Ok(())
+    },
+};

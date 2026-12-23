@@ -349,6 +349,9 @@ machine is the build machine: `cargo xtask test` starts a Python HTTPS
 server and an unprivileged sshd there, which SegOS reaches through QEMU's
 user network (10.0.2.2, `segos-host` in `/etc/hosts`).
 
+- **The drivers' list** (`drivers/mod.rs`): a PCI driver is a value that says
+  which devices it takes and how one starts. What none takes is told at
+  start-up: `dmesg | grep "no driver"`.
 - **virtio-net** (`drivers/virtio_net.rs`): receive and transmit
   virtqueues, a page per frame, no offloads; received frames raise MSI-X.
 - **Realtek's wired cards** (`drivers/realtek.rs`): RTL8168, 8111, 8101
@@ -905,3 +908,10 @@ The demo: Firefox and Chromium run on the Wayland desktop.
     interpreter of our own, checked against ACPICA's, for
     `/sys/class/power_supply` and the panel. `_INI` methods are not run, and
     nobody listens to `Notify`: the charge is read every ten seconds.
+15. **Opening anything** (`userland/segdesk/src/open/`, done): `segopen` and
+    the Files window go by a file's content; foreign packages are repacked,
+    and what they need is found through pacman's lists of files.
+16. **Wi-Fi** (`wifi/`; the part all cards share is done, no card's driver
+    yet): scanning, open and WPA2 networks, CCMP, group keys. Checked
+    against the standards' examples and an access point made for the test. A
+    driver implements `Radio`: tune, send, receive.

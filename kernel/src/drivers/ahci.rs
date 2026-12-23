@@ -700,15 +700,8 @@ fn setup(d: &pci::Device) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Finds every AHCI controller and registers its SATA disks.
-pub fn init() {
-    for d in pci::devices() {
-        if d.class == 0x01
-            && d.subclass == 0x06
-            && d.prog_if == 0x01
-            && let Err(e) = setup(&d)
-        {
-            crate::warn!("ahci at {:?}: {e}", d.addr);
-        }
-    }
-}
+pub const PCI: pci::Driver = pci::Driver {
+    name: "ahci",
+    takes: |d| d.kind() == (0x01, 0x06, 0x01),
+    start: setup,
+};

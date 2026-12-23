@@ -139,14 +139,7 @@ fn kernel_init(boot: &'static BootInfo) {
         hal::percpu::count(),
         mm::frame::free_count() * mm::PAGE_SIZE / (1024 * 1024)
     );
-    drivers::pci::init();
-    battery::init();
-    drivers::virtio_blk::init();
-    drivers::nvme::init();
-    drivers::ahci::init();
-    drivers::hda::init();
-    drivers::xhci::init();
-    drivers::virtio_gpu::init();
+    drivers::start();
     sound::populate(&fs::dev_dir());
     net::init();
     block::start_flusher();

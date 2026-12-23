@@ -254,19 +254,14 @@ fn setup(d: &pci::Device) -> Result<VirtioNet, &'static str> {
     })
 }
 
-/// Finds virtio network cards and gives them to the network stack.
-pub fn init() {
-    for d in pci::devices() {
-        let net = d.vendor == VENDOR
-            && (d.device == 0x1041 || (d.device == 0x1000 && d.addr.read16(0x2e) == 1));
-        if !net {
-            continue;
-        }
-        match setup(&d) {
-            Ok(dev) => {
-                crate::net::iface::add_ethernet(Arc::new(dev));
-            }
-            Err(e) => crate::warn!("virtio-net at {:?}: {e}", d.addr),
-        }
-    }
-}
+pub const PCI: pci::Driver = pci::Driver {
+    name: "virtio-net",
+    takes: |d| {
+        d.vendor == VENDOR
+            && (d.device == 0x1041 || (d.device == 0x1000 && d.addr.read16(0x2e) == 1))
+    },
+    start: |d| {
+        crate::net::iface::add_ethernet(Arc::new(setup(d)?));
+        Ok(())
+    },
+};

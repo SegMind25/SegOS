@@ -450,20 +450,12 @@ fn setup(d: &pci::Device, family: Family) -> Result<E1000, &'static str> {
     })
 }
 
-/// Finds Intel's network cards and gives them to the network stack.
-pub fn init() {
-    for d in pci::devices() {
-        if d.vendor != INTEL || d.class != 2 {
-            continue;
-        }
-        let Some(family) = family(d.device) else {
-            continue;
-        };
-        match setup(&d, family) {
-            Ok(dev) => {
-                crate::net::iface::add_ethernet(Arc::new(dev));
-            }
-            Err(e) => crate::warn!("e1000 {:04x} at {:?}: {e}", d.device, d.addr),
-        }
-    }
-}
+pub const PCI: pci::Driver = pci::Driver {
+    name: "e1000",
+    takes: |d| d.vendor == INTEL && d.class == 2 && family(d.device).is_some(),
+    start: |d| {
+        let family = family(d.device).ok_or("not one of these")?;
+        crate::net::iface::add_ethernet(Arc::new(setup(d, family)?));
+        Ok(())
+    },
+};

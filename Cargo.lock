@@ -4,22 +4,22 @@ version = 4
 
 [[package]]
 name = "aml"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "bootinfo"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "segauth"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "segsign",
 ]
 
 [[package]]
 name = "segboot"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "bootinfo",
  "segsign",
@@ -27,7 +27,7 @@ dependencies = [
 
 [[package]]
 name = "segdesk"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "segauth",
  "segupdate",
@@ -35,7 +35,7 @@ dependencies = [
 
 [[package]]
 name = "segkernel"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "aml",
  "bootinfo",
@@ -43,11 +43,11 @@ dependencies = [
 
 [[package]]
 name = "segsign"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "segupdate"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "segauth",
  "segsign",
@@ -55,15 +55,15 @@ dependencies = [
 
 [[package]]
 name = "wifi"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "wintest"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "xtask"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "segsign",
  "segupdate",

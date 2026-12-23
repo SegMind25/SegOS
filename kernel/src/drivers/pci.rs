@@ -75,7 +75,38 @@ pub enum Bar {
     Io { port: u16, size: u32 },
 }
 
+/// A driver of PCI devices: which it takes, and how it starts one. All of
+/// them are in `drivers::DRIVERS`.
+pub struct Driver {
+    pub name: &'static str,
+    pub takes: fn(&Device) -> bool,
+    pub start: fn(&Device) -> Result<(), &'static str>,
+}
+
 impl Device {
+    /// Class, subclass and programming interface: what a standard says how
+    /// to drive has no need of the maker's numbers.
+    pub fn kind(&self) -> (u8, u8, u8) {
+        (self.class, self.subclass, self.prog_if)
+    }
+
+    /// What it is for, if somebody would miss it without a driver.
+    fn missed(&self) -> Option<&'static str> {
+        Some(match (self.class, self.subclass) {
+            (0x01, _) => "disks",
+            (0x02, 0x80) | (0x0d, 0x20..=0x21) => "Wi-Fi",
+            (0x02, _) => "network",
+            (0x03, _) => "graphics (the screen works through the firmware)",
+            (0x04, _) => "sound or video",
+            (0x08, 0x05) => "memory cards",
+            (0x0c, 0x03) => "USB",
+            (0x0d, _) => "radio",
+            (0x10, _) => return None,
+            (0xff, _) => "something its maker did not say",
+            _ => return None,
+        })
+    }
+
     /// Lets the device read and write memory (DMA) and decode its BARs.
     pub fn enable(&self) {
         let cmd = self.addr.read16(0x04);
@@ -195,6 +226,30 @@ pub fn init() {
     }
     crate::info!("pci: {} functions", found.len());
     *DEVICES.lock() = found;
+}
+
+/// Starts the drivers, in their order, and tells what has none.
+pub fn start(drivers: &[Driver]) {
+    let devices = devices();
+    for driver in drivers {
+        for d in devices.iter().filter(|d| (driver.takes)(d)) {
+            if let Err(e) = (driver.start)(d) {
+                crate::warn!(
+                    "{} {:04x}:{:04x} at {:?}: {e}",
+                    driver.name,
+                    d.vendor,
+                    d.device,
+                    d.addr
+                );
+            }
+        }
+    }
+    let taken = |d: &Device| drivers.iter().any(|driver| (driver.takes)(d));
+    for d in devices.iter().filter(|d| !taken(d)) {
+        if let Some(what) = d.missed() {
+            crate::info!("no driver for {:04x}:{:04x}: {what}", d.vendor, d.device);
+        }
+    }
 }
 
 pub fn devices() -> Vec<Device> {

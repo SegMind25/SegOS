@@ -570,15 +570,8 @@ fn setup(d: &pci::Device) -> Result<(), &'static str> {
     Ok(())
 }
 
-/// Finds every NVMe controller and registers its namespaces.
-pub fn init() {
-    for d in pci::devices() {
-        if d.class == 0x01
-            && d.subclass == 0x08
-            && d.prog_if == 0x02
-            && let Err(e) = setup(&d)
-        {
-            crate::warn!("nvme at {:?}: {e}", d.addr);
-        }
-    }
-}
+pub const PCI: pci::Driver = pci::Driver {
+    name: "nvme",
+    takes: |d| d.kind() == (0x01, 0x08, 0x02),
+    start: setup,
+};

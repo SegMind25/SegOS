@@ -411,23 +411,19 @@ fn setup(d: &pci::Device) -> Result<Realtek, &'static str> {
     })
 }
 
-/// Finds Realtek's network cards and gives them to the network stack.
-pub fn init() {
-    for d in pci::devices() {
-        let ours = match (d.vendor, d.device) {
-            // (Older 8139s have the same number and no such rings.)
-            (REALTEK, 0x8139) => d.addr.read8(0x08) >= 0x20,
-            (REALTEK, 0x8136 | 0x8161 | 0x8162 | 0x8167 | 0x8168 | 0x8169) => true,
-            _ => false,
-        };
-        if !ours || d.class != 2 {
-            continue;
-        }
-        match setup(&d) {
-            Ok(dev) => {
-                crate::net::iface::add_ethernet(Arc::new(dev));
+pub const PCI: pci::Driver = pci::Driver {
+    name: "realtek",
+    takes: |d| {
+        d.class == 2
+            && match (d.vendor, d.device) {
+                // (Older 8139s have the same number and no such rings.)
+                (REALTEK, 0x8139) => d.addr.read8(0x08) >= 0x20,
+                (REALTEK, 0x8136 | 0x8161 | 0x8162 | 0x8167 | 0x8168 | 0x8169) => true,
+                _ => false,
             }
-            Err(e) => crate::warn!("realtek {:04x} at {:?}: {e}", d.device, d.addr),
-        }
-    }
-}
+    },
+    start: |d| {
+        crate::net::iface::add_ethernet(Arc::new(setup(d)?));
+        Ok(())
+    },
+};

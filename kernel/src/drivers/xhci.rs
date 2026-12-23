@@ -24,7 +24,7 @@ use super::hid::Pointer;
 use super::pci::{self, Bar};
 use super::usb_net::{self, Link};
 use crate::mm::{frame, paging, phys_to_virt};
-use crate::sync::Mutex;
+use crate::sync::{Mutex, SpinLock};
 use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
@@ -1465,23 +1465,23 @@ fn settle() {
     usb_net::settle();
 }
 
-/// Sets up the xHCI controllers (PCI class 0C, subclass 03, 0x30) and the
-/// devices on them.
-pub fn init() {
-    let mut all = Vec::new();
-    for d in pci::devices() {
-        if d.class != 0x0c || d.subclass != 0x03 || d.prog_if != 0x30 {
-            continue;
-        }
-        match init_controller(&d) {
-            Some(x) => all.push((d, x)),
-            None => crate::warn!(
-                "usb: {:04x}:{:04x}: the controller did not start",
-                d.vendor,
-                d.device
-            ),
-        }
-    }
+/// Controllers that are started, until [`look_around`].
+static STARTED: SpinLock<Vec<(pci::Device, Arc<Mutex<Xhci>>)>> = SpinLock::new(Vec::new());
+
+pub const PCI: pci::Driver = pci::Driver {
+    name: "xhci",
+    takes: |d| d.kind() == (0x0c, 0x03, 0x30),
+    start: |d| {
+        let x = init_controller(d).ok_or("the controller did not start")?;
+        STARTED.lock().push((d.clone(), x));
+        Ok(())
+    },
+};
+
+/// Finds what is plugged into the controllers, once all are started: their
+/// ports take a moment to notice.
+pub fn look_around() {
+    let all = core::mem::take(&mut *STARTED.lock());
     if all.is_empty() {
         return;
     }

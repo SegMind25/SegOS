@@ -72,23 +72,35 @@ are Artix's. `artix` alone opens a shell in there. Background services
 what you install is in memory (have 2 GB or more) and gone when the computer
 goes off.
 
-### `.deb` files, the AUR and AppImages
+### Opening any app: `.deb`, `.rpm`, AppImage, `.exe`
 
-They work in the Terminal as on Arch. The tools that make packages are
-Artix's, so install them first:
+Double-click the file, or in the Terminal:
 
 ```bash
-sudo pacman -S binutils fakeroot pkgfile namcap make gcc git
+segopen FILE
 ```
 
-`artix` opens a shell in which `makepkg -si` builds a package of the AUR,
-run as yourself. A `.deb` file is turned into a package of pacman's (what
-`debtap` from the AUR does) and installed with `sudo pacman -U FILE`;
-Debian's `hello`, `galculator` and `x11-apps` were tried that way. Files in
-`/home` are seen from there.
+SegOS looks at what the file is, not at its name. Programs of Linux and
+Windows and AppImages start; documents open with an installed program that
+says it can; a `.deb` or `.rpm` is turned into a package of pacman's and
+installed. What it needs is worked out from the libraries its programs load,
+and comes from Artix. Debian's `galculator` was tried; an `.rpm` and a real
+AppImage were not yet. The scripts in such packages are not run, so programs
+that set up services with them may miss something. For what cannot run (32-bit
+Windows programs, .NET, MSI) it says why.
 
-An AppImage starts from the Files window or by its name in the Terminal.
-SegOS has no FUSE, so it unpacks itself each time it starts.
+An AppImage unpacks itself each time it starts, as SegOS has no FUSE.
+
+### The AUR
+
+As on Arch, with Artix's tools:
+
+```bash
+sudo pacman -S binutils fakeroot make gcc git
+```
+
+`artix` opens a shell in which `makepkg -si` builds a package, run as
+yourself. Files in `/home` are seen from there.
 
 ### Steam
 
@@ -102,11 +114,11 @@ expect only simple games to be fast enough.
 
 ### Discord
 
-Its `.deb` turned into a package runs, up to the sign-in window (nobody has
-signed in yet). It needs these; `pulseaudio` is for voice:
+Open its `.deb`. It ran up to the sign-in window; nobody has signed in yet.
+Voice needs a sound server too:
 
 ```bash
-sudo pacman -S gtk3 nss alsa-lib libnotify libxss libxtst libatomic pulseaudio
+sudo pacman -S pulseaudio
 ```
 
 ### Windows programs

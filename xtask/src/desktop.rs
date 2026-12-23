@@ -85,6 +85,7 @@ pub fn add(tree: &Path) -> Result<(), String> {
         "segmonitor",
         "segsettings",
         "segwin",
+        "segopen",
         "seginstall",
         "segos-gamemode",
         "segos-theme",
