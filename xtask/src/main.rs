@@ -647,16 +647,20 @@ fn qemu(img: &Path) -> Command {
             .args(["-device", "usb-hub,bus=xhci.0,port=3,id=uhub"])
             .args(["-device", "usb-storage,bus=xhci.0,port=3.2,drive=stick"]);
     }
-    // Usable KVM only: CI runners often have /dev/kvm without permission.
-    if std::fs::OpenOptions::new()
+    if have_kvm() {
+        cmd.args(["-enable-kvm", "-cpu", "host"]);
+    }
+    cmd
+}
+
+/// Whether KVM can be used (CI runners often have /dev/kvm without
+/// permission).
+fn have_kvm() -> bool {
+    std::fs::OpenOptions::new()
         .read(true)
         .write(true)
         .open("/dev/kvm")
         .is_ok()
-    {
-        cmd.args(["-enable-kvm", "-cpu", "host"]);
-    }
-    cmd
 }
 
 fn qmp_socket() -> PathBuf {
@@ -1293,7 +1297,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ("echo SEGOS-$((6 * 7))-OK", "SEGOS-42-OK"),
         (
             "ls /tests | grep expected | wc -l | sed 's/^/COUNT=/'",
-            "COUNT=22",
+            "COUNT=23",
         ),
         ("hello | tr a-z A-Z", "HELLO, WORLD!"),
         ("cat /proc/self/comm | tr a-z A-Z", "CAT"),
@@ -1791,6 +1795,18 @@ fn shell_session(img: &Path) -> Result<(), String> {
         // Phase 8 demo: Firefox as a Wayland client of weston, showing the
         // test page (red on top, blue below) full screen.
         if firefox {
+            // Without KVM a frame can take longer than the 60th of a second
+            // Firefox gives it: it then draws all the time, and what it does
+            // when idle (loading the page) never comes. Ask for fewer.
+            if !have_kvm() {
+                at = step(
+                    "echo 'pref(\"layout.frame_rate\", 5);' >> /opt/firefox/defaults/pref/segos.js; echo RATE-$((2+3))",
+                    "RATE-5",
+                    at,
+                    30,
+                    &mut child,
+                )?;
+            }
             at = step(
                 &format!(
                     "XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=$W MOZ_ENABLE_WAYLAND=1 HOME=/root MOZ_CRASHREPORTER_DISABLE=1 MOZ_DISABLE_AUTO_SAFE_MODE=1 {}firefox --kiosk file://{}/page.html > /tmp/ffw.log 2>&1 & FF=$!; echo FIREFOX-$((2+2))",

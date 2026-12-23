@@ -337,6 +337,8 @@ impl Socket for TcpSocket {
             TState::Conn { .. } => return Err(Errno::EINVAL),
         };
         *st = TState::Listen(tcp::listen(local, backlog as usize));
+        drop(st);
+        crate::fs::poll_notify();
         Ok(())
     }
 
@@ -399,6 +401,8 @@ impl Socket for TcpSocket {
             reported: !nonblock,
         };
         drop(st);
+        // Who polls it already has another key to wait for.
+        crate::fs::poll_notify();
         if nonblock {
             return Err(Errno::EINPROGRESS);
         }
@@ -520,7 +524,17 @@ impl Socket for TcpSocket {
     }
 
     fn poll_generation(&self) -> u64 {
-        tcp::GENERATION.load(Ordering::Relaxed)
+        match &*self.st.lock() {
+            TState::Conn { t, .. } | TState::Listen(t) => t.generation.load(Ordering::Acquire),
+            _ => 0,
+        }
+    }
+
+    fn poll_keys(&self) -> u64 {
+        match &*self.st.lock() {
+            TState::Conn { t, .. } | TState::Listen(t) => t.keys,
+            _ => crate::fs::POLL_ANY,
+        }
     }
 
     fn bytes_ready(&self) -> usize {

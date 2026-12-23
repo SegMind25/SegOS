@@ -154,15 +154,14 @@ pub fn epoll_wait(
         .map(crate::time::wake_at);
     let timed_out = || deadline.is_some_and(|d| crate::time::monotonic_ns() >= d);
     let ready = loop {
-        let seen = fs::POLL_EVENTS.load(Ordering::Acquire);
+        let seen = fs::PollSeen::new();
+        let keys = ep.poll_keys();
         let ready = ep.collect(max as usize);
         if !ready.is_empty() || timed_out() {
             break ready;
         }
         // epoll_wait is never restarted after a handler (Linux).
-        fs::POLL_WAIT
-            .wait_interruptible(|| fs::POLL_EVENTS.load(Ordering::Acquire) != seen || timed_out())
-            .map_err(|_| Errno::EINTR)?;
+        seen.wait(keys, timed_out).map_err(|_| Errno::EINTR)?;
     };
     let mut out = Vec::with_capacity(ready.len() * 12);
     for (ev, data) in &ready {

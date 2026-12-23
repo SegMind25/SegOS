@@ -134,13 +134,27 @@ pub struct Conn {
 pub struct Tcb {
     pub c: SpinLock<Conn>,
     pub wait: WaitQueue,
+    /// Bumped on every readiness change.
+    pub generation: AtomicU64,
+    /// Its pollers' key.
+    pub keys: u64,
+}
+
+impl Tcb {
+    fn new(c: Conn) -> Arc<Tcb> {
+        Arc::new(Tcb {
+            c: SpinLock::new(c),
+            wait: WaitQueue::new(),
+            generation: AtomicU64::new(1),
+            keys: crate::fs::poll_key(crate::fs::new_ino()),
+        })
+    }
 }
 
 type Key = (Ip, u16, Ip, u16);
 
 static CONNS: SpinLock<BTreeMap<Key, Arc<Tcb>>> = SpinLock::new(BTreeMap::new());
 static LISTENERS: SpinLock<Vec<Arc<Tcb>>> = SpinLock::new(Vec::new());
-pub static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn now_ms() -> u64 {
     crate::time::monotonic_ns() / MS
@@ -160,9 +174,9 @@ fn random_u32() -> u32 {
 }
 
 fn changed(t: &Tcb) {
-    GENERATION.fetch_add(1, Ordering::Relaxed);
+    t.generation.fetch_add(1, Ordering::Release);
     t.wait.wake_all();
-    crate::fs::poll_notify();
+    crate::fs::poll_notify_keys(t.keys);
 }
 
 impl Conn {
@@ -698,10 +712,7 @@ pub fn in_use(local: Endpoint, remote: Endpoint) -> bool {
 /// Starts connecting `local` to `remote` (sends the SYN).
 pub fn connect(local: Endpoint, remote: Endpoint) -> KResult<Arc<Tcb>> {
     let key = (local.0, local.1, remote.0, remote.1);
-    let t = Arc::new(Tcb {
-        c: SpinLock::new(Conn::new(local, remote, State::SynSent)),
-        wait: WaitQueue::new(),
-    });
+    let t = Tcb::new(Conn::new(local, remote, State::SynSent));
     {
         let mut conns = CONNS.lock();
         if conns.contains_key(&key) {
@@ -720,10 +731,7 @@ pub fn connect(local: Endpoint, remote: Endpoint) -> KResult<Arc<Tcb>> {
 pub fn listen(local: Endpoint, backlog: usize) -> Arc<Tcb> {
     let mut c = Conn::new(local, (0, 0), State::Listen);
     c.backlog_max = backlog.max(1);
-    let t = Arc::new(Tcb {
-        c: SpinLock::new(c),
-        wait: WaitQueue::new(),
-    });
+    let t = Tcb::new(c);
     LISTENERS.lock().push(t.clone());
     t
 }
@@ -1108,10 +1116,7 @@ pub fn input(src: Ip, dst: Ip, body: &[u8]) {
         c.emit(iss, SYN | ACK, &[]);
         c.advance(1);
         drop(lc);
-        let t = Arc::new(Tcb {
-            c: SpinLock::new(c),
-            wait: WaitQueue::new(),
-        });
+        let t = Tcb::new(c);
         CONNS.lock().insert((dst, dport, src, sport), t);
         return;
     }

@@ -123,16 +123,34 @@ pub fn monotonic_ns() -> u64 {
     }
 }
 
+/// The TSC's frequency, its value at the start of the clocks, and Unix
+/// time (ns) then.
+pub fn calibration() -> (u64, u64, u64) {
+    (
+        TSC_HZ.load(Ordering::Relaxed),
+        TSC_BOOT.load(Ordering::Relaxed),
+        REALTIME_BOOT.load(Ordering::Relaxed) * NS_PER_SEC,
+    )
+}
+
 /// Stops the monotonic clock, for a suspend.
 pub fn freeze() {
+    if let Some(d) = crate::vdso::data() {
+        d.frozen.store(1, Ordering::SeqCst);
+    }
     FROZEN_AT.store(monotonic_ns().max(1), Ordering::Release);
 }
 
 /// Lets it go on from where it stopped.
 pub fn thaw() {
     let at = FROZEN_AT.load(Ordering::Relaxed);
-    SLEPT.store(boot_ns().saturating_sub(at), Ordering::Release);
+    let slept = boot_ns().saturating_sub(at);
+    SLEPT.store(slept, Ordering::Release);
     FROZEN_AT.store(0, Ordering::Release);
+    if let Some(d) = crate::vdso::data() {
+        d.slept.store(slept, Ordering::SeqCst);
+        d.frozen.store(0, Ordering::SeqCst);
+    }
 }
 
 /// Nanoseconds since the clock was calibrated, the time suspended too.

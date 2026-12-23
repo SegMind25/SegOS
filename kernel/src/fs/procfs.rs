@@ -7,6 +7,7 @@
 
 use super::{FileType, Inode, path_of};
 use crate::abi::{Errno, KResult};
+use crate::mm::vm::StartInfo;
 use crate::proc::ns::{Ids, PidNs, UserNs};
 use crate::proc::{self, Process, RunState};
 use crate::task::Task;
@@ -50,6 +51,7 @@ type Gen = Box<dyn Fn() -> Vec<u8> + Send + Sync>;
 /// A read-only file whose contents `gen` produces.
 struct GenFile {
     ino: u64,
+    perm: u32,
     generate: Gen,
     parent: Weak<dyn Inode>,
 }
@@ -65,7 +67,7 @@ impl Inode for GenFile {
         super::DEV_PROC
     }
     fn perm(&self) -> u32 {
-        0o444
+        self.perm
     }
     fn owner(&self) -> (u32, u32) {
         owner_of(self.ino())
@@ -344,6 +346,7 @@ fn file(
 ) -> Arc<dyn Inode> {
     Arc::new(GenFile {
         ino,
+        perm: 0o444,
         generate: Box::new(move || generate().into_bytes()),
         parent: Arc::downgrade(parent),
     })
@@ -829,10 +832,23 @@ fn state_char(p: &Process, t: Option<Arc<Task>>) -> char {
     }
 }
 
-/// `stat` of a process: `t` is its main thread, or the one asked about.
+/// `stat` of a process, whose main thread is `t`.
 fn pid_stat(p: &Process, t: Option<Arc<Task>>, ns: &PidNs) -> String {
+    stat_line(p, t, p.cpu_time_ns(), ns)
+}
+
+/// `stat` of the thread `t` of `p`: with the time that it alone has run.
+fn thread_stat(p: &Process, t: Option<Arc<Task>>, ns: &PidNs) -> String {
+    let ran = t
+        .as_ref()
+        .and_then(|t| t.user().map(|u| u.cpu_time_ns()))
+        .unwrap_or(0);
+    stat_line(p, t, ran, ns)
+}
+
+fn stat_line(p: &Process, t: Option<Arc<Task>>, ran_ns: u64, ns: &PidNs) -> String {
     let start = p.start_ns / 10_000_000;
-    let utime = p.cpu_time_ns() / 10_000_000;
+    let utime = ran_ns / 10_000_000;
     let tty = p.ctty.lock().as_ref().map_or(0, |t| t.rdev());
     let vsize: u64 = p
         .thread()
@@ -936,7 +952,11 @@ fn pid_maps(p: &Process) -> String {
             ),
             (None, Kind::Heap) => (0, 0, "[heap]".into()),
             (None, Kind::Stack) => (0, 0, "[stack]".into()),
-            _ => (0, 0, String::new()),
+            _ => (
+                0,
+                0,
+                v.path.as_deref().map(String::from).unwrap_or_default(),
+            ),
         };
         let line = format!(
             "{:08x}-{:08x} {}{}{}{} {off:08x} 00:00 {ino}",
@@ -1017,6 +1037,14 @@ fn pid_dir(pid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> 
                 )
             ),
             (
+                "environ".into(),
+                start_file(pid, ino_of(pid, 0x2e), me, |s| s.environ)
+            ),
+            (
+                "auxv".into(),
+                start_file(pid, ino_of(pid, 0x2f), me, |s| s.auxv)
+            ),
+            (
                 "comm".into(),
                 file(
                     ino_of(pid, 5),
@@ -1072,6 +1100,40 @@ fn pid_dir(pid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> 
     })
 }
 
+/// What the program found on its stack at the start, as it is now: for
+/// its owner, and who may trace it.
+fn start_file(
+    pid: u32,
+    ino: u64,
+    parent: &Arc<dyn Inode>,
+    which: fn(StartInfo) -> core::ops::Range<u64>,
+) -> Arc<dyn Inode> {
+    Arc::new(GenFile {
+        ino,
+        perm: 0o400,
+        generate: Box::new(move || {
+            let me = crate::task::current();
+            let mm = process(pid)
+                .ok()
+                .filter(|p| {
+                    me.user()
+                        .is_some_and(|u| crate::proc::ptrace::may_trace(u, p))
+                })
+                .and_then(|p| p.thread().and_then(|t| t.user().and_then(|u| u.try_mm())));
+            let Some(mm) = mm else {
+                return Vec::new();
+            };
+            let at = which(mm.start_info());
+            let mut data = alloc::vec![0; (at.end - at.start) as usize];
+            match mm.copy_from(at.start, &mut data) {
+                Ok(()) => data,
+                Err(_) => Vec::new(),
+            }
+        }),
+        parent: Arc::downgrade(parent),
+    })
+}
+
 /// The tids of `p`'s live threads.
 fn tids(p: &Process) -> Vec<u32> {
     p.threads()
@@ -1121,7 +1183,7 @@ fn thread_dir(pid: u32, tid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Ar
             (
                 "stat".into(),
                 file(ino_of(tid, 11), me, move || alive()
-                    .map(|p| replace_pid(pid_stat(&p, thread(), &ns1)))
+                    .map(|p| replace_pid(thread_stat(&p, thread(), &ns1)))
                     .unwrap_or_default())
             ),
             (

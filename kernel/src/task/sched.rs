@@ -274,12 +274,7 @@ pub fn schedule() {
         cpu.kernel_ns.fetch_add(ran, Ordering::Relaxed);
     }
     if let Some(u) = cur.user() {
-        let start = u.run_start_ns.swap(0, Ordering::Relaxed);
-        if start != 0 {
-            let used = now.saturating_sub(start);
-            u.cpu_ns.fetch_add(used, Ordering::Relaxed);
-            u.process.cpu_ns.fetch_add(used, Ordering::Relaxed);
-        }
+        u.end_slice(now);
     }
 
     let next = {

@@ -8,11 +8,14 @@
 //!
 //! epoll keeps no callbacks on the files it watches: `epoll_wait` asks
 //! each watched file's `poll` (an epoll in an epoll asks its own list), and
-//! sleeps on the global poll notification. Edge-triggered entries report
+//! sleeps until one with a watched file's key changes. Edge-triggered entries report
 //! when readiness appears or when the file's [`Inode::poll_generation`]
 //! moved since the last report.
 
-use super::{File, FileType, Inode, POLL_EVENTS, POLL_WAIT, new_ino, poll, poll_notify};
+use super::{
+    File, FileType, Inode, POLL_ANY, PollSeen, new_ino, poll, poll_key, poll_notify,
+    poll_notify_keys,
+};
 use crate::abi::{Errno, KResult};
 use crate::sync::{Once, SpinLock};
 use crate::task::wait::WaitQueue;
@@ -88,7 +91,7 @@ impl EventFd {
     fn changed(&self) {
         self.generation.fetch_add(1, Ordering::Release);
         self.wait.wake_all();
-        poll_notify();
+        poll_notify_keys(poll_key(self.ino));
     }
 }
 
@@ -161,6 +164,10 @@ impl Inode for EventFd {
     fn poll_generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
+
+    fn poll_keys(&self) -> u64 {
+        poll_key(self.ino)
+    }
 }
 
 // ---------------------------------------------------------------- timerfd
@@ -178,17 +185,18 @@ struct TimerState {
     interval: u64,
     /// Expirations not yet read.
     expirations: u64,
+    /// There were some that its pollers have not been told of.
+    news: bool,
 }
 
 impl TimerState {
-    /// Counts the expirations up to `now`. Returns whether there were new
-    /// ones.
-    fn update(&mut self, now: u64) -> bool {
+    /// Counts the expirations up to `now`.
+    fn update(&mut self, now: u64) {
         let Some(d) = self.next else {
-            return false;
+            return;
         };
         if now < d {
-            return false;
+            return;
         }
         match (now - d).checked_div(self.interval) {
             Some(q) => {
@@ -201,7 +209,7 @@ impl TimerState {
                 self.next = None;
             }
         }
-        true
+        self.news = true;
     }
 }
 
@@ -236,7 +244,8 @@ fn timer_daemon() {
             for w in timers.iter() {
                 let Some(t) = w.upgrade() else { continue };
                 let mut st = t.state.lock();
-                if st.update(now) {
+                st.update(now);
+                if core::mem::take(&mut st.news) {
                     fired.push(t.clone());
                 }
                 if let Some(d) = st.next {
@@ -296,7 +305,7 @@ impl TimerFd {
     fn changed(&self) {
         self.generation.fetch_add(1, Ordering::Release);
         self.wait.wake_all();
-        poll_notify();
+        poll_notify_keys(poll_key(self.ino));
     }
 
     /// The time left and the interval.
@@ -383,6 +392,10 @@ impl Inode for TimerFd {
     fn poll_generation(&self) -> u64 {
         self.generation.load(Ordering::Acquire)
     }
+
+    fn poll_keys(&self) -> u64 {
+        poll_key(self.ino)
+    }
 }
 
 /// A timespec pair (struct itimerspec) as (interval ns, value ns).
@@ -452,11 +465,7 @@ impl Inode for SignalFd {
             if nonblock {
                 return Err(Errno::EAGAIN);
             }
-            let seen = POLL_EVENTS.load(Ordering::Acquire);
-            POLL_WAIT.wait_interruptible(|| {
-                POLL_EVENTS.load(Ordering::Acquire) != seen
-                    || u.pending_signals() & self.mask() != 0
-            })?;
+            PollSeen::new().wait(POLL_ANY, || u.pending_signals() & self.mask() != 0)?;
         }
     }
 
@@ -615,8 +624,8 @@ impl Epoll {
             _ => return Err(Errno::EINVAL),
         }
         drop(items);
-        // A waiter may now have something to report.
-        poll_notify();
+        // A waiter may now have something to report, and more to wait for.
+        poll_notify_keys(poll_key(self.ino));
         Ok(())
     }
 
@@ -693,6 +702,19 @@ impl Inode for Epoll {
 
     fn poll(&self) -> u16 {
         if self.any_ready() { poll::POLLIN } else { 0 }
+    }
+
+    /// Its own, for changes of the list, and those of the files on it.
+    fn poll_keys(&self) -> u64 {
+        let files: Vec<Arc<File>> = self
+            .items
+            .lock()
+            .iter()
+            .filter_map(|i| i.file.upgrade())
+            .collect();
+        files
+            .iter()
+            .fold(poll_key(self.ino), |k, f| k | f.inode.poll_keys())
     }
 }
 

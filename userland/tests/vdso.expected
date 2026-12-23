@@ -1,0 +1,17 @@
+an ELF image: true
+in maps: true
+executable, not writable: true
+clock 0 agrees with the kernel: true
+clock 1 agrees with the kernel: true
+clock 4 agrees with the kernel: true
+clock 7 agrees with the kernel: true
+clock 5 agrees with the kernel: true
+clock 6 agrees with the kernel: true
+clock 2: true
+clock 3: true
+clock 99: -22
+gettimeofday: 0
+agrees: true
+with a zone: 0 [0, 0]
+time: true
+monotonic in every thread: true

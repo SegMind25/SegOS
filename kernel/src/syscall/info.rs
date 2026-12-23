@@ -117,7 +117,10 @@ pub fn clock_getres(ctx: &Ctx, clock: u32, ts: u64) -> KResult<u64> {
     Ok(0)
 }
 
-pub fn gettimeofday(ctx: &Ctx, tv: u64) -> KResult<u64> {
+pub fn gettimeofday(ctx: &Ctx, tv: u64, tz: u64) -> KResult<u64> {
+    if tz != 0 {
+        ctx.mm().write(tz, &[0i32; 2])?; // UTC
+    }
     if tv != 0 {
         let ns = time::realtime_ns();
         let v: [i64; 2] = [(ns / NS_PER_SEC) as i64, ((ns % NS_PER_SEC) / 1000) as i64];

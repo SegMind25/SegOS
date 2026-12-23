@@ -61,6 +61,30 @@ pub enum RunState {
     Zombie(i32),
 }
 
+/// How often the scheduler began and finished adding a slice to the time
+/// its thread and process have used. Who reads that time (a sum) between
+/// two of these would miss a slice, or see it twice.
+#[derive(Default)]
+pub struct Slices {
+    begun: AtomicU64,
+    ended: AtomicU64,
+}
+
+impl Slices {
+    /// What `sum` returns when no slice ended meanwhile.
+    fn read(&self, sum: impl Fn() -> u64) -> u64 {
+        // (Threads that switch all the time: the last try will do.)
+        for _ in 0..1000 {
+            let ended = self.ended.load(Ordering::SeqCst);
+            let ns = sum();
+            if self.begun.load(Ordering::SeqCst) == ended {
+                return ns;
+            }
+        }
+        sum()
+    }
+}
+
 pub struct Process {
     /// The kernel's pid (the number in the initial PID namespace).
     pub pid: u32,
@@ -122,6 +146,7 @@ pub struct Process {
     pub start_ns: u64,
     /// CPU time (ns) of every thread so far, added as each one runs.
     pub cpu_ns: AtomicU64,
+    slices: Slices,
     /// CPU time (ns) of the children waited for, and of theirs.
     pub children_cpu_ns: AtomicU64,
     /// A debugging aid: log this process's failing system calls (1) or
@@ -310,13 +335,32 @@ impl UserThread {
     /// CPU time (ns) this thread has used, including the current slice
     /// if it is running.
     pub fn cpu_time_ns(&self) -> u64 {
-        let base = self.cpu_ns.load(Ordering::Relaxed);
-        let start = self.run_start_ns.load(Ordering::Relaxed);
-        if start != 0 {
-            base.saturating_add(crate::time::monotonic_ns().saturating_sub(start))
-        } else {
-            base
+        self.process.slices.read(|| {
+            let used = self.cpu_ns.load(Ordering::Acquire);
+            used + self.slice_ns()
+        })
+    }
+
+    /// The slice it is running now, so far.
+    fn slice_ns(&self) -> u64 {
+        match self.run_start_ns.load(Ordering::Acquire) {
+            0 => 0,
+            start => crate::time::monotonic_ns().saturating_sub(start),
         }
+    }
+
+    /// The scheduler takes the thread off its CPU at `now`: its slice
+    /// belongs to it and to its process.
+    pub(crate) fn end_slice(&self, now: u64) {
+        let p = &self.process;
+        p.slices.begun.fetch_add(1, Ordering::SeqCst);
+        let start = self.run_start_ns.swap(0, Ordering::SeqCst);
+        if start != 0 {
+            let used = now.saturating_sub(start);
+            self.cpu_ns.fetch_add(used, Ordering::SeqCst);
+            p.cpu_ns.fetch_add(used, Ordering::SeqCst);
+        }
+        p.slices.ended.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Makes the thread exit with wait status `status` when the current
@@ -466,17 +510,14 @@ impl Process {
     /// CPU time (ns) of the process: every thread, including the slices
     /// the running threads are using right now.
     pub fn cpu_time_ns(&self) -> u64 {
-        let now = crate::time::monotonic_ns();
-        let mut total = self.cpu_ns.load(Ordering::Relaxed);
-        for t in self.threads() {
-            if let Some(u) = t.user() {
-                let start = u.run_start_ns.load(Ordering::Relaxed);
-                if start != 0 {
-                    total = total.saturating_add(now.saturating_sub(start));
-                }
-            }
-        }
-        total
+        self.slices.read(|| {
+            let used = self.cpu_ns.load(Ordering::Acquire);
+            let running = self
+                .threads()
+                .iter()
+                .fold(0, |sum, t| sum + t.user().map_or(0, UserThread::slice_ns));
+            used + running
+        })
     }
 }
 
@@ -529,6 +570,7 @@ fn new_process(
         shared_sig: signal::SigQueue::default(),
         start_ns: crate::time::monotonic_ns(),
         cpu_ns: AtomicU64::new(0),
+        slices: Slices::default(),
         children_cpu_ns: AtomicU64::new(0),
         trace: AtomicU32::new(0),
         tracees: SpinLock::new(Vec::new()),

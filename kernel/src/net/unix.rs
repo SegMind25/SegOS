@@ -38,6 +38,11 @@ struct Queue {
     /// Nobody will read (the reader shut down or closed).
     gone: core::sync::atomic::AtomicBool,
     wait: WaitQueue,
+    /// How often something came (or the end), and how often it was taken.
+    arrivals: AtomicU64,
+    drains: AtomicU64,
+    /// The keys of pollers that read from it, and of those that write.
+    keys: (u64, u64),
 }
 
 impl Queue {
@@ -48,13 +53,30 @@ impl Queue {
             eof: Default::default(),
             gone: Default::default(),
             wait: WaitQueue::new(),
+            arrivals: AtomicU64::new(0),
+            drains: AtomicU64::new(0),
+            keys: (fs::poll_key(fs::new_ino()), fs::poll_key(fs::new_ino())),
         })
     }
 
-    fn changed(&self) {
-        GENERATION.fetch_add(1, Ordering::Relaxed);
+    /// There is something to read.
+    fn arrived(&self) {
+        self.arrivals.fetch_add(1, Ordering::Release);
         self.wait.wake_all();
-        fs::poll_notify();
+        fs::poll_notify_keys(self.keys.0);
+    }
+
+    /// There is room to write.
+    fn drained(&self) {
+        self.drains.fetch_add(1, Ordering::Release);
+        self.wait.wake_all();
+        fs::poll_notify_keys(self.keys.1);
+    }
+
+    /// One of its ends closed or shut down.
+    fn changed(&self) {
+        self.arrived();
+        self.drained();
     }
 
     fn room(&self) -> bool {
@@ -65,8 +87,6 @@ impl Queue {
         !self.msgs.lock().is_empty()
     }
 }
-
-static GENERATION: AtomicU64 = AtomicU64::new(0);
 
 enum State {
     Unbound,
@@ -95,6 +115,8 @@ pub struct UnixSocket {
     state: SpinLock<State>,
     /// Wakes `accept` and `connect`.
     wait: WaitQueue,
+    /// Connections made or waiting to be accepted, so far.
+    connects: AtomicU64,
     /// Who created it: (pid, uid, gid) for SO_PEERCRED.
     creds: (u32, u32, u32),
     peer_creds: SpinLock<Option<(u32, u32, u32)>>,
@@ -135,6 +157,7 @@ fn make(ty: u32) -> Arc<UnixSocket> {
             State::Unbound
         }),
         wait: WaitQueue::new(),
+        connects: AtomicU64::new(1),
         creds: my_creds(),
         peer_creds: SpinLock::new(None),
         shut_rd: Default::default(),
@@ -392,7 +415,6 @@ impl Socket for UnixSocket {
                 };
                 if let Some(s) = pending.pop_front() {
                     drop(st);
-                    fs::poll_notify();
                     return Ok((s, sockaddr(None)));
                 }
             }
@@ -435,7 +457,9 @@ impl Socket for UnixSocket {
             *server.peer_creds.lock() = Some(self.creds);
             *me.peer_creds.lock() = Some(target.creds);
             pending.push_back(server);
+            me.connects.fetch_add(1, Ordering::Release);
         }
+        target.connects.fetch_add(1, Ordering::Release);
         target.wait.wake_all();
         fs::poll_notify();
         Ok(())
@@ -514,7 +538,7 @@ impl Socket for UnixSocket {
             creds: self.creds,
         });
         q.bytes.fetch_add(n as u64, Ordering::AcqRel);
-        q.changed();
+        q.arrived();
         Ok(n)
     }
 
@@ -586,7 +610,7 @@ impl Socket for UnixSocket {
                     }
                     drop(msgs);
                     if !peek {
-                        q.changed();
+                        q.drained();
                     }
                     return Ok(out);
                 }
@@ -727,7 +751,24 @@ impl Socket for UnixSocket {
     }
 
     fn poll_generation(&self) -> u64 {
-        GENERATION.load(Ordering::Relaxed)
+        let mut n = self.connects.load(Ordering::Acquire);
+        match &*self.state.lock() {
+            State::Connected { rx, tx, .. } => {
+                n += rx.arrivals.load(Ordering::Acquire) + tx.drains.load(Ordering::Acquire);
+            }
+            State::Datagram { inbox, .. } => n += inbox.arrivals.load(Ordering::Acquire),
+            _ => {}
+        }
+        n
+    }
+
+    fn poll_keys(&self) -> u64 {
+        match &*self.state.lock() {
+            State::Connected { rx, tx, .. } => rx.keys.0 | tx.keys.1,
+            State::Datagram { inbox, .. } => inbox.keys.0,
+            // Until it is connected, or for its listener: everyone's.
+            _ => fs::POLL_ANY,
+        }
     }
 
     fn bytes_ready(&self) -> usize {

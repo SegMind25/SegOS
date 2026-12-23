@@ -20,7 +20,7 @@ use super::{PAGE_SIZE, frame, phys_to_virt};
 use crate::abi::mman::{PROT_EXEC, PROT_READ, PROT_WRITE};
 use crate::abi::{Errno, KResult, Pod};
 use crate::hal::tlb;
-use crate::sync::Mutex;
+use crate::sync::{Mutex, SpinLock};
 use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::sync::Arc;
@@ -134,6 +134,15 @@ pub struct AddressSpace {
     inner: Mutex<Regions>,
     /// Pages mapped since [`AddressSpace::take_new_pages`] was last asked.
     new_pages: AtomicU64,
+    /// Where `execve` put what `/proc/<pid>/environ` and `auxv` show.
+    start: SpinLock<StartInfo>,
+}
+
+/// Address ranges on a new program's stack.
+#[derive(Clone, Default)]
+pub struct StartInfo {
+    pub environ: core::ops::Range<u64>,
+    pub auxv: core::ops::Range<u64>,
 }
 
 fn page_down(a: u64) -> u64 {
@@ -232,12 +241,21 @@ impl AddressSpace {
         Ok(Arc::new(Self {
             pml4,
             new_pages: AtomicU64::new(0),
+            start: SpinLock::new(StartInfo::default()),
             inner: Mutex::new(Regions {
                 vmas: BTreeMap::new(),
                 brk_start: 0,
                 brk: 0,
             }),
         }))
+    }
+
+    pub fn set_start_info(&self, s: StartInfo) {
+        *self.start.lock() = s;
+    }
+
+    pub fn start_info(&self) -> StartInfo {
+        self.start.lock().clone()
     }
 
     /// Physical address of the top-level table, for CR3.
@@ -289,6 +307,21 @@ impl AddressSpace {
             .fetch_add(frames.len() as u64, Ordering::Relaxed);
         self.free_unmapped(&mut gone);
         result
+    }
+
+    /// Puts the kernel's own `phys` in the one-page region at `start`, by
+    /// the name `name`: a program that writes to it gets a copy.
+    pub fn map_own(&self, start: u64, phys: u64, name: &str) -> KResult<()> {
+        let mut r = self.inner.lock();
+        let vma = r.vmas.get_mut(&start).ok_or(Errno::EFAULT)?;
+        vma.path = Some(name.into());
+        let page_flags = (vma.page_flags() & !flags::WRITABLE) | flags::COW;
+        frame::get(phys);
+        if paging::map_user(self.pml4, start, phys, page_flags).is_err() {
+            frame::free(phys);
+            return Err(Errno::ENOMEM);
+        }
+        Ok(())
     }
 
     /// Adds a region. With `fixed`, whatever was there is unmapped first;
@@ -698,6 +731,7 @@ impl AddressSpace {
         let child = Arc::new(Self {
             pml4,
             new_pages: AtomicU64::new(0),
+            start: SpinLock::new(self.start_info()),
             inner: Mutex::new(Regions {
                 vmas: r.vmas.clone(),
                 brk_start: r.brk_start,

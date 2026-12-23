@@ -13,7 +13,8 @@ use alloc::sync::Arc;
 use core::sync::atomic::{Ordering, fence};
 
 pub struct WaitQueue {
-    waiters: SpinLock<VecDeque<Arc<Task>>>,
+    /// Who sleeps, and the keys (bits) that wake it.
+    waiters: SpinLock<VecDeque<(Arc<Task>, u64)>>,
 }
 
 impl Default for WaitQueue {
@@ -33,17 +34,23 @@ impl WaitQueue {
     /// and wakers take the same lock, so a wake-up cannot be lost between
     /// the check and going to sleep.
     pub fn wait_until(&self, mut cond: impl FnMut() -> bool) {
-        let _ = self.wait(&mut cond, false);
+        let _ = self.wait(&mut cond, false, u64::MAX);
     }
 
     /// Like [`wait_until`](Self::wait_until), but a signal for the calling
     /// thread ends the wait with `ERESTARTSYS` (the system call is then
     /// restarted or fails with `EINTR`, see `proc::signal`).
     pub fn wait_interruptible(&self, mut cond: impl FnMut() -> bool) -> KResult<()> {
-        self.wait(&mut cond, true)
+        self.wait(&mut cond, true, u64::MAX)
     }
 
-    fn wait(&self, cond: &mut dyn FnMut() -> bool, interruptible: bool) -> KResult<()> {
+    /// Like [`wait_interruptible`](Self::wait_interruptible), woken by
+    /// [`wake_keys`](Self::wake_keys) only for a key in `keys`.
+    pub fn wait_keys(&self, keys: u64, mut cond: impl FnMut() -> bool) -> KResult<()> {
+        self.wait(&mut cond, true, keys)
+    }
+
+    fn wait(&self, cond: &mut dyn FnMut() -> bool, interruptible: bool, keys: u64) -> KResult<()> {
         let me = sched::current();
         loop {
             let mut q = self.waiters.lock();
@@ -68,7 +75,7 @@ impl WaitQueue {
                 }
                 return r;
             }
-            q.push_back(me.clone());
+            q.push_back((me.clone(), keys));
             drop(q);
             sched::schedule();
             self.forget(&me);
@@ -77,12 +84,12 @@ impl WaitQueue {
 
     /// Removes `me` if a kick (not a wake) ended the sleep.
     fn forget(&self, me: &Arc<Task>) {
-        self.waiters.lock().retain(|t| !Arc::ptr_eq(t, me));
+        self.waiters.lock().retain(|(t, _)| !Arc::ptr_eq(t, me));
     }
 
     pub fn wake_one(&self) {
         let mut q = self.waiters.lock();
-        while let Some(t) = q.pop_front() {
+        while let Some((t, _)) = q.pop_front() {
             if wake(t) {
                 return;
             }
@@ -91,9 +98,19 @@ impl WaitQueue {
 
     pub fn wake_all(&self) {
         let mut q = self.waiters.lock();
-        while let Some(t) = q.pop_front() {
+        while let Some((t, _)) = q.pop_front() {
             wake(t);
         }
+    }
+
+    /// Wakes the threads that wait for one of `keys`.
+    pub fn wake_keys(&self, keys: u64) {
+        self.waiters.lock().retain(|(t, k)| {
+            if k & keys != 0 {
+                wake(t.clone());
+            }
+            k & keys == 0
+        });
     }
 }
 

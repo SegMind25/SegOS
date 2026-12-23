@@ -1371,7 +1371,8 @@ fn wait_ready(ctx: &Ctx, fds: &[(i32, u16)], timeout: Option<u64>) -> KResult<Ve
         .filter(|_| timeout != Some(0))
         .map(crate::time::wake_at);
     loop {
-        let seen = fs::POLL_EVENTS.load(Ordering::Acquire);
+        let seen = fs::PollSeen::new();
+        let mut keys = 0;
         let mut ready = 0;
         let files = ctx.process().files.lock();
         let events: Vec<u16> = fds
@@ -1381,7 +1382,10 @@ fn wait_ready(ctx: &Ctx, fds: &[(i32, u16)], timeout: Option<u64>) -> KResult<Ve
                     return 0;
                 }
                 let r = match files.get(fd) {
-                    Ok(f) => f.inode.poll() & (want | pollbits::POLLERR | pollbits::POLLHUP),
+                    Ok(f) => {
+                        keys |= f.inode.poll_keys();
+                        f.inode.poll() & (want | pollbits::POLLERR | pollbits::POLLHUP)
+                    }
                     Err(_) => pollbits::POLLNVAL,
                 };
                 if r != 0 {
@@ -1395,9 +1399,7 @@ fn wait_ready(ctx: &Ctx, fds: &[(i32, u16)], timeout: Option<u64>) -> KResult<Ve
             return Ok(events);
         }
         let timed_out = || deadline.is_some_and(|d| crate::time::monotonic_ns() >= d);
-        match fs::POLL_WAIT
-            .wait_interruptible(|| fs::POLL_EVENTS.load(Ordering::Acquire) != seen || timed_out())
-        {
+        match seen.wait(keys, timed_out) {
             Ok(()) => {}
             // poll and select are not restarted after a handler (Linux).
             Err(_) => return Err(Errno::EINTR),

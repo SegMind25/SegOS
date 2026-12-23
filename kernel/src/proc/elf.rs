@@ -304,6 +304,7 @@ const AT_SECURE: u64 = 23;
 const AT_RANDOM: u64 = 25;
 const AT_HWCAP2: u64 = 26;
 const AT_EXECFN: u64 = 31;
+const AT_SYSINFO_EHDR: u64 = 33;
 
 /// Maps the main thread's stack and writes what a Linux program finds on
 /// it at `_start`, from `rsp` upwards: argc, argv[], NULL, envp[], NULL,
@@ -363,7 +364,10 @@ pub fn build_stack(
     let random_at = sp;
 
     let hwcap = crate::hal::x86::cpuid(1, 0).3 as u64;
-    let auxv: [(u64, u64); 19] = [
+    // (Without one, 0: libraries then make system calls.)
+    let vdso = crate::vdso::map(mm).unwrap_or(0);
+    let auxv: [(u64, u64); 20] = [
+        (AT_SYSINFO_EHDR, vdso),
         (AT_PHDR, image.phdr),
         (AT_PHENT, image.phent),
         (AT_PHNUM, image.phnum),
@@ -402,6 +406,11 @@ pub fn build_stack(
     sp -= words.len() as u64 * 8;
     let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
     mm.copy_to(sp, &bytes)?;
+    let end = sp + bytes.len() as u64;
+    mm.set_start_info(vm::StartInfo {
+        environ: env_ptrs.first().copied().unwrap_or(execfn)..execfn,
+        auxv: end - auxv.len() as u64 * 16..end,
+    });
     if sp < bottom + PAGE_SIZE {
         return Err(Errno::E2BIG);
     }

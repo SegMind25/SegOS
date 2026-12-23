@@ -324,6 +324,12 @@ root disk; they are guest software on the test disk, not part of SegOS.
 - **Event descriptors** (`fs/event.rs`): epoll (level, edge, one-shot,
   nested), eventfd, timerfd, signalfd, and inotify descriptors that never
   report (yet).
+- **Waking only who waits**: each pipe, socket, event and timer
+  descriptor has a key; an event wakes the pollers of that key, not every
+  sleeper in `poll` and `epoll_wait`.
+- **vDSO** (`vdso.rs`): `clock_gettime`, `gettimeofday` and `time` read the
+  TSC in the program itself. Two thirds of the system calls Firefox made
+  while starting were these.
 - **Interrupt-driven disks** (`drivers/msi.rs`): virtio-blk and NVMe
   complete through MSI-X; waiting threads sleep. Python starts in 1.4 s
   instead of 3.3 s.

@@ -779,12 +779,9 @@ pub fn rt_sigtimedwait(ctx: &Ctx, set: u64, info: u64, timeout: u64, size: u64) 
         if timed_out() {
             return Err(Errno::EAGAIN);
         }
-        let seen = crate::fs::POLL_EVENTS.load(Ordering::Acquire);
-        crate::fs::POLL_WAIT
-            .wait_interruptible(|| {
-                crate::fs::POLL_EVENTS.load(Ordering::Acquire) != seen
-                    || u.pending_signals() & want != 0
-                    || timed_out()
+        crate::fs::PollSeen::new()
+            .wait(crate::fs::POLL_ANY, || {
+                u.pending_signals() & want != 0 || timed_out()
             })
             .map_err(|_| Errno::EINTR)?;
     }

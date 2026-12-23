@@ -391,6 +391,7 @@ would, checks what they print, and turns the machine off with
 | Test | What it covers |
 |---|---|
 | `basics.c` | arguments and auxv, `brk`/`mmap`/`mprotect`, files and directories, time, randomness |
+| `vdso.rs` | reading the clocks without a system call: agreement with the kernel's, never backwards on any processor |
 | `process.c` | `fork`, copy-on-write, pipes, `poll`, signal handlers, SA_RESTART, SIGSEGV handlers, stop/continue, `sigsuspend`, `execve`, `vfork`, `posix_spawn`, close-on-exec, process groups, `process_vm_readv`/`writev`, pidfds |
 | `ptrace.c` | `ptrace`: TRACEME, system call stops (changed and skipped calls), PEEK/POKE, signals seen first, `int3` and single steps, fork/exec/exit events, ATTACH/DETACH, SEIZE/INTERRUPT, TracerPid |
 | `shell.sh` | BusyBox: pipelines, redirection, exit statuses, subshells, jobs, `trap`, links, `chmod`, `find`, here-documents, `/proc` |
@@ -413,6 +414,7 @@ musl-gcc -static -O2 -o /tmp/t userland/tests/NAME.c && /tmp/t > userland/tests/
 | `kernel/src/ipc/` | System V IPC: shared memory, semaphore sets and message queues, one set of tables per IPC namespace |
 | `kernel/src/syscall/` | the Linux system calls, by Linux number |
 | `kernel/src/fs/` | the VFS with symbolic links, tmpfs, `/dev` devices, pipes, `/proc`, cgroup v2 (`/sys/fs/cgroup`), the initramfs (cpio) unpacker |
+| `kernel/src/vdso.rs`, `vdso.s` | the clocks without a system call: a page of code that every program shares |
 | `kernel/src/tty.rs` | the console terminal: line discipline, termios, job control |
 | `kernel/src/drivers/` | PCI and MSI, virtio (block, network, GPU), Intel network cards, NVMe, AHCI, Intel HD Audio, xHCI with USB hubs, HID keyboards, mice and tablets and mass storage, PS/2 keyboard |
 | `kernel/src/abi.rs` | Linux's error numbers, flags and structure layouts |

@@ -51,5 +51,6 @@ second first
 /proc/self is a pid
 1
 cat
+SEEN=yes
 done
 exit trap

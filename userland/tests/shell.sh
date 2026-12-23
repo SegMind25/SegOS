@@ -96,6 +96,7 @@ echo "# /proc"
 [ "$(readlink /proc/self)" -gt 0 ] && echo "/proc/self is a pid"
 grep -c '^MemTotal:' /proc/meminfo
 cat /proc/self/comm
+SEEN=yes cat /proc/self/environ | tr '\0' '\n' | grep '^SEEN='
 
 cd /
 rm -rf "$dir"

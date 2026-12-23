@@ -6,7 +6,7 @@
 //! room. Writes of up to PIPE_BUF bytes are never interleaved with other
 //! writers'. Writing with no reader left gets SIGPIPE and EPIPE.
 
-use super::{FileType, Inode, new_ino, poll, poll_notify};
+use super::{FileType, Inode, new_ino, poll, poll_key, poll_notify_keys};
 use crate::abi::{Errno, KResult};
 use crate::sync::SpinLock;
 use crate::task::wait::WaitQueue;
@@ -81,7 +81,7 @@ impl Pipe {
         self.generation.fetch_add(1, Ordering::Release);
         self.read_wait.wake_all();
         self.write_wait.wake_all();
-        poll_notify();
+        poll_notify_keys(poll_key(self.ino));
     }
 }
 
@@ -355,6 +355,10 @@ impl Inode for PipeEnd {
 
     fn poll_generation(&self) -> u64 {
         self.pipe.generation.load(Ordering::Acquire)
+    }
+
+    fn poll_keys(&self) -> u64 {
+        poll_key(self.pipe.ino)
     }
 
     fn poll(&self) -> u16 {

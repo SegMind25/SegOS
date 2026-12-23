@@ -42,6 +42,7 @@ mod syscall;
 mod task;
 mod time;
 mod tty;
+mod vdso;
 
 use bootinfo::BootInfo;
 use core::panic::PanicInfo;
@@ -85,6 +86,7 @@ extern "sysv64" fn kmain(boot: &'static BootInfo) -> ! {
 
     // This CPU's timer and data, the other CPUs, the scheduler.
     hal::apic::init_bsp();
+    vdso::init();
     hal::percpu::init(0, hal::apic::id(), hal::gdt::bsp_tss());
     task::sched::init_cpu();
     hal::smp::start_aps(boot.rsdp);

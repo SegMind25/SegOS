@@ -111,6 +111,10 @@ pub trait Socket: Send + Sync {
     fn poll_generation(&self) -> u64 {
         0
     }
+    /// See [`Inode::poll_keys`].
+    fn poll_keys(&self) -> u64 {
+        crate::fs::POLL_ANY
+    }
     /// Called when the last descriptor closes (the socket file is dropped).
     fn close(&self) {}
     /// For `ioctl(FIONREAD)`: bytes ready to read.
@@ -177,6 +181,9 @@ impl Inode for SocketFile {
     }
     fn poll_generation(&self) -> u64 {
         self.sock.poll_generation()
+    }
+    fn poll_keys(&self) -> u64 {
+        self.sock.poll_keys()
     }
     fn anon_name(&self) -> Option<&'static str> {
         Some("socket")

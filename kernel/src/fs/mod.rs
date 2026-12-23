@@ -100,14 +100,60 @@ pub mod poll {
     pub const POLLNVAL: u16 = 0x020;
 }
 
-/// Woken whenever something a `poll` could be waiting for changes (pipe or
-/// terminal data, a closed end). Pollers re-check their descriptors.
-pub static POLL_WAIT: WaitQueue = WaitQueue::new();
-pub static POLL_EVENTS: AtomicU64 = AtomicU64::new(0);
+/// Where everyone in `poll`, `select` and `epoll_wait` sleeps.
+///
+/// Each waits for the *keys* of the files it asked about: a set of bits.
+/// Objects that change often (pipes, sockets, event and timer descriptors)
+/// have a bit of their own, picked by their number; the changes of all
+/// others share [`POLL_ANY`], which every waiter waits for. So a byte in a
+/// pipe wakes who watches that pipe, and hardly anyone else. A waiter woken
+/// without need looks at its files and sleeps again.
+static POLL_WAIT: WaitQueue = WaitQueue::new();
+static POLL_EVENTS: [AtomicU64; 64] = [const { AtomicU64::new(0) }; 64];
+/// The key of every object without one of its own.
+pub const POLL_ANY: u64 = 1;
 
+/// The key of the object numbered `id` (see [`new_ino`]).
+pub fn poll_key(id: u64) -> u64 {
+    2 << ((id.wrapping_mul(0x9e37_79b9_7f4a_7c15) >> 32) % 63)
+}
+
+/// An object without a key of its own changed: every poller looks again.
 pub fn poll_notify() {
-    POLL_EVENTS.fetch_add(1, Ordering::Release);
-    POLL_WAIT.wake_all();
+    poll_notify_keys(POLL_ANY);
+}
+
+/// The objects with `keys` changed: who polls them looks again.
+pub fn poll_notify_keys(keys: u64) {
+    for (i, n) in POLL_EVENTS.iter().enumerate() {
+        if keys >> i & 1 != 0 {
+            n.fetch_add(1, Ordering::Release);
+        }
+    }
+    POLL_WAIT.wake_keys(keys);
+}
+
+/// What had happened when a poller began to look. Taken before it asks the
+/// files for their keys and readiness: no later change is missed.
+pub struct PollSeen([u64; 64]);
+
+impl PollSeen {
+    pub fn new() -> Self {
+        Self(core::array::from_fn(|i| {
+            POLL_EVENTS[i].load(Ordering::Acquire)
+        }))
+    }
+
+    /// Sleeps until something with one of `keys` has changed since, `cond`
+    /// holds, or a signal arrives (`ERESTARTSYS`).
+    pub fn wait(&self, keys: u64, mut cond: impl FnMut() -> bool) -> KResult<()> {
+        let keys = keys | POLL_ANY;
+        POLL_WAIT.wait_keys(keys, || {
+            (0..64)
+                .any(|i| keys >> i & 1 != 0 && POLL_EVENTS[i].load(Ordering::Acquire) != self.0[i])
+                || cond()
+        })
+    }
 }
 
 /// What every file system object can do. Defaults answer as Linux does for
@@ -191,6 +237,10 @@ pub trait Inode: Send + Sync {
     /// Which of POLLIN/POLLOUT/POLLHUP/POLLERR hold now.
     fn poll(&self) -> u16 {
         poll::POLLIN | poll::POLLOUT
+    }
+    /// The keys its changes are announced with ([`poll_notify_keys`]).
+    fn poll_keys(&self) -> u64 {
+        POLL_ANY
     }
     /// A counter bumped whenever the object's readiness may have changed
     /// (new data, a closed end), for edge-triggered epoll; 0 for objects

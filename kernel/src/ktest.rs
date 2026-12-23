@@ -55,6 +55,10 @@ const TESTS: &[(&str, fn())] = &[
         "sched: tasks woken while still switching away",
         wake_while_switching,
     ),
+    (
+        "poll: an event wakes only who waits for its object",
+        poll_wakes_its_own,
+    ),
     ("time: TSC clock is monotonic and calibrated", tsc_clock),
     ("vm: regions, demand paging, mprotect, munmap", vm_regions),
     (
@@ -244,17 +248,34 @@ fn heap_grows() {
 }
 
 fn heap_reuse() {
-    let (used_before, _) = mm::heap::stats();
-    for i in 0..10_000u64 {
-        let b = Box::new(i);
-        assert_eq!(*b, i);
+    leaks_nothing(|| {
+        for i in 0..10_000u64 {
+            let b = Box::new(i);
+            assert_eq!(*b, i);
+        }
+    });
+}
+
+/// Runs `f` and checks that the heap is then as full as before. Other
+/// kernel threads allocate at times, so it gets five tries; what leaks
+/// does so in each.
+fn leaks_nothing(f: impl Fn()) {
+    for _ in 0..5 {
+        let (before, _) = mm::heap::stats();
+        f();
+        if mm::heap::stats().0 == before {
+            return;
+        }
     }
-    assert_eq!(mm::heap::stats().0, used_before);
+    panic!("the heap fills up");
 }
 
 fn heap_classes() {
+    leaks_nothing(allocate_every_class);
+}
+
+fn allocate_every_class() {
     use core::alloc::Layout;
-    let (used_before, _) = mm::heap::stats();
     // Every size and alignment the classes serve, and some they do not.
     let mut held = Vec::new();
     for size in [1, 15, 16, 17, 100, 1000, 4000, 4096, 4097, 20_000] {
@@ -280,7 +301,6 @@ fn heap_classes() {
     for (p, l) in held {
         unsafe { alloc::alloc::dealloc(p, l) };
     }
-    assert_eq!(mm::heap::stats().0, used_before);
 }
 
 fn timer_advances() {
@@ -436,6 +456,56 @@ fn wake_while_switching() {
         })
         .collect();
     threads.iter().for_each(|t| t.join());
+}
+
+/// An event wakes the pollers of its object and nobody else's, whether it
+/// comes before they sleep or after.
+fn poll_wakes_its_own() {
+    use crate::fs::{POLL_ANY, PollSeen, poll_key, poll_notify, poll_notify_keys};
+    let mine = poll_key(1);
+    let other = (2..).map(poll_key).find(|k| *k != mine).unwrap();
+    // The event came between looking and sleeping.
+    for keys in [mine, POLL_ANY] {
+        let seen = PollSeen::new();
+        poll_notify_keys(keys);
+        seen.wait(mine, || false).unwrap();
+    }
+    let looks = Arc::new(AtomicUsize::new(0));
+    let woken = Arc::new(AtomicUsize::new(0));
+    let t = {
+        let (looks, woken) = (looks.clone(), woken.clone());
+        task::spawn(move || {
+            for _ in 0..2 {
+                PollSeen::new()
+                    .wait(mine, || {
+                        looks.fetch_add(1, Ordering::AcqRel);
+                        false
+                    })
+                    .unwrap();
+                woken.fetch_add(1, Ordering::AcqRel);
+            }
+        })
+    };
+    let wait_for = |n: &AtomicUsize, want: usize| {
+        while n.load(Ordering::Acquire) < want {
+            time::sleep_ms(1);
+        }
+    };
+    wait_for(&looks, 1);
+    for _ in 0..100 {
+        poll_notify_keys(other);
+    }
+    time::sleep_ms(20);
+    assert_eq!(
+        looks.load(Ordering::Acquire),
+        1,
+        "woken for another's event"
+    );
+    poll_notify_keys(mine);
+    wait_for(&woken, 1);
+    wait_for(&looks, 2);
+    poll_notify();
+    t.join();
 }
 
 fn spin_for_ms(ms: u64) {
