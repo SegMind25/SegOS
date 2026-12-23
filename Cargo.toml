@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["aml", "bootinfo", "boot", "kernel", "sign", "xtask", "userland/segauth", "userland/segdesk", "userland/segupdate", "userland/wintest"]
+members = ["aml", "bootinfo", "boot", "kernel", "sign", "xtask", "userland/segauth", "userland/segdesk", "userland/segupdate", "userland/wintest", "wifi"]
 # `cargo build` on the host builds only the build tool; the kernel is built
 # for x86_64-unknown-none by `cargo xtask build`.
 default-members = ["xtask"]
@@ -17,6 +17,10 @@ panic = "abort"
 
 # It recurses, on the kernel's small stacks.
 [profile.dev.package.aml]
+opt-level = 3
+
+# (4096 rounds of hashing for each password.)
+[profile.dev.package.wifi]
 opt-level = 3
 
 # The build tool hashes and signs whole systems with these.

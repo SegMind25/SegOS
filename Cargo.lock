@@ -54,6 +54,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "wifi"
+version = "0.1.1"
+
+[[package]]
 name = "wintest"
 version = "0.1.1"
 

@@ -17,8 +17,8 @@ jobs:
       - name: Clippy
         run: |
           cargo clippy -p xtask -- -D warnings
-          cargo clippy -p aml --all-targets -- -D warnings
-          cargo test -q -p aml
+          cargo clippy -p aml -p wifi --all-targets -- -D warnings
+          cargo test -q -p aml -p wifi
           cargo clippy -p segdesk -p segauth -p segupdate -p segsign -p wintest --all-targets -- -D warnings
           cargo clippy -p segboot --target x86_64-unknown-uefi -- -D warnings
           cargo clippy -p segkernel --target x86_64-unknown-none -- -D warnings

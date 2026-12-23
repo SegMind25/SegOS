@@ -1,0 +1,11 @@
+[package]
+name = "wifi"
+description = "The part of Wi-Fi that is the same for every card: networks, WPA2, frames"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No third-party crates, and no standard library: the kernel uses it.
+[dependencies]
