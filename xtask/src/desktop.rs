@@ -14,11 +14,13 @@ const APPS: &str = "\
 # SegOS launcher: name | command | comment
 Terminal | segterm | A command line
 Firefox | firefox | Web browser
-Text Editor | weston-editor | Write plain text
+Files | segfiles | Folders and files
+Text Editor | segedit | Write plain text
+Image Viewer | segview | Look at pictures
+Calculator | segcalc | Work out sums
+System Monitor | segmonitor | What runs and how busy it is
+Settings | segsettings | Look, sound, network, users
 Update SegOS | segterm -e /usr/bin/segos-update --ask | Install the newest version
-Flower | weston-flower | A drawing demo
-Smoke | weston-smoke | Move the pointer through smoke
-Colours | weston-simple-shm | Shared-memory animation
 ";
 
 pub fn add(tree: &Path) -> Result<(), String> {
@@ -41,9 +43,19 @@ pub fn add(tree: &Path) -> Result<(), String> {
     let dest = tree.join("usr/bin");
     std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
     std::fs::copy(&bin, dest.join("segdesk")).map_err(|e| format!("{}: {e}", bin.display()))?;
-    // The terminal, the installer, the gaming switch and the theme
-    // switch are the same program under other names.
-    for name in ["segterm", "seginstall", "segos-gamemode", "segos-theme"] {
+    // The desktop's programs are the same one under other names.
+    for name in [
+        "segterm",
+        "segfiles",
+        "segedit",
+        "segview",
+        "segcalc",
+        "segmonitor",
+        "segsettings",
+        "seginstall",
+        "segos-gamemode",
+        "segos-theme",
+    ] {
         let link = dest.join(name);
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink("segdesk", &link).map_err(|e| e.to_string())?;

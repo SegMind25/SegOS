@@ -18,6 +18,8 @@ pub const GLOBALS: &[(&str, u32)] = &[
     ("wl_data_device_manager", 3),
     ("wl_subcompositor", 1),
     ("zxdg_decoration_manager_v1", 1),
+    // Only offered when the GPU draws in 3D: it stays last.
+    ("zwp_linux_dmabuf_v1", 4),
 ];
 
 const SHM_ARGB: u32 = 0;
@@ -62,7 +64,8 @@ impl Desk {
             (Kind::Display, 1) => {
                 let id = a.u32();
                 self.add_obj(c, id, Kind::Registry, 1);
-                for (i, (name, ver)) in GLOBALS.iter().enumerate() {
+                let n = GLOBALS.len() - self.gpu.is_none() as usize;
+                for (i, (name, ver)) in GLOBALS[..n].iter().enumerate() {
                     self.send(
                         c,
                         Event::new(id, 0).u32(i as u32 + 1).string(name).u32(*ver),
@@ -122,7 +125,11 @@ impl Desk {
                     .and_then(|cl| cl.infds.pop_front())
                     .ok_or("create_pool without a file descriptor")?;
                 let map = Map::new(fd, size.max(1) as usize, 0, false).ok();
-                let pool = Rc::new(RefCell::new(Pool { map, fd }));
+                let pool = Rc::new(RefCell::new(Pool {
+                    map,
+                    fd,
+                    gpu: false,
+                }));
                 self.add_obj(c, id, Kind::Pool, 1);
                 if let Some(cl) = self.clients.get_mut(&c) {
                     cl.pools.insert(id, pool);
@@ -197,12 +204,107 @@ impl Desk {
             (Kind::DataManager, 0) => {
                 let id = a.u32();
                 self.add_obj(c, id, Kind::DataSource, o.ver);
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.sources.insert(id, Vec::new());
+                }
             }
             (Kind::DataManager, 1) => {
                 let id = a.u32();
                 self.add_obj(c, id, Kind::DataDevice, o.ver);
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.data_devices.push(id);
+                }
+                if self.focus.is_some_and(|f| f.c == c) {
+                    self.offer_selection(c);
+                }
             }
-            (Kind::DataSource, 1) | (Kind::DataDevice, 2) => self.remove_obj(c, obj),
+            (Kind::DataSource, 0) => {
+                let mime = a.string().unwrap_or_default();
+                if let Some(cl) = self.clients.get_mut(&c)
+                    && let Some(s) = cl.sources.get_mut(&obj)
+                {
+                    s.push(mime);
+                }
+            }
+            (Kind::DataSource, 1) => {
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.sources.remove(&obj);
+                }
+                self.remove_obj(c, obj);
+                if self.selection == Some((c, obj)) {
+                    self.select(None);
+                }
+            }
+            (Kind::DataDevice, 1) => {
+                let source = a.u32();
+                self.select((source != 0).then_some((c, source)));
+            }
+            (Kind::DataDevice, 2) => {
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.data_devices.retain(|&d| d != obj);
+                }
+                self.remove_obj(c, obj);
+            }
+            (Kind::DataOffer(sc, source), 1) => {
+                let mime = a.string().unwrap_or_default();
+                let fd = self
+                    .clients
+                    .get_mut(&c)
+                    .and_then(|cl| cl.infds.pop_front())
+                    .ok_or("receive without a file descriptor")?;
+                match self.clients.get_mut(&sc) {
+                    Some(from) if from.sources.contains_key(&source) => {
+                        from.send(Event::new(source, 1).string(&mime));
+                        from.outfds.push(fd);
+                        from.closefds.push(fd);
+                    }
+                    _ => crate::sys::close_fd(fd),
+                }
+            }
+            (Kind::DataOffer(..), 2) => self.remove_obj(c, obj),
+            (Kind::DataOffer(..), _) => {}
+            (Kind::Dmabuf, 1) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::DmabufParams, o.ver);
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.planes.insert(id, Vec::new());
+                }
+            }
+            (Kind::Dmabuf, 2 | 3) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::DmabufFeedback, o.ver);
+                self.dmabuf_feedback(c, id);
+            }
+            (Kind::Dmabuf | Kind::DmabufFeedback, _) => self.remove_obj(c, obj),
+            (Kind::DmabufParams, 0) => {
+                self.drop_planes(c, obj);
+                self.remove_obj(c, obj);
+            }
+            (Kind::DmabufParams, 1) => {
+                let cl = self.clients.get_mut(&c).ok_or("gone")?;
+                let fd = cl
+                    .infds
+                    .pop_front()
+                    .ok_or("a plane without a file descriptor")?;
+                let _index = a.u32();
+                let plane = (fd, a.u32(), a.u32());
+                cl.planes.entry(obj).or_default().push(plane);
+            }
+            (Kind::DmabufParams, 2) => {
+                let (w, h, format) = (a.i32(), a.i32(), a.u32());
+                let id = self.server_id(c);
+                if self.dmabuf_buffer(c, obj, id, w, h, format) {
+                    self.send(c, Event::new(obj, 0).u32(id));
+                } else {
+                    self.send(c, Event::new(obj, 1));
+                }
+            }
+            (Kind::DmabufParams, 3) => {
+                let (id, w, h, format) = (a.u32(), a.i32(), a.i32(), a.u32());
+                if !self.dmabuf_buffer(c, obj, id, w, h, format) {
+                    return Err("a dma-buf that cannot be shown".into());
+                }
+            }
             (Kind::DataSource | Kind::DataDevice | Kind::DataManager, _) => {}
             (Kind::Subcompositor, 1) => {
                 let (id, surf, parent) = (a.u32(), a.u32(), a.u32());
@@ -317,6 +419,10 @@ impl Desk {
                 }
             }
             (Kind::Toplevel(s), 5) => self.begin_move(key(s)),
+            (Kind::Toplevel(s), 6) => {
+                let (_seat, _serial, edges) = (a.u32(), a.u32(), a.u32());
+                self.begin_resize(key(s), edges);
+            }
             (Kind::Toplevel(s), 9 | 11) => self.maximize(key(s), true),
             (Kind::Toplevel(s), 10 | 12) => self.maximize(key(s), false),
             (Kind::Toplevel(s), 13) => self.minimize(key(s)),
@@ -377,6 +483,7 @@ impl Desk {
             "xdg_wm_base" => Kind::WmBase,
             "wl_data_device_manager" => Kind::DataManager,
             "wl_subcompositor" => Kind::Subcompositor,
+            "zwp_linux_dmabuf_v1" => Kind::Dmabuf,
             _ => Kind::DecoManager,
         };
         self.add_obj(c, id, kind, ver);
@@ -563,8 +670,125 @@ impl Desk {
             }
             Role::Toplevel if has && acked && self.win_index(k).is_none() => self.map_window(k),
             Role::Toplevel if !has && self.win_index(k).is_some() => self.unmap(k),
+            Role::Toplevel => self.keep_anchor(k),
             _ => {}
         }
+    }
+
+    /// A new object id of the desktop's own for client `c`.
+    fn server_id(&mut self, c: Cid) -> u32 {
+        self.clients.get_mut(&c).map_or(0, |cl| {
+            cl.next_server_id += 1;
+            cl.next_server_id - 1
+        })
+    }
+
+    /// Makes `source` the clipboard, and tells the window with the
+    /// keyboard.
+    fn select(&mut self, source: Option<(Cid, u32)>) {
+        if let Some((oc, os)) = self.selection
+            && source != self.selection
+            && self
+                .clients
+                .get(&oc)
+                .is_some_and(|cl| cl.sources.contains_key(&os))
+        {
+            self.send(oc, Event::new(os, 2)); // cancelled
+        }
+        self.selection = source;
+        if let Some(f) = self.focus {
+            self.offer_selection(f.c);
+        }
+    }
+
+    /// Tells client `c` what the clipboard holds.
+    pub fn offer_selection(&mut self, c: Cid) {
+        let devices = match self.clients.get(&c) {
+            Some(cl) => cl.data_devices.clone(),
+            None => return,
+        };
+        let held = self.selection.and_then(|(sc, s)| {
+            let mimes = self.clients.get(&sc)?.sources.get(&s)?.clone();
+            Some((sc, s, mimes))
+        });
+        for d in devices {
+            let Some((sc, s, mimes)) = &held else {
+                self.send(c, Event::new(d, 5).u32(0));
+                continue;
+            };
+            let id = self.server_id(c);
+            self.add_obj(c, id, Kind::DataOffer(*sc, *s), 3);
+            self.send(c, Event::new(d, 0).u32(id));
+            for m in mimes {
+                self.send(c, Event::new(id, 0).string(m));
+            }
+            self.send(c, Event::new(d, 5).u32(id));
+        }
+    }
+
+    /// Which device draws, and the pixel formats the desktop shows.
+    fn dmabuf_feedback(&mut self, c: Cid, id: u32) {
+        let Some(gpu) = &self.gpu else { return };
+        let (fd, dev) = (gpu.table, [gpu.dev as u32, (gpu.dev >> 32) as u32]);
+        if let Some(cl) = self.clients.get_mut(&c) {
+            cl.outfds.push(fd);
+        }
+        let n = crate::desk::FORMATS.len() as u32;
+        self.send(c, Event::new(id, 1).u32(n * 16));
+        self.send(c, Event::new(id, 2).array(&dev));
+        self.send(c, Event::new(id, 4).array(&dev));
+        self.send(c, Event::new(id, 6).u32(0));
+        // Indices into the table, 16 bits each.
+        let indices: Vec<u32> = (0..n / 2).map(|i| (2 * i + 1) << 16 | (2 * i)).collect();
+        self.send(c, Event::new(id, 5).array(&indices));
+        self.send(c, Event::new(id, 3));
+        self.send(c, Event::new(id, 0));
+    }
+
+    fn drop_planes(&mut self, c: Cid, params: u32) {
+        if let Some(planes) = self
+            .clients
+            .get_mut(&c)
+            .and_then(|cl| cl.planes.remove(&params))
+        {
+            for (fd, ..) in planes {
+                crate::sys::close_fd(fd);
+            }
+        }
+    }
+
+    /// Makes buffer `id` of the dma-buf given to `params`.
+    fn dmabuf_buffer(&mut self, c: Cid, params: u32, id: u32, w: i32, h: i32, format: u32) -> bool {
+        let Some(cl) = self.clients.get_mut(&c) else {
+            return false;
+        };
+        let planes = cl.planes.insert(params, Vec::new()).unwrap_or_default();
+        let known = FORMATS.iter().find(|f| f.0 == format);
+        let (Some(&(fd, offset, stride)), Some(&(_, _, shm)), true) =
+            (planes.first(), known, planes.len() == 1 && w > 0 && h > 0)
+        else {
+            for (fd, ..) in planes {
+                crate::sys::close_fd(fd);
+            }
+            return false;
+        };
+        let len = offset as usize + stride as usize * h as usize;
+        let map = Map::new(fd, len, 0, false).ok();
+        let shown = map.is_some();
+        let pool = Rc::new(RefCell::new(Pool { map, fd, gpu: true }));
+        cl.buffers.insert(
+            id,
+            Buffer {
+                pool,
+                offset: offset as usize,
+                w,
+                h,
+                stride: stride as usize,
+                format: shm,
+            },
+        );
+        self.add_obj(c, id, Kind::Buffer, 1);
+        shown
     }
 
     /// Size suggested to a new window: 0 x 0, its choice.
@@ -587,6 +811,9 @@ impl Desk {
             .is_some_and(|i| self.wins[i].saved.is_some())
         {
             states.push(1);
+        }
+        if self.drag.is_some_and(|d| d.key == k && d.edges != 0) {
+            states.push(3);
         }
         if self.focus == Some(k) {
             states.push(4);
@@ -661,6 +888,9 @@ impl Desk {
             self.destroy_surface(k);
         }
         self.clients.remove(&c);
+        if self.selection.is_some_and(|(s, _)| s == c) {
+            self.select(None);
+        }
         self.dirty = true;
     }
 }
@@ -680,6 +910,10 @@ fn copy_buffer(buf: &Buffer, s: &mut Surface) {
     {
         return;
     }
+    if pool.gpu {
+        // What the GPU drew, finished and where the processor sees it.
+        let _ = crate::sys::dmabuf_sync(pool.fd, true);
+    }
     s.pix.resize(w * h, 0);
     for y in 0..h {
         let row = &bytes[buf.offset + y * buf.stride..buf.offset + y * buf.stride + w * 4];
@@ -689,6 +923,9 @@ fn copy_buffer(buf: &Buffer, s: &mut Surface) {
         {
             *d = u32::from_ne_bytes([sp[0], sp[1], sp[2], sp[3]]);
         }
+    }
+    if pool.gpu {
+        let _ = crate::sys::dmabuf_sync(pool.fd, false);
     }
     s.w = w as i32;
     s.h = h as i32;

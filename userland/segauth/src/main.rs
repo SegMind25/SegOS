@@ -30,7 +30,7 @@ fn main() {
         let Some(n) = rest.first() else {
             die(
                 "segauth",
-                "usage: segauth login|su|sudo|passwd|adduser|deluser|check|suspend ...",
+                "usage: segauth login|su|sudo|passwd|adduser|deluser|check|suspend|poweroff|restart ...",
             );
         };
         name = n;
@@ -45,6 +45,8 @@ fn main() {
         "deluser" => deluser(rest),
         "check" => check(),
         "suspend" => suspend(),
+        "poweroff" => halt(false),
+        "restart" => halt(true),
         n => die("segauth", &format!("no program {n:?} here")),
     }
 }
@@ -375,6 +377,29 @@ fn suspend() {
     if let Err(e) = std::fs::write("/sys/power/state", "mem") {
         die("segauth", &format!("cannot suspend: {e}"));
     }
+}
+
+/// Turns the machine off, or restarts it, for whoever sits at it: asks
+/// every program to end, waits a little and writes everything to the disk.
+fn halt(restart: bool) {
+    unsafe extern "C" {
+        fn kill(pid: i32, sig: i32) -> i32;
+        fn sync();
+        fn reboot(cmd: i32) -> i32;
+        fn setsid() -> i32;
+        fn signal(sig: i32, handler: usize) -> usize;
+    }
+    unsafe {
+        // Not ended itself by the end of the terminal it was typed in.
+        setsid();
+        signal(1, 1);
+        signal(15, 1);
+        kill(-1, 15);
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        sync();
+        reboot(if restart { 0x0123_4567 } else { 0x4321_fedc });
+    }
+    die("segauth", "the machine cannot be turned off");
 }
 
 fn check() {

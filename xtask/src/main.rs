@@ -147,7 +147,8 @@ fn main() -> ExitCode {
                     println!("xtask: XTASK_SKIP_GPU is set, skipping the virtio-gpu session");
                     Ok(img)
                 } else {
-                    gpu_session(&img).map(|()| img)
+                    gpu_session(&img)?;
+                    gl_session(&img).map(|()| img)
                 }
             })
             .and_then(|img| shell_session(&img)),
@@ -208,6 +209,9 @@ fn status(cmd: &mut Command) -> Result<(), String> {
 fn cargo() -> Command {
     let mut cmd = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()));
     cmd.current_dir(root());
+    // The images are made of what is in target/, wherever else the caller
+    // has cargo build.
+    cmd.env_remove("CARGO_TARGET_DIR");
     cmd
 }
 
@@ -1097,6 +1101,83 @@ fn gpu_session(img: &Path) -> Result<(), String> {
             .collect();
         format!(
             "virtio-gpu session: {e}\n--- serial output (end) ---\n{tail}\n--- QEMU ---\n{}",
+            qemu_said()
+        )
+    })
+}
+
+/// Boots with a graphics card that draws in 3D and runs an OpenGL program
+/// on the desktop: its drawing must reach the card.
+fn gl_session(img: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let has = Command::new("qemu-system-x86_64")
+        .args(["-device", "help"])
+        .output()
+        .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).contains("\"virtio-vga-gl\""));
+    if !has || std::env::var_os("SEGOS_NO_GLIBC").is_some() {
+        println!("xtask: skipping the 3D session (no virtio-vga-gl in QEMU, or no Mesa)");
+        return Ok(());
+    }
+    let trace = root().join("target/gl-trace.log");
+    let serial = root().join("target/gl-serial.log");
+    let _ = std::fs::remove_file(&trace);
+    let file = std::fs::File::create(&serial).map_err(|e| e.to_string())?;
+    let mut child = qemu(img)
+        .args(["-vga", "none", "-device", "virtio-vga-gl"])
+        // A window nobody sees.
+        .env("SDL_VIDEODRIVER", "offscreen")
+        .args(["-display", "sdl,gl=on"])
+        .args(["-trace", "virtio_gpu_cmd_ctx_submit", "-D"])
+        .arg(&trace)
+        .stdin(std::process::Stdio::piped())
+        .stdout(file)
+        .stderr(qemu_log()?)
+        .spawn()
+        .map_err(|e| format!("cannot start QEMU: {e}"))?;
+    let read =
+        |f: &Path| String::from_utf8_lossy(&std::fs::read(f).unwrap_or_default()).into_owned();
+    let mut wait = |secs: u64, ok: &dyn Fn() -> bool| {
+        for _ in 0..secs * 5 {
+            if ok() {
+                return true;
+            }
+            if child.try_wait().is_ok_and(|s| s.is_some()) {
+                return false;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        false
+    };
+    let ready = wait(180, &|| read(&serial).contains("root@segos:~# "));
+    let submits = || read(&trace).matches("virtio_gpu_cmd_ctx_submit").count();
+    let result = if ready {
+        if let Some(s) = &mut child.stdin {
+            let _ = s.write_all(b"segdesk --run weston-simple-egl\n");
+        }
+        let wait = |ok: &dyn Fn() -> bool| {
+            (0..180 * 5).any(|_| {
+                std::thread::sleep(Duration::from_millis(200));
+                ok()
+            })
+        };
+        // Setting up takes a few; a picture each takes the rest.
+        if wait(&|| submits() >= 150) {
+            println!("xtask: 3D: an OpenGL program's drawing reached the graphics card");
+            Ok(())
+        } else {
+            Err(format!("only {} pieces of 3D drawing came", submits()))
+        }
+    } else {
+        Err("no shell prompt".into())
+    };
+    let _ = child.kill();
+    let _ = child.wait();
+    result.map_err(|e| {
+        let log = read(&serial);
+        let from = log.char_indices().rev().nth(2000).map_or(0, |c| c.0);
+        format!(
+            "3D session: {e}\n--- serial output (end) ---\n{}\n--- QEMU ---\n{}",
+            &log[from..],
             qemu_said()
         )
     })

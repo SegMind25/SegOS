@@ -1,0 +1,141 @@
+//! The clipboard as a program sees it: text copied to and pasted from
+//! other windows over the desktop's data device.
+
+use crate::segterm::Wl;
+use crate::sys::{self, POLLIN, PollFd};
+use crate::wire::{Args, Event};
+use std::collections::HashMap;
+use std::fs::File;
+use std::io::{Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
+
+const TYPES: [&str; 4] = [
+    "text/plain;charset=utf-8",
+    "text/plain",
+    "UTF8_STRING",
+    "TEXT",
+];
+/// More text than this is not pasted.
+const MOST: usize = 64 << 20;
+
+#[derive(Default)]
+pub struct Clip {
+    /// The data device manager, once it is bound.
+    pub manager: u32,
+    device: u32,
+    source: u32,
+    /// What this program copied, while it is the clipboard.
+    text: String,
+    /// The types each offer names.
+    offers: HashMap<u32, Vec<String>>,
+    selection: u32,
+}
+
+impl Clip {
+    /// Joins the seat's clipboard.
+    pub fn start(&mut self, wl: &mut Wl, seat: u32) {
+        if self.manager != 0 && self.device == 0 && seat != 0 {
+            self.device = wl.id();
+            wl.send(Event::new(self.manager, 1).u32(self.device).u32(seat));
+        }
+    }
+
+    /// Handles an event if it is the clipboard's.
+    pub fn event(&mut self, wl: &mut Wl, obj: u32, op: u16, a: &mut Args) -> bool {
+        if obj == 0 {
+            return false;
+        }
+        if obj == self.device {
+            match op {
+                0 => {
+                    self.offers.insert(a.u32(), Vec::new());
+                }
+                5 => {
+                    self.selection = a.u32();
+                    let old: Vec<u32> = self
+                        .offers
+                        .keys()
+                        .copied()
+                        .filter(|&o| o != self.selection)
+                        .collect();
+                    for o in old {
+                        self.offers.remove(&o);
+                        wl.send(Event::new(o, 2));
+                    }
+                }
+                _ => {}
+            }
+        } else if obj == self.source {
+            match op {
+                // Written by a thread: the reader may be slow, or be us.
+                1 if !wl.fds.is_empty() => {
+                    let mut f = unsafe { File::from_raw_fd(wl.fds.remove(0)) };
+                    let text = self.text.clone();
+                    std::thread::spawn(move || f.write_all(text.as_bytes()));
+                }
+                2 => {
+                    wl.send(Event::new(obj, 1));
+                    self.source = 0;
+                    self.text.clear();
+                }
+                _ => {}
+            }
+        } else if let Some(types) = self.offers.get_mut(&obj) {
+            if op == 0 {
+                types.extend(a.string());
+            }
+        } else {
+            return false;
+        }
+        true
+    }
+
+    /// Makes `text` the clipboard; `serial` is of the key or click that
+    /// asked for it.
+    pub fn copy(&mut self, wl: &mut Wl, serial: u32, text: String) {
+        if self.device == 0 || text.is_empty() {
+            return;
+        }
+        let old = self.source;
+        self.source = wl.id();
+        self.text = text;
+        wl.send(Event::new(self.manager, 0).u32(self.source));
+        for t in TYPES {
+            wl.send(Event::new(self.source, 0).string(t));
+        }
+        wl.send(Event::new(self.device, 1).u32(self.source).u32(serial));
+        if old != 0 {
+            wl.send(Event::new(old, 1));
+        }
+    }
+
+    /// The clipboard's text.
+    pub fn paste(&mut self, wl: &mut Wl) -> Option<String> {
+        if self.source != 0 {
+            return Some(self.text.clone());
+        }
+        let types = self.offers.get(&self.selection)?;
+        let ty = TYPES.iter().find(|t| types.iter().any(|x| x == *t))?;
+        let (mut r, w) = std::io::pipe().ok()?;
+        wl.send(Event::new(self.selection, 1).string(ty));
+        wl.flush(&[w.as_raw_fd()]).ok()?;
+        drop(w);
+        let mut data = Vec::new();
+        let mut buf = [0u8; 65536];
+        loop {
+            let mut p = [PollFd {
+                fd: r.as_raw_fd(),
+                events: POLLIN,
+                revents: 0,
+            }];
+            if sys::wait(&mut p, 1500).ok()? == 0 || data.len() > MOST {
+                break;
+            }
+            match r.read(&mut buf) {
+                Ok(n) if n > 0 => data.extend_from_slice(&buf[..n]),
+                _ => break,
+            }
+        }
+        Some(String::from_utf8_lossy(&data).into_owned())
+    }
+}

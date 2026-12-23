@@ -22,10 +22,8 @@ pub fn load() -> Vec<App> {
     [
         ("Terminal", "segterm", "A command line"),
         ("Firefox", "firefox", "Web browser"),
-        ("Text Editor", "weston-editor", "Write plain text"),
-        ("Flower", "weston-flower", "A drawing demo"),
-        ("Smoke", "weston-smoke", "Move the pointer through smoke"),
-        ("Colours", "weston-simple-shm", "Shared-memory animation"),
+        ("Files", "segfiles", "Folders and files"),
+        ("Text Editor", "segedit", "Write plain text"),
     ]
     .iter()
     .map(|(n, c, d)| App {

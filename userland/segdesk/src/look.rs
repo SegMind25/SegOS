@@ -5,7 +5,8 @@
 use crate::desk::*;
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect, over, rgb, rgba};
-use crate::shell::{MENU_FOOT, MENU_HEAD, PANEL};
+use crate::icons::{self, Icon};
+use crate::shell::{LEAVE, MENU_FOOT, MENU_HEAD, PANEL};
 use crate::theme::{P_INK, P_SLATE, P_WHITE, Theme};
 
 /// The size of one art pixel in the pixel theme's frames.
@@ -60,32 +61,30 @@ pub fn bevel(cv: &mut Canvas, r: Rect, face: u32, sunken: bool) {
     cv.fill(Rect::new(r.x + r.w - P, r.y, P, r.h), b);
 }
 
-/// A square icon with an initial, for a program called `name`.
+/// The icon of the program called `name`: a picture, or its initial.
 pub fn icon(cv: &mut Canvas, t: &Theme, f: &mut Font, cx: i32, cy: i32, size: i32, name: &str) {
+    let r = Rect::new(cx - size / 2, cy - size / 2, size, size);
+    let pic = icons::of_app(name);
+    let face = tint(t, pic.map_or(name.into(), |p| format!("{p:?}")).as_str());
+    if t.pixel {
+        outline(cv, r.grow(P), P, rgb(P_INK));
+        bevel(cv, r, face, false);
+    } else {
+        cv.round_rect(r, size * 2 / 7, rgb(face));
+    }
+    if let Some(p) = pic {
+        let inner = if t.pixel { size - 6 } else { size * 5 / 8 };
+        return icons::draw(cv, t.pixel, p, cx, cy, inner, 0xff_ff_ff);
+    }
     let ini = initial(name);
     let px = if t.pixel {
         13
     } else {
         (size as u16 * 2 / 3).max(10)
     };
-    if t.pixel {
-        let r = Rect::new(cx - size / 2, cy - size / 2, size, size);
-        outline(cv, r.grow(P), P, rgb(P_INK));
-        bevel(cv, r, tint(t, name), false);
-        let iw = f.width(&ini, px);
-        cv.text(f, px, cx - iw / 2 + 1, cy + 7, &ini, rgb(P_WHITE));
-    } else {
-        cv.circle(cx as f32, cy as f32, size as f32 / 2.0, rgb(tint(t, name)));
-        let iw = f.width(&ini, px);
-        cv.text(
-            f,
-            px,
-            cx - iw / 2,
-            cy + px as i32 * 5 / 14,
-            &ini,
-            rgb(0xff_ff_ff),
-        );
-    }
+    let x = cx - f.width(&ini, px) / 2 + t.pixel as i32;
+    let y = cy + if t.pixel { 7 } else { px as i32 * 5 / 14 };
+    cv.text(f, px, x, y, &ini, rgb(0xff_ff_ff));
 }
 
 /// The SegOS mark: a ring with a slash of light, smooth or in pixels.
@@ -432,8 +431,43 @@ impl Desk {
         }
         if let Some(f) = font.as_deref_mut() {
             cv.text(f, 11, m.x + 68, m.y + 47, "SegOS desktop", rgb(t.dim));
+            // What is typed looks for a program.
+            let r = Rect::new(m.x + m.w - 226, m.y + 14, 212, 32);
+            if t.pixel {
+                outline(cv, r.grow(P), P, rgb(P_INK));
+                bevel(cv, r, darken(t.menu, 80), true);
+            } else {
+                cv.round_rect(r, 8, rgba(0, 90));
+            }
+            let c = if self.menu_find.is_empty() {
+                t.dim
+            } else {
+                t.text
+            };
+            icons::draw(cv, t.pixel, Icon::Search, r.x + 16, r.y + 16, 16, t.dim);
+            let find = if self.menu_find.is_empty() {
+                "Type to search"
+            } else {
+                &self.menu_find
+            };
+            let base = r.y + if t.pixel { 22 } else { 21 };
+            cv.text_fit(f, 12, r.x + 32, base, find, r.w - 40, rgb(c));
         }
-        for (i, app) in self.apps.iter().enumerate() {
+        let apps = self.menu_apps();
+        if apps.is_empty()
+            && let Some(f) = font.as_deref_mut()
+        {
+            let r = self.menu_item_rect(0);
+            cv.text(
+                f,
+                13,
+                r.x + 12,
+                r.y + 26,
+                "No program is called that",
+                rgb(t.dim),
+            );
+        }
+        for (i, app) in apps.iter().map(|&a| &self.apps[a]).enumerate() {
             let r = self.menu_item_rect(i);
             if self.hover == Hover::MenuItem(i) || self.menu == Some(i) {
                 if t.pixel {
@@ -478,98 +512,28 @@ impl Desk {
                 rgba(0xff_ff_ff, 20)
             },
         );
-        // The theme button.
-        let tr = self.theme_rect();
-        let hover = self.hover == Hover::MenuTheme;
-        if t.pixel {
-            bevel(cv, tr, if hover { t.title.0 } else { t.menu }, false);
-        } else if hover {
-            cv.round_rect(tr, 8, rgba(t.accent, 70));
-        }
-        // A palette: three dots of the theme's colours.
-        for (k, c) in t.icons.iter().take(3).enumerate() {
-            let (x, y) = (tr.x + 12 + k as i32 * 9, tr.y + tr.h / 2);
-            if t.pixel {
-                cv.fill(Rect::new(x - 3, y - 3, 6, 6), rgb(*c));
-            } else {
-                cv.circle(x as f32, y as f32, 4.0, rgb(*c));
+        // The theme, and the ways out.
+        for i in 0..=LEAVE.len() {
+            let r = self.foot_rect(i);
+            let over = self.hover == Hover::MenuFoot(i);
+            let danger = i == LEAVE.len() || i == 3;
+            let lit = if danger { t.close } else { t.accent };
+            if over && t.pixel {
+                bevel(cv, r, if danger { t.close } else { t.title.0 }, false);
+            } else if over {
+                cv.round_rect(r, 8, rgba(lit, 80));
             }
-        }
-        // The sleep button: a moon.
-        let sr = self.sleep_rect();
-        let over = self.hover == Hover::MenuSleep;
-        let back = if t.pixel {
-            if over {
-                bevel(cv, sr, t.title.0, false);
+            let theme = format!("Theme: {}", t.name);
+            let (icon, name) = match i {
+                0 => (Icon::Palette, theme.as_str()),
+                _ => LEAVE[i - 1],
+            };
+            let cy = r.y + r.h / 2;
+            icons::draw(cv, t.pixel, icon, r.x + 16, cy, 16, t.text);
+            if let Some(f) = font.as_deref_mut() {
+                let base = cy + if t.pixel { 6 } else { 4 };
+                cv.text_fit(f, 11, r.x + 29, base, name, r.w - 31, rgb(t.text));
             }
-            rgb(if over { t.title.0 } else { t.menu })
-        } else {
-            if over {
-                cv.round_rect(sr, 8, rgba(t.accent, 70));
-            }
-            rgb(t.menu)
-        };
-        let (mx, my) = (sr.x + 16, sr.y + sr.h / 2);
-        if t.pixel {
-            cv.fill(Rect::new(mx - 6, my - 6, 12, 12), rgb(t.text));
-            cv.fill(Rect::new(mx - 2, my - 6, 8, 8), back);
-        } else {
-            cv.circle(mx as f32, my as f32, 7.0, rgb(t.text));
-            cv.circle(mx as f32 + 3.0, my as f32 - 2.0, 6.0, back);
-        }
-        // The leave button.
-        let lr = self.leave_rect();
-        let leave = self.hover == Hover::MenuLeave;
-        if t.pixel {
-            if leave {
-                bevel(cv, lr, t.close, false);
-            }
-            let (cx, cy) = (lr.x + 18, lr.y + lr.h / 2);
-            outline(cv, Rect::new(cx - 6, cy - 5, 12, 12), P, rgb(t.text));
-            cv.fill(
-                Rect::new(cx - 2, cy - 9, 4, 3),
-                rgb(if leave { t.close } else { t.menu }),
-            );
-            cv.fill(Rect::new(cx - 1, cy - 9, P, 8), rgb(t.text));
-        } else {
-            if leave {
-                cv.round_rect(lr, 8, rgba(t.close, 90));
-            }
-            let (cx, cy) = (lr.x as f32 + 20.0, lr.y as f32 + lr.h as f32 / 2.0);
-            cv.circle(cx, cy, 7.0, rgb(t.text));
-            cv.circle(
-                cx,
-                cy,
-                5.4,
-                if leave {
-                    rgb(darken(t.close, 90))
-                } else {
-                    rgb(t.menu)
-                },
-            );
-            cv.line(cx, cy - 8.0, cx, cy, 1.8, rgb(t.text));
-        }
-        if let Some(f) = font {
-            let base = if t.pixel { 6 } else { 5 };
-            cv.text_fit(
-                f,
-                12,
-                tr.x + 44,
-                tr.y + tr.h / 2 + base,
-                &format!("Theme: {}", t.name),
-                tr.w - 50,
-                rgb(t.text),
-            );
-            let y = sr.y + sr.h / 2 + base;
-            cv.text(f, 12, sr.x + 30, y, "Sleep", rgb(t.text));
-            cv.text(
-                f,
-                12,
-                lr.x + 36,
-                lr.y + lr.h / 2 + base,
-                "Log out",
-                rgb(t.text),
-            );
         }
     }
 }

@@ -6,30 +6,41 @@
 //!     segdesk --greeter   (as root: the login screen, then the session)
 //!     segdesk --snapshot FILE.png [WxH]   (draw the shell, no screen)
 //!     segterm [-e COMMAND...]   (or segdesk --term: the terminal)
+//!     segfiles, segedit, segview, segcalc, segmonitor, segsettings
 //!     seginstall [--list | --auto DISK [NAME]]   (the installer)
 //!     segos-gamemode on | off | status | run COMMAND...
 //!     segos-theme [list | next | NAME]   (pixel, segos, ubuntu, ...)
 
 mod apps;
+mod calc;
+mod clip;
 mod desk;
 mod drm;
+mod edit;
+mod files;
 mod font;
 mod gamemode;
 mod gfx;
 mod greeter;
+mod icons;
+mod image;
 mod input;
 mod installer;
 mod lock;
 mod look;
+mod monitor;
 #[path = "../../../kernel/src/font.rs"]
 mod pixfont;
 mod png;
 mod proto;
 mod segterm;
+mod settings;
 mod shell;
 mod sys;
 mod term;
 mod theme;
+mod ui;
+mod view;
 mod wire;
 
 use desk::{Client, Desk};
@@ -47,6 +58,19 @@ fn main() {
     let name = args
         .first()
         .map_or("", |a| a.rsplit('/').next().unwrap_or(a));
+    let program = match name {
+        "segfiles" => Some(files::main as fn(&[String])),
+        "segedit" => Some(edit::main as _),
+        "segview" => Some(view::main as _),
+        "segcalc" => Some(calc::main as _),
+        "segmonitor" => Some(monitor::main as _),
+        "segsettings" => Some(settings::main as _),
+        _ => None,
+    };
+    if let Some(p) = program {
+        p(&args);
+        return;
+    }
     if name == "seginstall" || args.get(1).is_some_and(|a| a == "--install") {
         installer::main(&args);
         return;

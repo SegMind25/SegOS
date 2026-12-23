@@ -42,6 +42,11 @@ pub enum Kind {
     DataManager,
     DataDevice,
     DataSource,
+    /// What the clipboard holds: a client's data source.
+    DataOffer(Cid, u32),
+    Dmabuf,
+    DmabufParams,
+    DmabufFeedback,
     WmBase,
     Positioner,
     /// xdg_surface of this wl_surface.
@@ -64,6 +69,39 @@ pub struct Obj {
 pub struct Pool {
     pub map: Option<Map>,
     pub fd: RawFd,
+    /// A dma-buf the GPU draws into.
+    pub gpu: bool,
+}
+
+/// Pixel formats of dma-bufs: the DRM code, the modifier and the wl_shm
+/// format they are read as. The modifiers are "linear" and "not told".
+pub const FORMATS: [(u32, u64, u32); 4] = [
+    (0x3432_5241, 0, 0),
+    (0x3432_5241, 0x00ff_ffff_ffff_ffff, 0),
+    (0x3432_5258, 0, 1),
+    (0x3432_5258, 0x00ff_ffff_ffff_ffff, 1),
+];
+
+/// The GPU programs draw with, when it does 3D.
+pub struct Gpu {
+    /// The render node's device number.
+    pub dev: u64,
+    /// `FORMATS`, as a file for the clients.
+    pub table: RawFd,
+}
+
+impl Gpu {
+    fn find() -> Option<Gpu> {
+        use std::os::unix::fs::MetadataExt;
+        let dev = std::fs::metadata("/dev/dri/renderD128").ok()?.rdev();
+        let mut t = Vec::new();
+        for (format, modifier, _) in FORMATS {
+            t.extend_from_slice(&(format as u64).to_ne_bytes());
+            t.extend_from_slice(&modifier.to_ne_bytes());
+        }
+        let table = sys::memfd_with(&t).ok()?;
+        Some(Gpu { dev, table })
+    }
 }
 
 impl Drop for Pool {
@@ -147,6 +185,14 @@ pub struct Client {
     pub infds: VecDeque<RawFd>,
     pub out: Vec<u8>,
     pub outfds: Vec<RawFd>,
+    /// Those of `outfds` to close once they are sent.
+    pub closefds: Vec<RawFd>,
+    pub next_server_id: u32,
+    pub data_devices: Vec<u32>,
+    /// Clipboard sources and the types they offer.
+    pub sources: HashMap<u32, Vec<String>>,
+    /// Planes given to dma-buf params: fd, offset, stride.
+    pub planes: HashMap<u32, Vec<(RawFd, u32, u32)>>,
     pub objs: HashMap<u32, Obj>,
     pub surfaces: HashMap<u32, Surface>,
     pub pools: HashMap<u32, Rc<RefCell<Pool>>>,
@@ -173,6 +219,11 @@ impl Client {
             infds: VecDeque::new(),
             out: Vec::new(),
             outfds: Vec::new(),
+            closefds: Vec::new(),
+            next_server_id: 0xff00_0000,
+            data_devices: Vec::new(),
+            sources: HashMap::new(),
+            planes: HashMap::new(),
             objs,
             surfaces: HashMap::new(),
             pools: HashMap::new(),
@@ -202,6 +253,9 @@ impl Client {
                 Ok(n) => {
                     self.out.drain(..n);
                     self.outfds.clear();
+                    for fd in self.closefds.drain(..) {
+                        sys::close_fd(fd);
+                    }
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => return true,
                 Err(_) => return false,
@@ -213,7 +267,11 @@ impl Client {
 
 impl Drop for Client {
     fn drop(&mut self) {
-        for fd in self.infds.drain(..) {
+        let planes = self.planes.drain().flat_map(|(_, p)| p).map(|p| p.0);
+        for fd in planes
+            .chain(self.infds.drain(..))
+            .chain(self.closefds.drain(..))
+        {
             sys::close_fd(fd);
         }
     }
@@ -228,6 +286,9 @@ pub struct Win {
     pub minimized: bool,
     /// Its place before it was maximized.
     pub saved: Option<(i32, i32, i32, i32)>,
+    /// The right and bottom edges that stay where they are while the
+    /// window is resized by its left or top one.
+    pub anchor: (Option<i32>, Option<i32>),
 }
 
 /// A popup (menu, tooltip): placed relative to its parent's geometry.
@@ -249,6 +310,12 @@ pub struct Drag {
     pub key: SKey,
     pub dx: i32,
     pub dy: i32,
+    /// Resizing by these edges (xdg_toplevel's: 1 top, 2 bottom, 4 left,
+    /// 8 right), or 0 when the window is moved.
+    pub edges: u32,
+    /// Its size when the resize began, and the one last asked for.
+    pub from: (i32, i32),
+    pub asked: (i32, i32),
 }
 
 pub struct Desk {
@@ -265,11 +332,18 @@ pub struct Desk {
     pub px: f64,
     pub py: f64,
     pub drag: Option<Drag>,
+    /// The client and data source the clipboard holds.
+    pub selection: Option<(Cid, u32)>,
+    pub gpu: Option<Gpu>,
     pub serial: u32,
     pub mods: Mods,
     pub keys_down: Vec<u32>,
+    /// The logo key went down, and nothing since.
+    pub logo_alone: bool,
     pub menu: Option<usize>,
     pub menu_open: bool,
+    /// What was typed in the launcher, to find a program.
+    pub menu_find: String,
     pub apps: Vec<App>,
     pub font: Option<Font>,
     pub bold: Option<Font>,
@@ -306,14 +380,16 @@ pub enum Hover {
     Launcher,
     Task(usize),
     MenuItem(usize),
-    MenuLeave,
-    MenuTheme,
-    MenuSleep,
+    /// The theme button, then the ways out (`shell::LEAVE`).
+    MenuFoot(usize),
     Close(SKey),
     Maximize(SKey),
     Minimize(SKey),
     Clock,
 }
+
+/// How far outside a window its edges can be dragged.
+pub const GRIP: i32 = 6;
 
 impl Desk {
     pub fn new(w: i32, h: i32) -> Desk {
@@ -331,11 +407,15 @@ impl Desk {
             px: w as f64 / 2.0,
             py: h as f64 / 2.0,
             drag: None,
+            selection: None,
+            gpu: Gpu::find(),
             serial: 1,
             mods: Mods::default(),
             keys_down: Vec::new(),
+            logo_alone: false,
             menu: None,
             menu_open: false,
+            menu_find: String::new(),
             apps: crate::apps::load(),
             font,
             bold,

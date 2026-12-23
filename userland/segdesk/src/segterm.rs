@@ -5,6 +5,7 @@
 //!
 //!     segterm [-e COMMAND...]
 
+use crate::clip::Clip;
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect, lerp};
 use crate::sys::{self, POLLERR, POLLHUP, POLLIN, PollFd};
@@ -160,6 +161,13 @@ struct App {
     repeat: Option<(u32, Instant)>,
     repeat_rate: (i32, i32),
     wheel: f64,
+    clip: Clip,
+    serial: u32,
+    /// The pointer, in the window.
+    at: (i32, i32),
+    /// What the mouse selected: from cell to cell (column, row).
+    sel: Option<[(usize, usize); 2]>,
+    selecting: bool,
     done: bool,
 }
 
@@ -268,6 +276,11 @@ fn run(args: &[String]) -> io::Result<()> {
         repeat: None,
         repeat_rate: (25, 400),
         wheel: 0.0,
+        clip: Clip::default(),
+        serial: 0,
+        at: (0, 0),
+        sel: None,
+        selecting: false,
         done: false,
     };
     app.set_winsize();
@@ -290,6 +303,7 @@ impl App {
         if self.ids.compositor == 0 || self.ids.shm == 0 || self.ids.wm == 0 {
             return Err(io::Error::other("the desktop lacks a needed global"));
         }
+        self.clip.start(&mut self.wl, self.ids.seat);
         let wl = &mut self.wl;
         self.ids.surface = wl.id();
         self.ids.xsurface = wl.id();
@@ -360,6 +374,9 @@ impl App {
 
     fn event(&mut self, obj: u32, op: u16, body: &[u8]) {
         let mut a = Args::new(body);
+        if self.clip.event(&mut self.wl, obj, op, &mut a) {
+            return;
+        }
         let ids = &self.ids;
         if obj == 1 {
             if op == 0 {
@@ -376,6 +393,7 @@ impl App {
                 "wl_seat" if self.ids.seat == 0 => {
                     self.ids.seat = self.bind(name, &iface, ver.min(5))
                 }
+                "wl_data_device_manager" => self.clip.manager = self.bind(name, &iface, ver.min(3)),
                 _ => {}
             }
         } else if obj == ids.sync && op == 0 {
@@ -433,7 +451,8 @@ impl App {
                     self.dirty = true;
                 }
                 3 => {
-                    let (_serial, _time, key, state) = (a.u32(), a.u32(), a.u32(), a.u32());
+                    let (serial, _time, key, state) = (a.u32(), a.u32(), a.u32(), a.u32());
+                    self.serial = serial;
                     self.key(key, state == 1);
                 }
                 4 => {
@@ -446,6 +465,34 @@ impl App {
                 }
                 _ => {}
             }
+        } else if obj == ids.pointer && matches!(op, 0 | 2) {
+            // Entered (serial, surface) or moved (time), then where to.
+            let _ = (a.u32(), op == 0 && a.u32() != 0);
+            self.at = (a.i32() >> 8, a.i32() >> 8);
+            if self.selecting {
+                let to = self.cell();
+                if let Some(s) = &mut self.sel {
+                    s[1] = to;
+                }
+                self.dirty = true;
+            }
+        } else if obj == ids.pointer && op == 3 {
+            let (serial, _time, button, state) = (a.u32(), a.u32(), a.u32(), a.u32());
+            self.serial = serial;
+            match (button, state) {
+                (0x110, 1) => {
+                    self.sel = Some([self.cell(); 2]);
+                    self.selecting = true;
+                    self.dirty = true;
+                }
+                (0x110, _) => {
+                    self.selecting = false;
+                    self.sel = self.sel.filter(|s| s[0] != s[1]);
+                    self.dirty = true;
+                }
+                (0x112, 1) => self.paste(),
+                _ => {}
+            }
         } else if obj == ids.pointer && op == 4 {
             let (_time, axis) = (a.u32(), a.u32());
             let v = a.i32() as f64 / 256.0;
@@ -455,6 +502,7 @@ impl App {
                 if lines != 0.0 {
                     self.wheel -= lines * 10.0;
                     self.term.scroll_view(-(lines as isize) * 3);
+                    self.sel = None;
                     self.dirty = true;
                 }
             }
@@ -476,6 +524,58 @@ impl App {
         self.dirty = true;
     }
 
+    /// The cell under the pointer.
+    fn cell(&self) -> (usize, usize) {
+        let x = ((self.at.0 - PAD).max(0) + self.cw / 2) / self.cw;
+        let y = (self.at.1 - PAD).max(0) / self.ch;
+        (
+            (x as usize).min(self.term.cols),
+            (y as usize).min(self.term.rows - 1),
+        )
+    }
+
+    /// The selection, its first cell first.
+    fn range(&self) -> Option<[(usize, usize); 2]> {
+        let [a, b] = self.sel?;
+        Some(if (a.1, a.0) <= (b.1, b.0) {
+            [a, b]
+        } else {
+            [b, a]
+        })
+    }
+
+    fn copy(&mut self) {
+        let Some([a, b]) = self.range() else { return };
+        let lines: Vec<String> = (a.1..=b.1)
+            .map(|y| {
+                let from = if y == a.1 { a.0 } else { 0 };
+                let to = if y == b.1 { b.0 } else { self.term.cols };
+                let s: String = (from..to).map(|x| self.term.shown(x, y).ch).collect();
+                s.trim_end().into()
+            })
+            .collect();
+        let text = lines.join("\n");
+        self.clip.copy(&mut self.wl, self.serial, text);
+    }
+
+    fn paste(&mut self) {
+        let Some(s) = self.clip.paste(&mut self.wl) else {
+            return;
+        };
+        // An escape in what is pasted could end the bracket early.
+        let s = s
+            .replace('\x1b', "")
+            .replace("\r\n", "\r")
+            .replace('\n', "\r");
+        let s = if self.term.bracketed_paste {
+            format!("\x1b[200~{s}\x1b[201~")
+        } else {
+            s
+        };
+        self.term.view = 0;
+        self.write_pty(s.as_bytes());
+    }
+
     fn write_pty(&mut self, data: &[u8]) {
         let _ = self.pty.write_all(data);
     }
@@ -493,6 +593,15 @@ impl App {
             let page = (self.term.rows / 2) as isize;
             self.term.scroll_view(if key == 104 { page } else { -page });
             self.dirty = true;
+            return;
+        }
+        // Control+Shift+C and V.
+        if shift && self.mods & 4 != 0 && matches!(key, 46 | 47) {
+            if key == 46 {
+                self.copy();
+            } else {
+                self.paste();
+            }
             return;
         }
         let bytes = key_bytes(key, self.mods, self.term.app_cursor);
@@ -544,6 +653,9 @@ impl App {
                 match self.pty.read(&mut buf) {
                     Ok(n) if n > 0 => {
                         self.term.feed(&buf[..n]);
+                        if !self.selecting {
+                            self.sel = None;
+                        }
                         let reply = std::mem::take(&mut self.term.reply);
                         if !reply.is_empty() {
                             self.write_pty(&reply);
@@ -638,6 +750,7 @@ impl App {
 
     fn paint(&mut self, c: &mut Canvas) {
         c.fill(Rect::new(0, 0, c.w, c.h), BG | 0xff00_0000);
+        let sel = self.range();
         let t = &self.term;
         let show_cursor = t.cursor_visible && t.view == 0;
         let mut s = [0u8; 4];
@@ -669,6 +782,12 @@ impl App {
                 }
                 if cell.attr & term::DIM != 0 {
                     fg = lerp(fg, bg, 100);
+                }
+                if let Some([a, b]) = sel
+                    && (y, x) >= (a.1, a.0)
+                    && (y, x) < (b.1, b.0)
+                {
+                    bg = lerp(BG, CURSOR, 110) & 0xff_ffff;
                 }
                 let cursor_here = show_cursor && x == t.x && y == t.y;
                 if cursor_here && self.focused {

@@ -298,6 +298,27 @@ pub fn save(t: &Theme) -> std::io::Result<()> {
     std::fs::write(file, format!("{}\n", t.id))
 }
 
+/// Minutes the local time is ahead of UTC.
+pub fn offset() -> i64 {
+    let own = own_file().map(|f| f.with_file_name("timezone"));
+    [own, Some("/etc/segdesk/timezone".into())]
+        .into_iter()
+        .flatten()
+        .find_map(|f| std::fs::read_to_string(f).ok()?.trim().parse().ok())
+        .unwrap_or(0)
+}
+
+pub fn save_offset(minutes: i64) -> std::io::Result<()> {
+    let own = own_file().filter(|_| segauth::caller() != 0);
+    let file = own
+        .unwrap_or_else(|| FILE.into())
+        .with_file_name("timezone");
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, format!("{minutes}\n"))
+}
+
 /// The theme after `t`, for the launcher's button.
 pub fn next(t: &Theme) -> &'static Theme {
     let i = THEMES.iter().position(|x| x.id == t.id).unwrap_or(0);

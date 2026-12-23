@@ -88,6 +88,12 @@ pub fn ioctl_int(fd: c_int, req: c_ulong, v: c_ulong) -> io::Result<()> {
     check(unsafe { ioctl(fd, req, v as *mut c_void) } as isize).map(|_| ())
 }
 
+/// Says that the processor starts, or stops, reading dma-buf `fd`.
+pub fn dmabuf_sync(fd: c_int, start: bool) -> io::Result<()> {
+    let flags: u64 = if start { 1 } else { 1 | 4 };
+    ioctl_bytes(fd, iow(b'b', 0, 8), &mut flags.to_ne_bytes())
+}
+
 /// A shared mapping of `len` bytes of `fd` at `off`.
 pub struct Map {
     pub ptr: *mut u8,

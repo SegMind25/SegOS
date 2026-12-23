@@ -95,6 +95,12 @@ pub mod key {
     pub const ENTER: u16 = 28;
     pub const LEFTCTRL: u16 = 29;
     pub const L: u16 = 38;
+    pub const D: u16 = 32;
+    pub const E: u16 = 18;
+    pub const T: u16 = 20;
+    pub const PRINT: u16 = 99;
+    pub const LEFT: u16 = 105;
+    pub const RIGHT: u16 = 106;
     pub const LEFTSHIFT: u16 = 42;
     pub const RIGHTSHIFT: u16 = 54;
     pub const LEFTALT: u16 = 56;
