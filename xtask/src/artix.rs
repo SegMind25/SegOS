@@ -148,7 +148,7 @@ fn tarball() -> Result<PathBuf, String> {
     let boot = work.join("boot");
     std::fs::create_dir_all(&boot).map_err(|e| e.to_string())?;
     for f in base.values() {
-        run(Command::new("tar", "gzip")
+        run(Command::new("tar")
             .args(["--zstd", "--warning=no-unknown-keyword", "-xf"])
             .arg(repo().join(f))
             .arg("-C")
