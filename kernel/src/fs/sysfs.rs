@@ -7,10 +7,12 @@
 
 use super::{FileType, Inode};
 use crate::abi::{Errno, KResult};
+use crate::sync::SpinLock;
 use alloc::boxed::Box;
 use alloc::format;
 use alloc::string::String;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
+use alloc::vec::Vec;
 
 /// Builds the tree (read-only files on a tmpfs).
 pub fn create() -> Arc<dyn Inode> {
@@ -51,7 +53,11 @@ pub fn create() -> Arc<dyn Inode> {
     mkdir(&root, "fs/cgroup");
     devices(&root);
     power(&root);
-    supplies(&root);
+    {
+        let mut roots = ROOTS.lock();
+        supplies(&root);
+        roots.push(Arc::downgrade(&root));
+    }
     if crate::efi::available() {
         let efi = mkdir(&root, "firmware/efi");
         let _ = efi.insert("efivars", super::efivars::root(&efi));
@@ -138,11 +144,23 @@ fn power(root: &Arc<dyn Inode>) {
     );
 }
 
-/// Batteries and the charger (see battery.rs).
+/// The trees there are.
+static ROOTS: SpinLock<Vec<Weak<dyn Inode>>> = SpinLock::new(Vec::new());
+
+/// The batteries are known now: puts them into the trees made before.
+pub fn add_supplies() {
+    let mut roots = ROOTS.lock();
+    roots.retain(|r| r.strong_count() > 0);
+    roots
+        .iter()
+        .filter_map(Weak::upgrade)
+        .for_each(|r| supplies(&r));
+}
+
+/// Batteries and the charger (see battery.rs), if they are known.
 fn supplies(root: &Arc<dyn Inode>) {
     use crate::battery;
     mkdir(root, "class/power_supply");
-    battery::wait_until_known();
     let Some(now) = battery::now() else { return };
     let read_only = |_: &str| Err(Errno::EACCES);
     for (i, b) in now.batteries.iter().enumerate() {

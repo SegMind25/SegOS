@@ -1,7 +1,8 @@
 //! Batteries and the charger, for `/sys/class/power_supply`: what the
 //! firmware's own programs (AML, run by the `aml` crate) say of them. A
 //! thread loads the tables at start-up if there may be a battery, and asks
-//! again every ten seconds; the files show what it last heard.
+//! again every ten seconds; the files show what it last heard. Nothing
+//! waits for it: batteries can be slow to answer.
 //!
 //! The devices' `_INI` methods are not run. The laptop's embedded
 //! controller is told (`_REG`) that its registers may be used.
@@ -15,7 +16,6 @@ use alloc::format;
 use alloc::string::{String, ToString};
 use alloc::vec::Vec;
 use aml::{Aml, Error, Hardware, Value};
-use core::sync::atomic::{AtomicBool, Ordering};
 
 /// What is known of a battery; amounts in mW and mWh, or mA and mAh.
 #[derive(Clone, Default)]
@@ -43,19 +43,10 @@ pub struct Supplies {
 }
 
 static NOW: SpinLock<Option<Supplies>> = SpinLock::new(None);
-static LOOKED: AtomicBool = AtomicBool::new(false);
 
 /// What was last heard; None if this computer has neither.
 pub fn now() -> Option<Supplies> {
     NOW.lock().clone()
-}
-
-/// Waits (not for ever) until it is known what there is.
-pub fn wait_until_known() {
-    let until = time::monotonic_ns() + 3_000_000_000;
-    while !LOOKED.load(Ordering::Acquire) && time::monotonic_ns() < until {
-        time::sleep_ms(5);
-    }
 }
 
 /// `n`, unless it is ACPI's "unknown".
@@ -342,7 +333,7 @@ fn watch(blocks: Vec<Vec<u8>>) {
         }
     }
     let charger = aml.devices("ACPI0003").into_iter().next();
-    let mut said = false;
+    let mut first = true;
     loop {
         for (device, b) in &mut found {
             b.update(&mut aml, device);
@@ -352,8 +343,7 @@ fn watch(blocks: Vec<Vec<u8>>) {
             matches!(v, Value::Int(_)).then_some(v != Value::Int(0))
         });
         let batteries: Vec<Battery> = found.iter().map(|(_, b)| b.clone()).collect();
-        if !said {
-            said = true;
+        if first {
             for b in &batteries {
                 crate::info!("battery: {} {}%, {}", b.model, b.percent(), b.status());
             }
@@ -363,10 +353,13 @@ fn watch(blocks: Vec<Vec<u8>>) {
             batteries,
             charger: plugged,
         });
-        LOOKED.store(true, Ordering::Release);
         if nothing {
             return;
         }
+        if first {
+            crate::fs::sysfs::add_supplies();
+        }
+        first = false;
         time::sleep_ms(10_000);
     }
 }
@@ -379,7 +372,6 @@ pub fn init() {
     let named =
         |b: &Vec<u8>| b.windows(4).any(|w| w == id) || b.windows(7).any(|w| w == b"PNP0C0A");
     if !blocks.iter().any(named) {
-        LOOKED.store(true, Ordering::Release);
         return;
     }
     crate::task::spawn_named("battery", move || watch(blocks));

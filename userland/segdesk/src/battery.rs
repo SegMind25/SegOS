@@ -25,8 +25,8 @@ impl Battery {
 
     /// Reads it again if it is time; whether it changed.
     pub fn look(&mut self) -> bool {
-        // (Where there was none at the start, there will be none.)
-        let wait = Duration::from_secs(if self.now.is_some() { 10 } else { 3600 });
+        // (The kernel may find it only after the desktop has started.)
+        let wait = Duration::from_secs(10);
         if self.looked.is_some_and(|t| t.elapsed() < wait) {
             return false;
         }
