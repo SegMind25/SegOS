@@ -1,0 +1,20 @@
+SegOS is a light operating system written from scratch in Rust. Linux
+programs and ordinary 64-bit Windows programs run on it side by side.
+
+**Download `segos.iso`**, write it to a USB stick or start it in a virtual
+machine, and choose *Install SegOS* in the launcher to put it on a disk.
+
+- 64-bit PC with UEFI, Secure Boot off; 1 GB of memory (2 GB or more for
+  Firefox); a disk of at least 4 GB to install on.
+- On the disc: SegOS's desktop and its programs, Firefox, LibreOffice,
+  bash, Python and gcc.
+- Tested in virtual machines, **not yet on real PCs**. Installing erases the
+  disk you choose.
+- Not there yet: drivers for AMD, Intel and NVIDIA graphics cards, Wi-Fi,
+  games with 3D graphics, 32-bit Windows programs, .NET.
+
+`SHA256SUMS` has the checksum: `sha256sum -c SHA256SUMS --ignore-missing`.
+
+The disc also contains unmodified packages from Ubuntu 24.04 (sources:
+`apt-get source PACKAGE`) and Firefox from Mozilla, under their own
+licences.

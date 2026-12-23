@@ -1,61 +1,60 @@
 # SegOS
 
-An operating system written from scratch in Rust, aiming to run **unmodified
-Linux applications** (and, through Wine/Proton, Windows ones) by implementing
-the Linux system call interface in a new kernel.
+A light operating system written from scratch in Rust: its own UEFI
+bootloader, kernel and desktop. **Unmodified Linux programs** run on it,
+because the kernel answers Linux's own system calls, and **ordinary 64-bit
+Windows programs** open in windows right next to them, through a layer of
+SegOS's own (no Wine).
 
-Status: **Phase 7 (graphics and input) done**. SegOS boots on UEFI with
-its own bootloader, finds its disks (virtio, NVMe and SATA drivers,
-interrupt-driven) and boots from a read-write **ext4 root file system**.
-On it, **unmodified Linux programs** run as Ubuntu builds them,
-dynamically linked against glibc: **bash, GNU coreutils, Python 3.13 and
-gcc**, which compiles a C program on SegOS that then runs. Behind them:
-threads, futexes, `epoll`/`eventfd`/`timerfd`/`signalfd`, `fork`,
-signals, pipes, mounts, FAT32, a block cache and a page cache. And it is
-**on the network**: its own TCP/IP stack in Rust (virtio-net, ARP, IPv4,
-ICMP, UDP, TCP, DHCP, netlink), so Ubuntu's `curl` fetches pages over
-**HTTPS** and `ssh` logs in to another machine. Twenty-two conformance tests
-print byte for byte what they print on Linux. And it has **a desktop**:
-Ubuntu's unmodified Wayland compositor, **weston**, runs on SegOS's own
-DRM/KMS device with keyboard and mouse through evdev and libinput, and
-shows Wayland clients. SegOS also has **its own desktop in Rust**,
-`segdesk`: a light, Plasma-style Wayland compositor and shell (panel,
-launcher, task buttons, clock, window title bars, login and lock
-screens), with `segterm`, its terminal, running on SegOS's
-pseudo-terminals. Phase 8 (desktop applications, and Arch Linux's pacman
-and yay) is in progress.
+[Website](https://seglinux.vercel.app) ·
+[Download the ISO](https://github.com/SegMind25/SegOS/releases/latest) ·
+[Roadmap](docs/plan.md)
 
-The operating system itself is all in this repository: the bootloader, the
-kernel and the build tool use no third-party crates, only Rust's `core`,
-`alloc` and (for the build tool) `std`. What runs *on* it is ordinary
-Linux software, unmodified: BusyBox from Ubuntu, and test programs in
-`userland/` written in C and built with the normal Linux toolchain
-(`musl-gcc`), because the point is that SegOS runs what Linux compilers
-produce.
+![Notepad++ for Windows beside SegOS's terminal](docs/screenshots/40-windows.png)
 
-The whole roadmap, from here to Steam: [docs/plan.md](docs/plan.md).
+- **Linux programs**: bash, Python, gcc, Firefox and LibreOffice as Ubuntu
+  and Mozilla build them; Arch and Artix Linux's packages with pacman.
+- **Windows programs**: Notepad++, gVim and 7-Zip have been tried.
+- **A full desktop**: files, text editor, image viewer, calculator, system
+  monitor, settings, terminal, seven themes, accounts and screen lock.
+- **Light**: 15 MB of memory in use at a shell, about 50 MB with the
+  desktop and a program open.
+- **Everything in this repository**: no third-party crates.
 
-![A BusyBox shell session on SegOS's own screen console](docs/images/console.png)
-
-*SegOS today, in QEMU: Ubuntu's BusyBox shell on the kernel's framebuffer
-console. `ls /bin | grep sh | wc -l` is the Phase 3 demo; `ps` and `free`
-read `/proc`; `hello` is a musl program built on Linux.*
+SegOS is young. It is tested in virtual machines and has not been tested
+on real PCs yet. There are no drivers for AMD, Intel or NVIDIA graphics
+cards or for Wi-Fi, and games with 3D graphics, Microsoft Office, .NET and
+32-bit Windows programs do not run.
 
 ## How SegOS works
 
 ### The idea: speak Linux, run everything
 
-Steam, Firefox, Discord, Blender and Wine are already built as Linux
-programs. Nobody will rewrite them for a new OS, so SegOS does the opposite:
+Firefox, LibreOffice, Blender and thousands of others are already built as
+Linux programs. Nobody will rewrite them for a new OS, so SegOS does the opposite:
 its kernel answers the **same system calls as Linux** (same numbers, same
 data structures, same error codes) and provides the same `/proc`, `/sys` and
 `/dev` files. A program cannot tell it is not on Linux, so it runs
-unmodified. Windows games come along through Wine and Proton, which are
-Linux programs themselves.
+unmodified.
+
+### Windows programs
+
+`segwin` does for Windows programs what the C library does for Linux ones.
+It loads the `.exe` into an ordinary SegOS process, where its code runs
+directly on the processor, and gives it the functions of Windows'
+libraries (files, threads, windows, menus, dialogs, drawing, the registry,
+sockets, the C runtime), written in Rust in
+[`userland/segdesk/src/win`](userland/segdesk/src/win). Its windows are
+Wayland windows like any other program's. Open an `.exe` from Files, or
+start it from the terminal by its name:
+
+```bash
+./program.exe
+```
 
 ```mermaid
 flowchart TB
-    apps["<b>Unmodified Linux apps</b><br/>bash · Firefox · Steam · Wine/Proton"]
+    apps["<b>Unmodified Linux apps</b><br/>bash · Firefox · LibreOffice · segwin"]
     libc["<b>glibc / musl</b><br/>the normal C libraries, unmodified"]
     abi{{"Linux system call interface"}}
     kernel["<b>segkernel</b>, Rust, written from scratch<br/>processes · memory · files · network · drivers"]
@@ -196,8 +195,8 @@ laid out as on Linux:
 ## The plan
 
 Eleven phases. Each one ends with a demo that has to pass in QEMU and in CI
-before the next starts. The goal at the end: install SegOS like any OS, then
-install Steam and play.
+before the next starts. The goal at the end: install SegOS like any OS and
+use it every day.
 
 ```mermaid
 flowchart TB
@@ -211,22 +210,21 @@ flowchart TB
     end
     subgraph D["Desktop and games"]
         direction LR
-        P7["7 · Graphics, input<br/>a desktop"]:::done -->  P8["8 · Desktop apps<br/>Firefox, Chromium"]:::next --> P9["9 · Games<br/>Wine/Proton, Steam"] --> P10["10 · Release<br/>installer, updates"]
+        P7["7 · Graphics, input<br/>a desktop"]:::done -->  P8["8 · Desktop apps<br/>Firefox, LibreOffice"]:::next --> P9["9 · Windows programs,<br/>games"]:::next --> P10["10 · Release<br/>installer, updates"]:::next
     end
     F --> L --> D
     classDef done fill:#1f6f43,stroke:#2ea043,color:#fff
     classDef next fill:#9a6700,stroke:#d4a72c,color:#fff
 ```
 
-Green is done, amber is next.
+Green is done, amber is under way.
 
 How progress is measured: small test programs whose output is recorded on
 real Linux and compared on SegOS (`userland/tests/`, see below); a
 published table of which Linux system calls work; and a ladder of real
-applications run in CI, from BusyBox up to Steam.
+applications run in CI, from BusyBox up to Firefox and a Windows program.
 
-Honest expectation: a working shell within months, a desktop with a browser
-in 2 to 3 years, games after that. Drivers for real graphics cards are the
+Drivers for real graphics cards are the
 hardest part, as they were for every new OS. The details, phase by phase,
 are in [docs/plan.md](docs/plan.md).
 
@@ -327,6 +325,9 @@ cargo xtask key ~/segos-update.key
 SEGOS_UPDATE_KEY=~/segos-update.key cargo xtask release
 ```
 
+On GitHub, **Actions > Release > Run workflow** does the same and publishes
+it, with the key from the repository's secret `SEGOS_UPDATE_KEY`.
+
 `target/release-files` then has the disc, `segos.iso`, and the update's
 files, for a GitHub release or any HTTPS server
 (`/etc/segos/update.url` is where a system looks).
@@ -339,8 +340,7 @@ turns on SegOS's low-latency profile: the timer runs at 1000 Hz instead of
 Always on: real-time threads (`SCHED_FIFO`, `SCHED_RR`, which games' audio
 and render threads ask for) run before all others, with Linux's 5% reserve
 for the rest, `SCHED_IDLE` work only runs when nothing else would, and
-`futex_waitv`, which Wine and Proton's fsync use to wait on many Windows
-objects at once, is there. `segos-gamemode run GAME` turns it on for one
+`futex_waitv`, which waits on many objects at once, is there. `segos-gamemode run GAME` turns it on for one
 program.
 
 ### Themes
@@ -362,7 +362,7 @@ segos-theme list
 segos-theme ubuntu
 ```
 
-![The pixel-art desktop with segterm](docs/screenshots/12-terminal.png)
+![Settings, the system monitor and the calculator](docs/screenshots/42-apps.png)
 
 The other looks: [Ubuntu](docs/screenshots/20-theme-ubuntu.png),
 [Fedora](docs/screenshots/20-theme-fedora.png),
@@ -414,7 +414,7 @@ musl-gcc -static -O2 -o /tmp/t userland/tests/NAME.c && /tmp/t > userland/tests/
 | `kernel/src/syscall/` | the Linux system calls, by Linux number |
 | `kernel/src/fs/` | the VFS with symbolic links, tmpfs, `/dev` devices, pipes, `/proc`, cgroup v2 (`/sys/fs/cgroup`), the initramfs (cpio) unpacker |
 | `kernel/src/tty.rs` | the console terminal: line discipline, termios, job control |
-| `kernel/src/drivers/` | PCI and MSI, virtio (block, network, GPU), Intel network cards, NVMe, AHCI, Intel HD Audio, xHCI with USB hubs, HID keyboards and mice and mass storage, PS/2 keyboard |
+| `kernel/src/drivers/` | PCI and MSI, virtio (block, network, GPU), Intel network cards, NVMe, AHCI, Intel HD Audio, xHCI with USB hubs, HID keyboards, mice and tablets and mass storage, PS/2 keyboard |
 | `kernel/src/abi.rs` | Linux's error numbers, flags and structure layouts |
 | `kernel/src/task/` | kernel threads, scheduler and context switch, wait queues |
 | `kernel/src/sync.rs` | interrupt-safe spinlock, sleeping mutex |
@@ -433,10 +433,11 @@ Subsystems become their own crates once they grow (see the plan).
 
 MIT or Apache-2.0, at your option.
 
-The disk image also contains BusyBox, unmodified, from Ubuntu's
-`busybox-static` package (GPL-2.0; its source is Ubuntu's `busybox` source
-package, `apt-get source busybox`). It is not part of this repository.
+The disk image also contains programs that are not part of this repository,
+unmodified and under their own licences: BusyBox (GPL-2.0) and other
+packages from Ubuntu 24.04, whose sources `apt-get source PACKAGE` gets
+from Ubuntu, and Firefox from Mozilla (MPL-2.0).
 
-The previous project in this repository, SegLinux (a Linux distribution),
-is in the git history up to its 1.0.0 release: commit
+The Linux distribution that was in this repository before SegOS, SegLinux,
+is in the git history up to commit
 [`fededbe`](https://github.com/SegMind25/SegOS/commit/fededbe1b8a5d5d58cc89a27f7e7852b27409f80).

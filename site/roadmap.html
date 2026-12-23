@@ -4,17 +4,17 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Roadmap: SegOS</title>
-  <meta name="description" content="The SegOS roadmap: 11 phases from kernel bring-up to running Steam and Proton games on a from-scratch Rust kernel that implements the Linux ABI. Phases 0 to 7 are done: unmodified bash, Python, gcc, curl, ssh and the weston Wayland desktop run on SegOS. Phase 8, desktop apps, is next.">
+  <meta name="description" content="What works in SegOS today and what comes next, phase by phase: from the first boot to a desktop, Windows programs, games and real hardware.">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f7f5f1" media="(prefers-color-scheme: light)">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="SegOS">
-  <meta property="og:title" content="SegOS roadmap: from bring-up to Steam">
-  <meta property="og:description" content="11 phases, each ending in a working demo. Phases 0 to 7 done: bring-up to a Wayland desktop (weston) with networking and the full Linux userland. Phase 8, desktop apps, next.">
+  <meta property="og:title" content="SegOS roadmap">
+  <meta property="og:description" content="What works in SegOS today and what comes next, phase by phase.">
   <meta property="og:image" content="/assets/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="SegOS logo and tagline: a from-scratch OS in Rust that speaks Linux.">
+  <meta property="og:image:alt" content="The SegOS desktop.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
@@ -31,6 +31,7 @@
       <nav aria-label="Main">
         <ul class="nav">
           <li><a href="/">Home</a></li>
+          <li><a href="/#download">Download</a></li>
           <li><a href="/roadmap" aria-current="page">Roadmap</a></li>
           <li><a href="https://github.com/SegMind25/SegOS">GitHub</a></li>
         </ul>
@@ -41,20 +42,18 @@
   <main id="main">
     <div class="wrap">
       <section class="hero" aria-labelledby="hero-title" style="padding-bottom:1.5rem">
-        <p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>4 of 11 phases done</span></p>
-        <h1 id="hero-title">From bring-up to Steam, one demo at a time.</h1>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>8 of 11 phases done, 3 under way</span></p>
+        <h1 id="hero-title">What works, and what comes next.</h1>
         <p class="lede">
-          Every phase ends with a demo that must work in QEMU and in CI, and no
-          phase starts before the previous one passes. The phases build on each
-          other: a scheduler before processes, processes before a shell, a
-          shell before a desktop.
+          SegOS is built in phases. Each one ends with a demonstration that runs
+          in a virtual machine on every change, so what is marked done stays done.
         </p>
       </section>
 
-      <div class="progress" role="img" aria-label="Progress: phases 0 to 7 done, phase 8 next, phases 9 to 10 planned">
-        <span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span><span class="wip"></span><span></span><span></span>
+      <div class="progress" role="img" aria-label="Progress: phases 0 to 7 done, phases 8 to 10 under way">
+        <span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span><span class="done"></span><span class="wip"></span><span class="wip"></span><span class="wip"></span>
       </div>
-      <p class="progress-legend">Phases 0&ndash;7 done &middot; Phase 8 next &middot; Phases 9&ndash;10 planned</p>
+      <p class="progress-legend">Phases 0&ndash;7 done &middot; Phases 8&ndash;10 under way</p>
 
       <div class="table-wrap">
         <table class="phases">
@@ -62,121 +61,106 @@
           <thead>
             <tr>
               <th scope="col">Phase</th>
-              <th scope="col">What gets built</th>
-              <th scope="col">Done when</th>
-              <th scope="col">Effort*</th>
+              <th scope="col">What it covers</th>
+              <th scope="col">Shown by, or still open</th>
               <th scope="col">Status</th>
             </tr>
           </thead>
           <tbody>
             <tr class="is-done">
               <th scope="row"><span class="num">0</span> Bring-up</th>
-              <td data-label="What gets built">Workspace, xtask, own UEFI bootloader (segboot), serial + framebuffer console, GDT/IDT, exceptions, physical frame allocator, kernel heap, paging</td>
-              <td data-label="Done when">Kernel prints &ldquo;SegOS&rdquo; in QEMU, panics show a backtrace, CI boots it</td>
-              <td data-label="Effort" class="effort">2&ndash;4 weeks</td>
+              <td data-label="What it covers">Workspace, xtask, own UEFI bootloader (segboot), serial + framebuffer console, GDT/IDT, exceptions, physical frame allocator, kernel heap, paging</td>
+              <td data-label="Shown by">Kernel prints &ldquo;SegOS&rdquo; in QEMU, panics show a backtrace, CI boots it</td>
               <td class="status"><span class="badge done">Done</span></td>
             </tr>
             <tr class="is-done">
               <th scope="row"><span class="num">1</span> Multitasking</th>
-              <td data-label="What gets built">APIC timer, kernel threads, preemptive scheduler, SMP bring-up, spinlocks/mutexes</td>
-              <td data-label="Done when">4 CPUs run kernel threads in parallel</td>
-              <td data-label="Effort" class="effort">1&ndash;2 months</td>
+              <td data-label="What it covers">APIC timer, kernel threads, preemptive scheduler, SMP bring-up, spinlocks/mutexes</td>
+              <td data-label="Shown by">4 CPUs run kernel threads in parallel</td>
               <td class="status"><span class="badge done">Done</span></td>
             </tr>
             <tr class="is-done">
               <th scope="row"><span class="num">2</span> First user process</th>
-              <td data-label="What gets built">Ring 3, <code>syscall</code>/<code>sysret</code>, ELF loader, address spaces, initramfs (cpio), tmpfs, ~40 syscalls (<code>read</code>, <code>write</code>, <code>mmap</code>, <code>brk</code>, <code>exit</code>, &hellip;)</td>
-              <td data-label="Done when">A static musl &ldquo;hello world&rdquo; built on Linux runs unmodified</td>
-              <td data-label="Effort" class="effort">1&ndash;2 months</td>
+              <td data-label="What it covers">Ring 3, <code>syscall</code>/<code>sysret</code>, ELF loader, address spaces, initramfs (cpio), tmpfs, ~40 syscalls (<code>read</code>, <code>write</code>, <code>mmap</code>, <code>brk</code>, <code>exit</code>, &hellip;)</td>
+              <td data-label="Shown by">A static musl &ldquo;hello world&rdquo; built on Linux runs unmodified</td>
               <td class="status"><span class="badge done">Done</span></td>
             </tr>
             <tr class="is-done">
               <th scope="row"><span class="num">3</span> A shell</th>
-              <td data-label="What gets built"><code>fork</code> with copy-on-write, <code>execve</code>, <code>wait4</code>, pipes, signals, TTY + line discipline, <code>ioctl(TCGETS&hellip;)</code>, devfs, procfs basics</td>
-              <td data-label="Done when">BusyBox <code>sh</code> runs; <code>ls | grep | wc</code> works</td>
-              <td data-label="Effort" class="effort">2&ndash;3 months</td>
+              <td data-label="What it covers"><code>fork</code> with copy-on-write, <code>execve</code>, <code>wait4</code>, pipes, signals, TTY + line discipline, <code>ioctl(TCGETS&hellip;)</code>, devfs, procfs basics</td>
+              <td data-label="Shown by">BusyBox <code>sh</code> runs; <code>ls | grep | wc</code> works</td>
               <td class="status"><span class="badge done">Done</span></td>
             </tr>
             <tr class="is-done">
               <th scope="row"><span class="num">4</span> Real storage</th>
-              <td data-label="What gets built">PCI, virtio-blk, NVMe, AHCI, page cache, ext4 (read, then write), fat32 for the EFI partition</td>
-              <td data-label="Done when">Boots from a disk with a full rootfs</td>
-              <td data-label="Effort" class="effort">2&ndash;3 months</td>
+              <td data-label="What it covers">PCI, virtio-blk, NVMe, AHCI, page cache, ext4 (read, then write), fat32 for the EFI partition</td>
+              <td data-label="Shown by">Boots from a disk with a full rootfs</td>
               <td class="status"><span class="badge done">Done</span></td>
             </tr>
             <tr class="is-done">
               <th scope="row"><span class="num">5</span> glibc and dynamic linking</th>
-              <td data-label="What gets built"><code>ld-linux.so</code>, threads (<code>clone</code> flags, TLS, <code>futex</code>, <code>set_robust_list</code>), <code>epoll</code>, <code>eventfd</code>, <code>timerfd</code>, <code>signalfd</code>, <code>poll</code>/<code>select</code>, <code>/proc/self/*</code></td>
-              <td data-label="Done when">Unmodified Debian/Artix userland: bash, coreutils, python3, gcc compiling a program</td>
-              <td data-label="Effort" class="effort">3&ndash;4 months</td>
+              <td data-label="What it covers"><code>ld-linux.so</code>, threads (<code>clone</code> flags, TLS, <code>futex</code>, <code>set_robust_list</code>), <code>epoll</code>, <code>eventfd</code>, <code>timerfd</code>, <code>signalfd</code>, <code>poll</code>/<code>select</code>, <code>/proc/self/*</code></td>
+              <td data-label="Shown by">Unmodified Debian/Artix userland: bash, coreutils, python3, gcc compiling a program</td>
               <td class="status"><span class="badge done">Done</span></td>
             </tr>
             <tr class="is-done">
               <th scope="row"><span class="num">6</span> Networking</th>
-              <td data-label="What gets built">virtio-net, its own TCP/IP stack (IPv4, ICMP, UDP, TCP, DHCP), unix sockets incl. <code>SCM_RIGHTS</code>, netlink (route)</td>
-              <td data-label="Done when"><code>curl https://&hellip;</code> and <code>ssh</code> work</td>
-              <td data-label="Effort" class="effort">2&ndash;3 months</td>
+              <td data-label="What it covers">virtio-net, its own TCP/IP stack (IPv4, ICMP, UDP, TCP, DHCP), unix sockets incl. <code>SCM_RIGHTS</code>, netlink (route)</td>
+              <td data-label="Shown by"><code>curl https://&hellip;</code> and <code>ssh</code> work</td>
               <td class="status"><span class="badge done">Done</span></td>
             </tr>
             <tr class="is-done">
               <th scope="row"><span class="num">7</span> Graphics and input</th>
-              <td data-label="What gets built">DRM/KMS on the firmware framebuffer (simpledrm), evdev keyboard and PS/2 mouse, <code>memfd</code>, <code>mremap</code>, udev-shaped <code>/sys</code></td>
-              <td data-label="Done when">A Wayland compositor (weston) and its desktop shell run unchanged on SegOS</td>
-              <td data-label="Effort" class="effort">4&ndash;6 months</td>
+              <td data-label="What it covers">DRM/KMS on the firmware framebuffer (simpledrm), evdev keyboard and PS/2 mouse, <code>memfd</code>, <code>mremap</code>, udev-shaped <code>/sys</code></td>
+              <td data-label="Shown by">A Wayland compositor (weston) and its desktop shell run unchanged on SegOS</td>
               <td class="status"><span class="badge done">Done</span></td>
             </tr>
             <tr class="is-wip">
-              <th scope="row"><span class="num">8</span> Desktop apps</th>
-              <td data-label="What gets built">Sound (virtio-snd, Intel HDA &rarr; ALSA interface), <code>inotify</code>, <code>fanotify</code>, seccomp, namespaces (for Flatpak/Chromium sandbox), <code>io_uring</code> subset</td>
-              <td data-label="Done when">Firefox, Chromium, LibreOffice, Discord run</td>
-              <td data-label="Effort" class="effort">6+ months</td>
-              <td class="status"><span class="badge wip">Next</span></td>
+              <th scope="row"><span class="num">8</span> Desktop programs</th>
+              <td data-label="What works">Sound, <code>inotify</code>, seccomp, namespaces, cgroups; Firefox and LibreOffice run; SegOS&rsquo;s own desktop with files, editor, settings and more</td>
+              <td data-label="Still open">Chromium and Discord have not been tried</td>
+              <td class="status"><span class="badge wip">Under way</span></td>
             </tr>
-            <tr>
-              <th scope="row"><span class="num">9</span> Games</th>
-              <td data-label="What gets built">Mesa radv/iris on real AMD/Intel GPUs (amdgpu-compatible DRM is the largest single task), <code>ptrace</code>, cgroups v2 subset, Wine/Proton</td>
-              <td data-label="Done when">Steam installs; a Proton game runs</td>
-              <td data-label="Effort" class="effort">1 year+</td>
-              <td class="status"><span class="badge planned">Planned</span></td>
+            <tr class="is-wip">
+              <th scope="row"><span class="num">9</span> Windows programs and games</th>
+              <td data-label="What works">SegOS&rsquo;s own layer for 64-bit Windows programs, with Notepad++, gVim and 7-Zip tried; 3D graphics in virtual machines (virtio-gpu); a low-latency gaming mode</td>
+              <td data-label="Still open">Drivers for AMD and Intel graphics cards, Direct3D, Steam</td>
+              <td class="status"><span class="badge wip">Under way</span></td>
             </tr>
-            <tr>
+            <tr class="is-wip">
               <th scope="row"><span class="num">10</span> Release</th>
-              <td data-label="What gets built">Installer (reusing SegLinux Setup&rsquo;s design), updates, real-hardware testing, power management (ACPI S3, cpufreq)</td>
-              <td data-label="Done when">Installable ISO</td>
-              <td data-label="Effort" class="effort">ongoing</td>
-              <td class="status"><span class="badge planned">Planned</span></td>
+              <td data-label="What works">Installer, live disc, accounts, signed updates, suspend, processor speed control</td>
+              <td data-label="Still open">Testing on real PCs, Wi-Fi, Secure Boot</td>
+              <td class="status"><span class="badge wip">Under way</span></td>
             </tr>
           </tbody>
         </table>
       </div>
-      <p class="footnote">* Rough effort for one or two experienced developers. Source: <a href="https://github.com/SegMind25/SegOS/blob/HEAD/docs/plan.md">docs/plan.md</a>.</p>
-
-      <p class="notice"><strong>Honest expectation:</strong> a shell in 3&ndash;6 months, a desktop with a browser in 2&ndash;3 years, Steam games longer. GPU drivers for real hardware are the hardest part, as they were for every other new OS.</p>
+      <p class="footnote">The details of every phase: <a href="https://github.com/SegMind25/SegOS/blob/HEAD/docs/plan.md">docs/plan.md</a>.</p>
     </div>
 
     <section aria-labelledby="measure-title" style="margin-top:3rem">
       <div class="wrap">
         <div class="section-head">
-          <p class="kicker">Compatibility</p>
-          <h2 id="measure-title">How &ldquo;runs Linux apps&rdquo; gets measured</h2>
-          <p>Claims are only as good as the tests behind them. These arrive with the phases that make them possible.</p>
+          <h2 id="measure-title">How it is tested</h2>
+          <p>Every change to SegOS goes through all of this before it counts.</p>
         </div>
         <div class="grid">
           <article class="card">
-            <h3>Syscall conformance suite</h3>
-            <p>Small programs whose output is recorded on real Linux and compared on SegOS, plus LTP, gVisor&rsquo;s syscall tests and musl&rsquo;s libc-test.</p>
+            <h3>The same as Linux</h3>
+            <p>22 test programs must print, byte for byte, what they print on Linux.</p>
           </article>
           <article class="card">
-            <h3>Syscall coverage table</h3>
-            <p>Generated from the source: implemented, partial or <code>ENOSYS</code> for all ~360 x86-64 Linux syscalls.</p>
+            <h3>The kernel itself</h3>
+            <p>55 tests run inside the kernel on four processors, in a debug and in a release build.</p>
           </article>
           <article class="card">
-            <h3>Application ladder</h3>
-            <p>BusyBox &rarr; bash &rarr; coreutils &rarr; python &rarr; gcc &rarr; curl &rarr; weston &rarr; SegLinux compositor &rarr; Firefox &rarr; Steam, run in CI.</p>
+            <h3>Used like a person would</h3>
+            <p>Commands are typed, windows opened and the picture on the screen checked: shell, desktop, Firefox, a Windows program, Arch&rsquo;s pacman.</p>
           </article>
           <article class="card">
-            <h3><code>strace</code> first</h3>
-            <p>Before working on an application, trace it on Linux to find exactly which syscalls it needs.</p>
+            <h3>Installed and updated</h3>
+            <p>The disc is started, SegOS installed on an empty disk, started from there and updated, also when the power goes in the middle.</p>
           </article>
         </div>
       </div>
@@ -184,14 +168,13 @@
 
     <section aria-labelledby="goals-title">
       <div class="wrap"><div class="prose">
-        <p class="kicker">Scope</p>
-        <h2 id="goals-title">Not on the list (for the first years)</h2>
+        <h2 id="goals-title">Not planned for now</h2>
         <ul>
           <li>Running Linux kernel modules</li>
           <li>NVIDIA&rsquo;s proprietary driver</li>
           <li>Secure Boot signed by Microsoft</li>
           <li>32-bit-only hardware</li>
-          <li>Architectures other than x86-64 (aarch64 later)</li>
+          <li>Architectures other than x86-64</li>
         </ul>
         <p>Kernel code is original, under MIT or Apache-2.0; nothing is copied from Linux (GPL-2.0). Linux source is read for semantics only.</p>
       </div></div>
@@ -200,7 +183,7 @@
 
   <footer class="site-footer">
     <div class="wrap">
-      <p>SegOS &middot; MIT or Apache-2.0. SegOS replaces SegLinux, the Linux distribution previously built in this repository.</p>
+      <p>SegOS &middot; MIT or Apache-2.0</p>
       <ul>
         <li><a href="/">Home</a></li>
         <li><a href="https://github.com/SegMind25/SegOS">GitHub</a></li>

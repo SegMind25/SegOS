@@ -1,0 +1,66 @@
+# Makes a release: the disc, its checksum and, with the secret
+# SEGOS_UPDATE_KEY, the signed files that installed systems update from.
+# Started by hand: Actions > Release > Run workflow.
+name: Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "Version, such as 0.1.0"
+        required: true
+        default: "0.1.0"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check the version
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::not a version: $VERSION"; exit 1; }
+      - name: Install QEMU, OVMF and what is on the disc
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf musl-tools e2fsprogs openssh-client openssh-server weston xkb-data fonts-dejavu-core fonts-dejavu-mono libgtk-3-0t64 libasound2t64 libx11-xcb1 adwaita-icon-theme librsvg2-common shared-mime-info gsettings-desktop-schemas xz-utils fontconfig dbus-daemon dbus-bin alsa-utils zstd git gcc-mingw-w64-x86-64-win32 && sudo apt-get install -y --no-install-recommends libreoffice-writer libreoffice-gtk3 liblangtag-common libnss3 fonts-liberation fonts-opensymbol strace && sudo mkdir -p /run/sshd
+      - name: Allow KVM and unprivileged user namespaces
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - name: Cache the Firefox download
+        uses: actions/cache@v4
+        with:
+          path: target/firefox/*.tar.xz
+          key: firefox-${{ hashFiles('xtask/src/firefox.rs') }}
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show
+      - name: Install from the disc in QEMU
+        run: cargo xtask test-install --release
+      - name: Build the release
+        env:
+          KEY: ${{ secrets.SEGOS_UPDATE_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            (umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/update.key")
+            SEGOS_UPDATE_KEY="$RUNNER_TEMP/update.key" cargo xtask release
+            rm "$RUNNER_TEMP/update.key"
+          else
+            echo "::warning::no secret SEGOS_UPDATE_KEY: systems installed from this disc cannot update themselves"
+            cargo xtask iso
+            mkdir -p target/release-files
+            mv target/segos.iso target/release-files/
+            (cd target/release-files && sha256sum segos.iso > SHA256SUMS)
+          fi
+          ls -l target/release-files
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          gh release create "v$VERSION" target/release-files/* --target "$GITHUB_SHA" \
+            --title "SegOS $VERSION" --notes-file docs/release-notes.md --latest

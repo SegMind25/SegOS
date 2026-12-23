@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SegOS: a from-scratch OS in Rust that speaks Linux</title>
-  <meta name="description" content="SegOS is an operating system written from scratch in Rust. Its kernel implements the Linux system call interface so it can, in time, run unmodified Linux applications, and Windows ones through Wine and Proton. Early development: it boots from its own ext4 disk and runs unmodified Linux programs: bash, coreutils, Python and gcc.">
+  <title>SegOS: a light operating system in Rust for Linux and Windows programs</title>
+  <meta name="description" content="SegOS is a light operating system written from scratch in Rust. It runs unmodified Linux programs and ordinary 64-bit Windows programs side by side, with its own desktop. Download the ISO and try it.">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f7f5f1" media="(prefers-color-scheme: light)">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="SegOS">
-  <meta property="og:title" content="SegOS: a from-scratch OS in Rust that speaks Linux">
-  <meta property="og:description" content="A new kernel in Rust that implements the Linux syscall ABI, so unmodified Linux apps (and Windows apps via Wine/Proton) can run on it. Phases 0 to 7 done: unmodified bash, Python, gcc, curl, ssh and the weston Wayland desktop run on it.">
+  <meta property="og:title" content="SegOS: a light operating system written in Rust">
+  <meta property="og:description" content="A light operating system written from scratch in Rust. Linux programs and ordinary Windows programs run side by side, on its own desktop.">
   <meta property="og:image" content="/assets/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
-  <meta property="og:image:alt" content="SegOS logo and tagline: a from-scratch OS in Rust that speaks Linux.">
+  <meta property="og:image:alt" content="The SegOS desktop.">
   <meta name="twitter:card" content="summary_large_image">
   <link rel="icon" href="/favicon.svg" type="image/svg+xml">
   <link rel="stylesheet" href="/style.css">
@@ -31,6 +31,7 @@
       <nav aria-label="Main">
         <ul class="nav">
           <li><a href="/" aria-current="page">Home</a></li>
+          <li><a href="/#download">Download</a></li>
           <li><a href="/roadmap">Roadmap</a></li>
           <li><a href="https://github.com/SegMind25/SegOS">GitHub</a></li>
         </ul>
@@ -41,239 +42,160 @@
   <main id="main">
     <div class="wrap">
       <section class="hero" aria-labelledby="hero-title">
-        <p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>Early development &middot; 6 of 11 phases done</span></p>
-        <h1 id="hero-title">A new operating system in Rust that <em>speaks Linux</em>.</h1>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>Version 0.1 &middot; early release</span></p>
+        <h1 id="hero-title">One light system for Linux <em>and Windows programs</em>.</h1>
         <p class="lede">
-          SegOS is a kernel written from scratch whose native interface is the
-          <strong>Linux system call ABI</strong>. The goal: run the applications
-          people already use, unmodified, and Windows programs through Wine and
-          Proton. Today it boots with its own bootloader, runs on every CPU,
-          and <strong>gives you a shell</strong>: BusyBox, exactly as Ubuntu
-          ships it, with pipes, job control and <code>^C</code>. Real disks
-          are next.
+          SegOS is an operating system <strong>written from scratch in Rust</strong>:
+          its own bootloader, kernel and desktop. Unmodified Linux programs run on
+          it, and ordinary 64-bit Windows programs open in windows right next to
+          them. The whole desktop uses about <strong>50&nbsp;MB</strong> of memory.
         </p>
         <div class="actions">
-          <a class="btn btn-primary" href="/roadmap">See the roadmap</a>
+          <a class="btn btn-primary" href="https://github.com/SegMind25/SegOS/releases/latest/download/segos.iso">Download the ISO</a>
           <a class="btn" href="https://github.com/SegMind25/SegOS">
             <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
             Source on GitHub
           </a>
         </div>
+        <p class="footnote">For 64-bit PCs with UEFI. Free, MIT or Apache-2.0.</p>
       </section>
 
-      <figure class="console" aria-labelledby="console-cap">
-        <div class="console-bar" aria-hidden="true"><i></i><i></i><i></i><span>qemu-system-x86_64 &middot; segos.img</span></div>
-        <div class="shot" tabindex="0" role="region" aria-label="Kernel console screenshot">
-        <picture>
-          <img src="/assets/console.png" width="1280" height="416"
-               alt="A BusyBox shell session on the SegOS screen console. uname -a prints: Linux segos 6.6.0-segos-0.1.0 #1 SegOS 0.1.0 x86_64 GNU/Linux. ls /bin | grep sh | wc -l prints 3. hello prints Hello, world! echo $((6 * 7)) | tee /tmp/answer; cat /tmp/answer prints 42 twice. sleep 1 &amp; ps lists init, two shells and ps. free -m shows 502 MB total, 485 free. cat /proc/version prints: Linux version 6.6.0-segos-0.1.0 (SegOS 0.1.0, a kernel written in Rust that speaks Linux).">
-        </picture>
+      <figure class="console" aria-labelledby="shot-cap">
+        <div class="shot">
+          <img src="/assets/desktop.png" width="1280" height="800"
+               alt="The SegOS desktop: Notepad++ for Windows with a C program in it, next to a terminal that compiled and ran it.">
         </div>
-        <figcaption id="console-cap">
-          SegOS today, in QEMU: Ubuntu&rsquo;s BusyBox shell on the kernel&rsquo;s
-          own screen console. <code>ls /bin | grep sh | wc -l</code> is the
-          Phase 3 demo; <code>ps</code> and <code>free</code> read
-          <code>/proc</code>; <code>hello</code> is a musl program built on Linux.
-          <a href="/assets/console-full.png">Full 1280&times;800 screenshot</a>.
+        <figcaption id="shot-cap">
+          Notepad++ for Windows beside SegOS&rsquo;s own Terminal, on the
+          pixel-art theme. Six more themes are in Settings.
         </figcaption>
       </figure>
     </div>
 
-    <section aria-labelledby="why-title">
-      <div class="wrap split">
+    <section aria-labelledby="what-title">
+      <div class="wrap">
+        <div class="section-head">
+          <h2 id="what-title">What it runs</h2>
+          <p>Programs run as their makers built them. Nothing is ported or recompiled for SegOS.</p>
+        </div>
+        <div class="grid">
+          <article class="card">
+            <h3>Linux programs</h3>
+            <p>The kernel answers Linux&rsquo;s own system calls. Firefox and LibreOffice are on the disc, with bash, Python and gcc. Tests also install Arch and Artix packages with pacman and yay.</p>
+          </article>
+          <article class="card">
+            <h3>Windows programs</h3>
+            <p>SegOS has its own Windows layer, written in Rust; there is no Wine in it. Notepad++, gVim and 7-Zip have been tried. Open an <code>.exe</code> from Files or by its name.</p>
+          </article>
+          <article class="card">
+            <h3>A full desktop</h3>
+            <p>Files, text editor, image viewer, calculator, system monitor, settings and terminal; accounts, screen lock, suspend and signed updates.</p>
+          </article>
+        </div>
+        <p class="notice"><strong>Not yet:</strong> games with 3D graphics, Microsoft Office, Photoshop, .NET and 32-bit Windows programs do not run. There are no drivers for AMD, Intel or NVIDIA graphics cards or for Wi-Fi: the screen works through the firmware, and the network through a cable.</p>
+      </div>
+    </section>
+
+    <section id="download" aria-labelledby="dl-title">
+      <div class="wrap split split-wide-end">
         <div>
-          <p class="kicker">The idea</p>
-          <h2 id="why-title">Why the Linux ABI means &ldquo;runs every application&rdquo;</h2>
+          <h2 id="dl-title">Download and try it</h2>
           <p>
-            The programs people actually use (Steam, Firefox, Chromium, Discord,
-            Blender, LibreOffice) already exist as <strong>Linux x86-64
-            binaries</strong>. Nobody is going to port them to a new operating
-            system. So instead of asking applications to change, SegOS changes
-            the kernel.
+            One file starts SegOS from a USB stick or in a virtual machine without
+            changing the computer. <strong>Install SegOS</strong> in the launcher
+            puts it on a disk.
           </p>
-          <p>
-            The kernel loads the same ELF files and answers the
-            <strong>same system calls</strong>, with the same numbers, structures
-            and error codes, and provides the same <code>/proc</code>,
-            <code>/sys</code> and <code>/dev</code> files programs read.
-            Unmodified glibc or musl sits on top, and the application cannot
-            tell the difference.
-          </p>
-          <p>
-            Windows software then comes along the same way it does on Linux
-            today: <strong>Wine and Proton are Linux programs</strong>.
-          </p>
-          <p>
-            This is the route taken by gVisor, Asterinas, Kerla and Maestro, and
-            by FreeBSD&rsquo;s and Windows&rsquo; (WSL1) Linux layers. It is the
-            realistic way for a new kernel to reach real software.
+          <div class="actions">
+            <a class="btn btn-primary" href="https://github.com/SegMind25/SegOS/releases/latest/download/segos.iso">segos.iso</a>
+            <a class="btn" href="https://github.com/SegMind25/SegOS/releases/latest">Checksum and notes</a>
+          </div>
+          <p class="notice">
+            SegOS is tested in virtual machines and <strong>has not been tested on
+            real PCs yet</strong>. Installing erases the disk you choose, so use one
+            with nothing you need on it.
           </p>
         </div>
+        <div>
+          <dl class="facts">
+            <div><dt>Computer</dt><dd>64-bit PC (x86-64) that starts with UEFI, Secure Boot turned off</dd></div>
+            <div><dt>Memory</dt><dd>1&nbsp;GB is plenty for the desktop; 2&nbsp;GB or more for Firefox</dd></div>
+            <div><dt>Disk</dt><dd>4&nbsp;GB or more to install: SATA, NVMe or virtio</dd></div>
+            <div><dt>Network</dt><dd>Cable: Intel e1000 family or virtio</dd></div>
+          </dl>
+          <div class="cmds">
+            <figure class="cmd">
+              <figcaption>Write it to a USB stick on Linux. This erases the stick: replace <code>sdX</code> with its name.</figcaption>
+              <pre><code>sudo dd if=segos.iso of=/dev/sdX bs=4M status=progress conv=fsync</code></pre>
+            </figure>
+            <figure class="cmd">
+              <figcaption>Or start it in QEMU</figcaption>
+              <pre><code>qemu-system-x86_64 -machine q35 -m 2G -smp 2 -accel kvm -cpu host \
+  -bios /usr/share/ovmf/OVMF.fd -cdrom segos.iso \
+  -device qemu-xhci -device usb-kbd -device usb-tablet</code></pre>
+            </figure>
+          </div>
+        </div>
+      </div>
+    </section>
 
-        <ol class="stack" aria-label="SegOS architecture, top to bottom">
-          <li><b>Unmodified applications</b><span>bash, coreutils, Mesa, Firefox, Steam, Wine/Proton</span></li>
-          <li><b>glibc / musl</b><span>unmodified C libraries</span></li>
-          <li class="abi">syscall boundary &middot; Linux ABI</li>
-          <li class="ours"><em class="tag">written in Rust</em><b>segkernel</b><span>linux-abi &middot; process &middot; mm &middot; vfs &middot; net &middot; drivers &middot; sched</span></li>
-          <li class="ours"><em class="tag">the small unsafe core</em><b>segkernel-hal</b><span>x86-64: GDT/IDT, APIC, ACPI, PCI(e)</span></li>
-          <li class="ours"><em class="tag">written in Rust</em><b>segboot</b><span>its own UEFI bootloader</span></li>
+    <section aria-labelledby="light-title">
+      <div class="wrap split">
+        <div>
+          <h2 id="light-title">Light because it is small</h2>
+          <p>
+            SegOS does not carry thirty years of drivers and services. The kernel,
+            the desktop with all its programs and the Windows layer are written for
+            this system alone, use no third-party libraries, and start only what is
+            needed.
+          </p>
+          <dl class="facts">
+            <div><dt>15&nbsp;MB</dt><dd>of memory in use with the network up and a shell</dd></div>
+            <div><dt>50&nbsp;MB</dt><dd>with the desktop running and Files open</dd></div>
+            <div><dt>1&nbsp;program</dt><dd>holds the desktop, its apps and the Windows layer</dd></div>
+          </dl>
+        </div>
+        <ol class="stack" aria-label="How SegOS is built, top to bottom">
+          <li><b>Your programs</b><span>Linux: Firefox, LibreOffice, Python &middot; Windows: Notepad++, 7-Zip</span></li>
+          <li class="ours"><em class="tag">written in Rust</em><b>segwin</b><span>Windows&rsquo; libraries for Windows programs</span></li>
+          <li class="ours"><em class="tag">written in Rust</em><b>segdesk</b><span>desktop, window manager and apps, over Wayland</span></li>
+          <li class="abi">Linux system calls</li>
+          <li class="ours"><em class="tag">written in Rust</em><b>segkernel</b><span>processes, memory, files, network, drivers</span></li>
+          <li class="ours"><em class="tag">written in Rust</em><b>segboot</b><span>UEFI bootloader</span></li>
         </ol>
       </div>
     </section>
 
-    <section aria-labelledby="design-title">
+    <section aria-labelledby="look-title">
       <div class="wrap">
         <div class="section-head">
-          <p class="kicker">Design</p>
-          <h2 id="design-title">Four decisions that shape everything</h2>
+          <h2 id="look-title">A closer look</h2>
         </div>
-        <div class="grid">
-          <article class="card">
-            <h3><span class="n">01</span> Linux ABI is the native ABI</h3>
-            <p>Not an emulation layer bolted on the side. There is no second &ldquo;own&rdquo; syscall interface to maintain.</p>
-          </article>
-          <article class="card">
-            <h3><span class="n">02</span> Monolithic, small unsafe core</h3>
-            <p>All <code>unsafe</code> lives in the HAL and a few audited modules; the rest is <code>#![forbid(unsafe_code)]</code>. No IPC cost per syscall.</p>
-          </article>
-          <article class="card">
-            <h3><span class="n">03</span> Drivers speak Linux&rsquo;s interfaces</h3>
-            <p>DRM/KMS ioctls, evdev and ALSA, so Mesa, libinput and PipeWire work without changes.</p>
-          </article>
-          <article class="card">
-            <h3><span class="n">04</span> Measured against real software</h3>
-            <p>A syscall conformance suite compared with real Linux, plus an application ladder from BusyBox up to Steam.</p>
-          </article>
+        <div class="shots">
+          <figure><img src="/assets/windows.png" width="1280" height="800" loading="lazy" alt="7-Zip's file manager for Windows showing the contents of an archive on the SegOS desktop."><figcaption>7-Zip for Windows with an archive open</figcaption></figure>
+          <figure><img src="/assets/apps.png" width="1280" height="800" loading="lazy" alt="SegOS's calculator, system monitor and settings on the desktop."><figcaption>SegOS&rsquo;s own programs</figcaption></figure>
         </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="status-title">
-      <div class="wrap">
-        <div class="section-head">
-          <p class="kicker">Status</p>
-          <h2 id="status-title">Where it is right now</h2>
-          <p>Each phase ends with a demo that has to work in QEMU and in CI. Phases 0 to 7 have passed; Phase 8, desktop applications, is next.</p>
-        </div>
-        <div class="grid">
-          <div class="panel">
-            <h3>Phases 0&ndash;1 &middot; Bring-up, multitasking <span class="badge done">Done</span></h3>
-            <ul class="checklist done">
-              <li>Boots on UEFI with segboot, its own bootloader</li>
-              <li>No third-party crates: all of the OS is in the repository</li>
-              <li>Exceptions, frame allocator, paging, kernel heap</li>
-              <li>APIC timer, preemptive scheduler on every CPU</li>
-              <li>Spinlocks, sleeping mutexes, wait queues</li>
-            </ul>
-          </div>
-          <div class="panel">
-            <h3>Phase 2 &middot; First user program <span class="badge done">Done</span></h3>
-            <ul class="checklist done">
-              <li>Ring 3, <code>syscall</code> entry, FPU/SSE state per thread</li>
-              <li>Address spaces with demand paging, <code>mmap</code>, <code>brk</code></li>
-              <li>ELF loader and the Linux initial stack (argv, envp, auxv)</li>
-              <li>initramfs unpacked into tmpfs; <code>/dev</code> devices</li>
-              <li>A musl hello world built on Linux runs unmodified</li>
-            </ul>
-          </div>
-          <div class="panel">
-            <h3>Phase 3 &middot; A shell <span class="badge done">Done</span></h3>
-            <ul class="checklist done">
-              <li>Ubuntu&rsquo;s BusyBox runs unmodified; <code>ls | grep | wc</code> works</li>
-              <li><code>fork</code> with copy-on-write, <code>execve</code>, <code>wait4</code>, process groups</li>
-              <li>Signals delivered to handlers, SA_RESTART, stop and continue</li>
-              <li>Pipes, <code>poll</code>/<code>select</code>, symbolic links, <code>/proc</code></li>
-              <li>A terminal: keyboard and serial input, line editing, <code>^C</code></li>
-              <li>140 Linux system call numbers; 3 tests match Linux byte for byte</li>
-            </ul>
-          </div>
-          <div class="panel">
-            <h3>Phase 4 &middot; Real storage <span class="badge done">Done</span></h3>
-            <ul class="checklist done">
-              <li>Boots from an ext4 root file system on disk, read-write</li>
-              <li>PCI; virtio-blk, NVMe and AHCI (SATA) drivers</li>
-              <li>GPT partitions; ext2/3/4 with journal replay; FAT32</li>
-              <li><code>mount</code>/<code>umount</code>, a block cache, a page cache</li>
-              <li>Real <code>MAP_SHARED</code> file mappings</li>
-              <li>Linux&rsquo;s <code>e2fsck</code> passes what SegOS writes</li>
-            </ul>
-          </div>
-          <div class="panel">
-            <h3>Phase 5 &middot; The full Linux userland <span class="badge done">Done</span></h3>
-            <ul class="checklist done">
-              <li>Unmodified bash, GNU coreutils, Python 3.13 and gcc run</li>
-              <li>gcc compiles a C program on SegOS, and it runs</li>
-              <li>glibc programs, dynamically linked by <code>ld-linux.so</code></li>
-              <li>Threads: <code>clone</code>, TLS, a complete <code>futex</code></li>
-              <li><code>epoll</code>, <code>eventfd</code>, <code>timerfd</code>, <code>signalfd</code></li>
-              <li>Interrupt-driven disk I/O (MSI-X)</li>
-            </ul>
-          </div>
-          <div class="panel">
-            <h3>Phase 6 &middot; Networking <span class="badge done">Done</span></h3>
-            <ul class="checklist done">
-              <li>Ubuntu&rsquo;s <code>curl</code> fetches over HTTPS; <code>ssh</code> logs in to another machine</li>
-              <li>Its own TCP/IP stack in Rust: Ethernet, ARP, IPv4, ICMP, UDP, TCP, DHCP</li>
-              <li>A virtio-net driver with MSI-X interrupts</li>
-              <li>Sockets: AF_INET, AF_UNIX with <code>SCM_RIGHTS</code>, netlink for <code>ip</code></li>
-            </ul>
-          </div>
-          <div class="panel">
-            <h3>Phase 7 &middot; Graphics and input <span class="badge done">Done</span></h3>
-            <ul class="checklist done">
-              <li>Ubuntu&rsquo;s weston (Wayland) runs, kiosk and desktop shells, with clients</li>
-              <li>DRM/KMS on the firmware framebuffer: dumb buffers, page flips</li>
-              <li>evdev keyboard and PS/2 mouse, found by libudev and libinput</li>
-              <li><code>memfd</code>, <code>mremap</code>, <code>flock</code>, a udev-shaped <code>/sys</code></li>
-            </ul>
-          </div>
-          <div class="panel">
-            <h3>Phase 8 &middot; Desktop apps <span class="badge wip">Next</span></h3>
-            <ul class="checklist">
-              <li>Sound, <code>inotify</code>, seccomp, namespaces</li>
-              <li>GPU drivers (virtio-gpu, then AMD/Intel)</li>
-            </ul>
-            <p class="notice"><span>Done when Firefox and Chromium run.</span></p>
-          </div>
-        </div>
-        <p style="margin-top:1.5rem"><a href="/roadmap">All 11 phases, from bring-up to Steam &rarr;</a></p>
       </div>
     </section>
 
     <section aria-labelledby="build-title">
       <div class="wrap split split-wide-end">
         <div>
-          <p class="kicker">Try it</p>
           <h2 id="build-title">Build it yourself</h2>
           <p>
-            You need Rust (the version is pinned in <code>rust-toolchain.toml</code>),
-            QEMU, OVMF and musl-gcc. The bootloader, the kernel and the tool that
-            writes the disk image are all in the repository, in Rust. What runs
-            on it is ordinary Linux software: the first build fetches Ubuntu&rsquo;s
-            <code>busybox-static</code> with <code>apt-get download</code>, and
-            musl-gcc builds the test programs in <code>userland/</code>.
+            Everything SegOS is made of is in one repository, with one build
+            command. Every change is tested by starting it in a virtual machine,
+            installing it, and using it.
           </p>
-          <p>
-            What you will see is the console above: a shell, on the QEMU window
-            and on your terminal. Everything lives in memory (no disk yet), and
-            <code>poweroff -f</code> turns it off.
-          </p>
+          <p><a href="/roadmap">What is done and what comes next</a></p>
         </div>
         <div class="cmds">
           <figure class="cmd">
-            <figcaption>Dependencies on Debian or Ubuntu</figcaption>
-            <pre><code><span class="p" aria-hidden="true">$ </span>sudo apt install qemu-system-x86 ovmf musl-tools git</code></pre>
+            <figcaption>On Debian or Ubuntu, with Rust installed</figcaption>
+            <pre><code>sudo apt install qemu-system-x86 ovmf musl-tools e2fsprogs git</code></pre>
           </figure>
           <figure class="cmd">
-            <figcaption>Get the source</figcaption>
-            <pre><code><span class="p" aria-hidden="true">$ </span>git clone https://github.com/SegMind25/SegOS
-<span class="p" aria-hidden="true">$ </span>cd SegOS</code></pre>
-          </figure>
-          <figure class="cmd">
-            <figcaption>Build, boot and test</figcaption>
-            <pre><code><span class="p" aria-hidden="true">$ </span>cargo xtask run          <span class="c"># build the disk image, boot it: a shell</span>
-<span class="p" aria-hidden="true">$ </span>cargo xtask test         <span class="c"># tests on Linux, in the kernel, in the shell</span>
-<span class="p" aria-hidden="true">$ </span>cargo xtask image        <span class="c"># target/segos.img, for a USB stick</span></code></pre>
+            <figcaption>Build it and start it in a window</figcaption>
+            <pre><code>git clone https://github.com/SegMind25/SegOS &amp;&amp; cd SegOS &amp;&amp; cargo xtask run</code></pre>
           </figure>
         </div>
       </div>
@@ -282,7 +204,7 @@
 
   <footer class="site-footer">
     <div class="wrap">
-      <p>SegOS &middot; MIT or Apache-2.0. SegOS replaces SegLinux, the Linux distribution previously built in this repository.</p>
+      <p>SegOS &middot; MIT or Apache-2.0</p>
       <ul>
         <li><a href="/roadmap">Roadmap</a></li>
         <li><a href="https://github.com/SegMind25/SegOS">GitHub</a></li>
@@ -290,5 +212,15 @@
       </ul>
     </div>
   </footer>
+  <script>
+    // Until the first release is out, the buttons say so.
+    fetch("https://api.github.com/repos/SegMind25/SegOS/releases/latest").then(r => {
+      if (r.status !== 404) return;
+      for (const a of document.querySelectorAll('a[href*="/releases/latest"]')) {
+        a.href = "https://github.com/SegMind25/SegOS#build-and-run";
+        a.textContent = a.classList.contains("btn-primary") ? "ISO coming soon" : "Build it yourself";
+      }
+    }).catch(() => {});
+  </script>
 </body>
 </html>

@@ -1,12 +1,13 @@
 # SegOS: a from-scratch operating system in Rust (plan)
 
-Status: **Phases 0 to 7 done; Phases 8, 9 and 10 begun** (sections 14 to
-16 say what works and what does not yet). SegOS boots on UEFI with its own
+Status: **Phases 0 to 7 done; Phases 8, 9 and 10 well under way**
+(sections 14 to 16 say what works and what does not yet). SegOS boots on UEFI with its own
 bootloader, segboot, mounts a read-write ext4 root from disk, and runs
 **unmodified, dynamically linked Linux programs**: Ubuntu's bash, Python,
 gcc, curl, ssh, weston, Firefox and LibreOffice, and Arch Linux's pacman in
-a chroot. It has its own desktop and an install disc. Twenty-two conformance
-tests print byte for byte what they print on Linux; 54 kernel tests pass
+a chroot. Ordinary 64-bit Windows programs run beside them through
+SegOS's own Windows layer. It has its own desktop and an install disc. Twenty-two conformance
+tests print byte for byte what they print on Linux; 55 kernel tests pass
 in QEMU on 4 CPUs (debug and release); CI types commands into the shell
 over the serial port and installs from the disc. No third-party crates.
 
@@ -24,8 +25,10 @@ That is the approach of gVisor, Asterinas, Kerla and Maestro, and of
 FreeBSD's and Windows' (WSL1) Linux layers. It is the only realistic route
 to "every application" for a new kernel.
 
-Windows programs then come for free in the same way they do today: Wine and
-Proton are Linux programs.
+Windows programs run through a layer of SegOS's own, `segwin`: it loads
+them into an ordinary process and gives them Windows' library functions,
+written in Rust (section 16). Wine and Proton are Linux programs and are
+not part of SegOS.
 
 Non-goals (at least for the first years): running Linux kernel modules,
 NVIDIA's proprietary driver, Secure Boot signed by Microsoft, legacy BIOS
@@ -37,7 +40,7 @@ architectures other than x86-64 (aarch64 later).
 ```
  ┌──────────────────────────────────────────────────────────────┐
  │ Unmodified Linux apps: bash, coreutils, Mesa, Firefox, Steam │
- │ Wine/Proton, SegLinux's Rust compositor and shell            │
+ │ SegOS's own: segdesk (desktop, apps), segwin (Windows apps)  │
  ├──────────────────────────────────────────────────────────────┤
  │ glibc / musl (unmodified)                                    │
  ╞══════════════════════ syscall boundary (Linux ABI) ══════════╡
@@ -630,6 +633,9 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    their interrupt-IN endpoints configured. A polling thread handles the
    reports: keyboard usages become set-1 scan codes for the PS/2 path
    (evdev and the console), mouse motion goes to the evdev mouse.
+   Other pointers are read by their report descriptors (`drivers/hid.rs`):
+   the USB tablet that virtual machine managers give for a mouse is
+   `/dev/input/event2`, with absolute positions.
    **Hubs**: a hub's ports are powered and reset, and the devices behind
    them addressed with a route string (and a transaction translator for
    low- and full-speed devices behind a high-speed hub). **Mass storage**
@@ -810,4 +816,26 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    them as `NAME.new`; `/home` is never touched. `cargo xtask key FILE`
    makes the secret key and `cargo xtask release` the release. Not there:
    going back to the version before.
-8. **Not yet**: Secure Boot.
+8. **Windows programs** (`userland/segdesk/src/win`, done for ordinary
+   ones): `segwin` loads a 64-bit `.exe` into an ordinary SegOS process
+   and gives it the functions of Windows' libraries, written here in Rust
+   (kernel32, user32, gdi32, comctl32, comdlg32, advapi32, shell32,
+   ws2_32, the C runtime and parts of others; no Wine). The program's own
+   code runs directly on the processor. Its windows are Wayland windows
+   like any other program's, `C:\` is the root of the file system, and the
+   registry is a file in the home folder. The kernel starts an `.exe` by
+   its name as it starts a script, and the Files window opens it.
+   Structured and C++ exceptions, threads, child programs, menus, dialogs
+   and the common controls work: Notepad++, gVim and 7-Zip's file manager
+   were tried. Not there: Direct3D and OpenGL, sound, COM servers (OLE,
+   shell extensions), GDI+, .NET, 32-bit programs, printing, and drivers,
+   so games with 3D graphics, Office or Photoshop do not run.
+9. **Light** (done): a program's file is mapped, not read: its pages come
+   from the page cache as they are first used, and every process running
+   it shares them (so the file may not be written while it runs:
+   `ETXTBSY`). With 1280x800 the desktop takes 41 MB of memory with the
+   kernel and the network, 51 MB with Files open; 15 MB without a desktop.
+   The desktop compares each new picture of a window with the last one
+   and draws only what differs, and only those rows go to the screen
+   (`DIRTYFB` with rectangles).
+10. **Not yet**: Secure Boot.
