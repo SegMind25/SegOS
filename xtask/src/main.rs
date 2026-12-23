@@ -865,7 +865,7 @@ fn amplitude(samples: &[i16], hz: f64) -> f64 {
 }
 
 /// What the card played: 1 s of 440 Hz, then that together with 660 Hz
-/// from a second program.
+/// from a second program, then 440 Hz again (for the timer).
 fn check_tone() -> Result<(), String> {
     let data = read(&root().join("target/audio.wav"))?;
     let Some(at) = data.windows(4).position(|w| w == b"data") else {
@@ -887,7 +887,7 @@ fn check_tone() -> Result<(), String> {
             _ => sounds.push((i, i)),
         }
     }
-    let mut ok = sounds.len() == 2;
+    let mut ok = sounds.len() == 3;
     for (i, &(from, to)) in sounds.iter().enumerate() {
         let secs = (to - from) as f64 / 48000.0;
         // (The middle, where both programs play.)
@@ -895,15 +895,15 @@ fn check_tone() -> Result<(), String> {
         let (a, b) = (amplitude(middle, 440.0), amplitude(middle, 660.0));
         println!("xtask: sound: {secs:.2} s of 440 Hz at {a:.0} and 660 Hz at {b:.0}");
         ok &= (0.98..=1.4).contains(&secs) && (11000.0..13000.0).contains(&a);
-        ok &= if i == 0 {
-            secs < 1.02 && b < 500.0
-        } else {
+        ok &= if i == 1 {
             (11000.0..13000.0).contains(&b)
+        } else {
+            secs < 1.02 && b < 500.0
         };
     }
     if !ok {
         return Err(format!(
-            "sound: expected 1 s of 440 Hz, then 440 and 660 Hz together, at 12000 each; \
+            "sound: expected 1 s of 440 Hz, then 440 and 660 Hz together, then 440 Hz, at 12000 each; \
              {} sounds in {} frames",
             sounds.len(),
             samples.len()
@@ -1637,12 +1637,12 @@ fn shell_session(img: &Path) -> Result<(), String> {
             "sleep 0.2; aplay -q /tmp/440.wav & aplay -q -M /tmp/660.wav; echo MIXED-$?; wait; amixer sset Master 80% | grep -o '80%. .-10.00dB' | head -1; amixer -q sset Master 100%",
             "MIXED-0",
         ));
-        if audio_input().is_some() {
-            // The timer that ticks with what plays.
-            steps.push((
+        // The timer that ticks with what plays.
+        steps.push((
             "aplay -q -M /tmp/440.wav & python3 -c \"import fcntl,os,struct,time; time.sleep(.3); f=os.open('/dev/snd/timer',os.O_RDONLY); fcntl.ioctl(f,0x40045402,struct.pack('i',1)); fcntl.ioctl(f,0x40345410,struct.pack('5i32x',3,-1,0,0,0)); fcntl.ioctl(f,0x54a0); b=os.read(f,32); print('TICK',struct.unpack('i',b[:4])[0],struct.unpack('I',b[24:28])[0]>0)\"; wait",
             "TICK 1 True",
         ));
+        if audio_input().is_some() {
             steps.push((
                 "arecord -q -M -d 1 -f S16_LE -r 48000 -c 2 /tmp/rec.wav; python3 -c \"import wave; w=wave.open('/tmp/rec.wav'); n=w.getnframes(); d=memoryview(w.readframes(n)).cast('h')[::2]; print('REC', n, round(sum((a<0)!=(b<0) for a,b in zip(d,d[1:]))/20)*10, max(d)//1000)\"",
                 "REC 48000 1000 8",
