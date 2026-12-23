@@ -7,7 +7,7 @@
 //!     segdesk --snapshot FILE.png [WxH]   (draw the shell, no screen)
 //!     segterm [-e COMMAND...]   (or segdesk --term: the terminal)
 //!     segfiles, segedit, segview, segcalc, segmonitor, segsettings
-//!     seginstall [--list | --auto DISK [NAME]]   (the installer)
+//!     seginstall [--list | --auto WHERE [NAME]]   (the installer)
 //!     segos-gamemode on | off | status | run COMMAND...
 //!     segos-theme [list | next | NAME]   (pixel, segos, ubuntu, ...)
 
@@ -15,6 +15,7 @@ mod apps;
 mod calc;
 mod clip;
 mod desk;
+mod disk;
 mod drm;
 mod edit;
 mod files;

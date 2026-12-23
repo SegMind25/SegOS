@@ -92,7 +92,7 @@
             <p>Files, text editor, image viewer, calculator, system monitor, settings and terminal; accounts, screen lock, suspend and signed updates.</p>
           </article>
         </div>
-        <p class="notice"><strong>Not yet:</strong> games with 3D graphics, Microsoft Office, Photoshop, .NET and 32-bit Windows programs do not run. There are no drivers for AMD, Intel or NVIDIA graphics cards or for Wi-Fi: the screen works through the firmware, and the network through a cable.</p>
+        <p class="notice"><strong>Not yet:</strong> games with 3D graphics, Microsoft Office, Photoshop, .NET and 32-bit Windows programs do not run. There are no drivers for AMD, Intel or NVIDIA graphics cards or for Wi-Fi: the screen works through the firmware, and the network through a cable or over USB.</p>
       </div>
     </section>
 
@@ -103,7 +103,8 @@
           <p>
             One file starts SegOS from a USB stick or in a virtual machine without
             changing the computer. <strong>Install SegOS</strong> in the launcher
-            puts it on a disk.
+            puts it on a disk: next to Windows or another Linux, in free space you
+            made there, or on all of it.
           </p>
           <div class="actions">
             <a class="btn btn-primary" href="https://github.com/SegMind25/SegOS/releases/latest/download/segos.iso">segos.iso</a>
@@ -111,8 +112,9 @@
           </div>
           <p class="notice">
             SegOS is tested in virtual machines and <strong>has not been tested on
-            real PCs yet</strong>. Installing erases the disk you choose, so use one
-            with nothing you need on it.
+            real PCs yet</strong>. Try it from the USB
+            stick first, which changes nothing, and make a backup before you
+            install it.
           </p>
         </div>
         <div>
@@ -120,13 +122,14 @@
             <div><dt>Computer</dt><dd>64-bit PC (x86-64) that starts with UEFI, Secure Boot turned off (or with your own key)</dd></div>
             <div><dt>Memory</dt><dd>1&nbsp;GB is plenty for the desktop; 2&nbsp;GB or more for Firefox</dd></div>
             <div><dt>Disk</dt><dd>4&nbsp;GB or more to install: SATA, NVMe or virtio</dd></div>
-            <div><dt>Network</dt><dd>Cable: Intel e1000 family or virtio</dd></div>
+            <div><dt>Network</dt><dd>Cable: Intel e1000 family or virtio. USB: network adapters and Android phones with USB tethering</dd></div>
           </dl>
           <div class="cmds">
             <figure class="cmd">
               <figcaption>Write it to a USB stick on Linux. This erases the stick: replace <code>sdX</code> with its name.</figcaption>
               <pre><code>sudo dd if=segos.iso of=/dev/sdX bs=4M status=progress conv=fsync</code></pre>
             </figure>
+            <p>On Windows, write it with <a href="https://etcher.balena.io">balenaEtcher</a>, or with <a href="https://rufus.ie">Rufus</a> in its &ldquo;DD image&rdquo; mode.</p>
             <figure class="cmd">
               <figcaption>Or start it in QEMU</figcaption>
               <pre><code>qemu-system-x86_64 -machine q35 -m 2G -smp 2 -accel kvm -cpu host \

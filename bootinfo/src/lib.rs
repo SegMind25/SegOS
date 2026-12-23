@@ -12,13 +12,14 @@
 //!   - the kernel's ELF segments at their link addresses (top 2 GiB), with
 //!     W/NX from the segment flags;
 //!   - all physical memory from 0 to max(4 GiB, end of the highest RAM
-//!     region, end of the framebuffer), rounded up to 1 GiB, at
+//!     or runtime services region, end of the framebuffer), rounded up to 1 GiB, at
 //!     [`BootInfo::hhdm_offset`] (the "direct map"), read-write,
 //!     no-execute, 2 MiB or 1 GiB pages. Device memory and reserved holes
 //!     above that (64-bit PCI BARs, for example) are not mapped: the kernel
 //!     maps what it needs itself;
 //!   - the same range identity-mapped (virtual = physical), read-write,
-//!     executable. The kernel may remove it once it no longer needs it.
+//!     executable. The kernel may take it out of its tables once it no
+//!     longer needs it; the firmware's runtime services do.
 //! - EFER.NXE and CR0.WP are set; the GDT and IDT are the firmware's (the
 //!   kernel loads its own first thing).
 
@@ -26,7 +27,7 @@
 
 /// "SEGBOOT\0" little-endian.
 pub const MAGIC: u64 = u64::from_le_bytes(*b"SEGBOOT\0");
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
 
 /// Virtual address of the direct map of physical memory.
 pub const HHDM_OFFSET: u64 = 0xffff_8000_0000_0000;
@@ -54,6 +55,15 @@ pub struct BootInfo {
     /// none.
     pub initramfs: u64,
     pub initramfs_len: u64,
+    /// Where segboot was loaded from.
+    pub boot_from: BootFrom,
+    /// The GPT's unique GUID of the partition segboot was loaded from, as
+    /// stored on disk ([`BootFrom::Partition`] only).
+    pub boot_partition: [u8; 16],
+    /// Physical address of the firmware's `EFI_SYSTEM_TABLE`, whose runtime
+    /// services may be called through the identity map (never through
+    /// other addresses: SetVirtualAddressMap is not called).
+    pub efi_system_table: u64,
 }
 
 // SAFETY: the kernel only reads the structure and the memory it points to.
@@ -79,6 +89,17 @@ impl BootInfo {
         // SAFETY: the bootloader guarantees pointer and length.
         unsafe { core::slice::from_raw_parts(self.memory_map, self.memory_map_len as usize) }
     }
+}
+
+#[repr(u32)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BootFrom {
+    /// The firmware did not say, or said something segboot does not know.
+    Unknown = 0,
+    /// A partition of a disk with a GPT.
+    Partition = 1,
+    /// A CD or DVD.
+    Disc = 2,
 }
 
 #[repr(C)]

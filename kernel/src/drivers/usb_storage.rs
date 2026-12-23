@@ -16,8 +16,9 @@ use crate::mm::{frame, phys_to_virt};
 use crate::sync::{Mutex, SpinLock};
 use alloc::format;
 use alloc::string::String;
-use alloc::sync::Arc;
+use alloc::sync::{Arc, Weak};
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicBool, Ordering};
 
 const MAJOR: u32 = 8;
 /// Sectors per command (64 KiB).
@@ -48,11 +49,18 @@ pub struct UsbDisk {
     read_only: bool,
     rdev: u64,
     eps: Mutex<Endpoints>,
+    controller: Weak<Mutex<Xhci>>,
+    /// Pulled out.
+    gone: AtomicBool,
 }
 
-/// Disks found while the controller was being set up, registered after
+/// Disks found while the controller was at work, registered after
 /// (registering reads the partition table, which needs the controller).
 static FOUND: SpinLock<Vec<(Arc<UsbDisk>, u32)>> = SpinLock::new(Vec::new());
+/// Disks in use, and the names of those that went, to be taken out of the
+/// system the same way.
+static DISKS: SpinLock<Vec<Arc<UsbDisk>>> = SpinLock::new(Vec::new());
+static LOST: SpinLock<Vec<String>> = SpinLock::new(Vec::new());
 
 /// Pages for a transfer of `len` bytes.
 struct Pages(Vec<u64>);
@@ -175,10 +183,13 @@ fn cdb10(op: u8, lba: u64, count: u16) -> [u8; 10] {
 
 impl UsbDisk {
     fn run(&self, cb: &[u8], data: Data) -> KResult<()> {
-        let mut g = xhci::XHCI.lock();
-        let x = g.as_mut().ok_or(Errno::EIO)?;
+        if self.gone.load(Ordering::Relaxed) {
+            return Err(Errno::EIO);
+        }
+        let controller = self.controller.upgrade().ok_or(Errno::EIO)?;
+        let mut x = controller.lock();
         let mut eps = self.eps.lock();
-        command(x, self.target, &mut eps, cb, data)
+        command(&mut x, self.target, &mut eps, cb, data)
     }
 
     fn check(&self, lba: u64, len: usize) -> KResult<()> {
@@ -288,11 +299,19 @@ pub(super) fn attach(x: &mut Xhci, slot: u32, place: Place, endpoints: &[(u8, u8
     // A device may need a moment (and a TEST UNIT READY) to be ready.
     let mut cap = [0u8; 8];
     let mut ready = false;
-    for _ in 0..20 {
+    for _ in 0..100 {
         let _ = command(x, t, &mut eps, &[0; 6], Data::None);
         if command(x, t, &mut eps, &cdb10(0x25, 0, 0), Data::In(&mut cap)).is_ok() {
             ready = true;
             break;
+        }
+        // REQUEST SENSE: a card reader without a card says so; a disk that
+        // still spins up gets the time.
+        let mut sense = [0u8; 18];
+        let _ = command(x, t, &mut eps, &cmd6(0x03, 0, 18), Data::In(&mut sense));
+        if sense[12] == 0x3a {
+            crate::info!("usb storage: slot {slot}: no medium");
+            return;
         }
         crate::time::sleep_ms(50);
     }
@@ -311,7 +330,8 @@ pub(super) fn attach(x: &mut Xhci, slot: u32, place: Place, endpoints: &[(u8, u8
     let read_only = command(x, t, &mut eps, &cmd6(0x1a, 0x3f, 4), Data::In(&mut mode)).is_ok()
         && mode[2] & 0x80 != 0;
     // The disk's name: the first free sdX.
-    let taken: Vec<String> = FOUND.lock().iter().map(|(d, _)| d.name.clone()).collect();
+    let mut taken: Vec<String> = FOUND.lock().iter().map(|(d, _)| d.name.clone()).collect();
+    taken.extend(DISKS.lock().iter().map(|d| d.name.clone()));
     let free = |n: &u32| {
         let name = format!("sd{}", (b'a' + *n as u8) as char);
         block::find(&name).is_none() && !taken.contains(&name)
@@ -327,6 +347,8 @@ pub(super) fn attach(x: &mut Xhci, slot: u32, place: Place, endpoints: &[(u8, u8
         read_only,
         rdev: crate::fs::dev::makedev(MAJOR, n * 16),
         eps: Mutex::new(eps),
+        controller: x.handle_to(),
+        gone: AtomicBool::new(false),
     };
     crate::info!(
         "usb: port {} route {:#x}: storage \"{} {}\" as {} ({} MiB{})",
@@ -341,10 +363,35 @@ pub(super) fn attach(x: &mut Xhci, slot: u32, place: Place, endpoints: &[(u8, u8
     FOUND.lock().push((Arc::new(disk), n * 16));
 }
 
-/// Registers the disks found (after the controller is in place).
-pub fn register_found() {
+/// The device in `slot` of a controller is gone: if it was a disk, reads
+/// and writes fail from now on.
+pub(super) fn lost(controller: &Weak<Mutex<Xhci>>, slot: u32) {
+    let is = |d: &Arc<UsbDisk>| d.target.slot == slot && d.controller.ptr_eq(controller);
+    let mut lost = LOST.lock();
+    let mut drop_from = |d: &Arc<UsbDisk>| {
+        d.gone.store(true, Ordering::Relaxed);
+        lost.push(d.name.clone());
+    };
+    DISKS
+        .lock()
+        .iter()
+        .filter(|d| is(d))
+        .for_each(&mut drop_from);
+    FOUND.lock().retain(|(d, _)| !is(d));
+}
+
+/// Registers the disks found and takes out those lost (after the
+/// controller has been let go of).
+pub fn settle() {
+    let lost = core::mem::take(&mut *LOST.lock());
+    for name in lost {
+        crate::info!("usb storage: {name} is gone");
+        block::remove_disk(&name);
+        DISKS.lock().retain(|d| d.name != name);
+    }
     let found = core::mem::take(&mut *FOUND.lock());
     for (d, minor) in found {
+        DISKS.lock().push(d.clone());
         block::register_disk(d, MAJOR, minor);
     }
 }

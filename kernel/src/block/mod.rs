@@ -40,10 +40,25 @@ pub trait BlockDevice: Send + Sync {
     }
     /// Linux device number (`st_rdev` of its node).
     fn rdev(&self) -> u64;
+    /// The size of the disk's own blocks, which its partition table counts
+    /// in.
+    fn block_size(&self) -> usize {
+        SECTOR_SIZE
+    }
+    /// A partition's place: the disk it is on, its GUID and first sector.
+    fn part(&self) -> Option<Part<'_>> {
+        None
+    }
 
     fn size_bytes(&self) -> u64 {
         self.sector_count() * SECTOR_SIZE as u64
     }
+}
+
+pub struct Part<'a> {
+    pub disk: &'a str,
+    pub guid: [u8; 16],
+    pub start: u64,
 }
 
 /// Reads `buf.len()` bytes at byte offset `off`, any alignment (bounce
@@ -94,6 +109,7 @@ pub fn write_bytes(dev: &dyn BlockDevice, off: u64, data: &[u8]) -> KResult<()> 
 pub struct Partition {
     name: String,
     disk: Arc<dyn BlockDevice>,
+    guid: [u8; 16],
     start: u64,
     sectors: u64,
     rdev: u64,
@@ -123,6 +139,16 @@ impl BlockDevice for Partition {
     fn rdev(&self) -> u64 {
         self.rdev
     }
+    fn block_size(&self) -> usize {
+        self.disk.block_size()
+    }
+    fn part(&self) -> Option<Part<'_>> {
+        Some(Part {
+            disk: self.disk.name(),
+            guid: self.guid,
+            start: self.start,
+        })
+    }
 }
 
 impl Partition {
@@ -139,7 +165,7 @@ static DEVICES: SpinLock<Vec<Arc<dyn BlockDevice>>> = SpinLock::new(Vec::new());
 
 /// Adds a whole disk: its node in `/dev`, then its partitions.
 /// `minor_base` is the disk's own minor; partition n gets `minor_base + n`
-/// (Linux: 16 minors per virtio disk, 8 per SCSI/SATA disk).
+/// (16 minors per disk).
 pub fn register_disk(disk: Arc<dyn BlockDevice>, major: u32, minor_base: u32) {
     let disk: Arc<dyn BlockDevice> = Arc::new(cache::Cached::new(disk));
     crate::info!(
@@ -167,6 +193,9 @@ fn part_name(disk: &str, n: u32) -> alloc::string::String {
     alloc::format!("{disk}{sep}{n}")
 }
 
+/// Minors a disk has: its own, and its partitions'.
+const PARTITIONS: u32 = 16;
+
 /// Adds the partitions of `disk`'s GPT.
 fn scan_partitions(disk: &Arc<dyn BlockDevice>, major: u32, minor_base: u32) {
     let parts = match gpt::read(disk.as_ref()) {
@@ -177,9 +206,15 @@ fn scan_partitions(disk: &Arc<dyn BlockDevice>, major: u32, minor_base: u32) {
         }
     };
     for p in parts {
+        // More have no device number of their own.
+        if p.number >= PARTITIONS {
+            crate::warn!("block: {}: partition {} left out", disk.name(), p.number);
+            continue;
+        }
         let part = Arc::new(Partition {
             name: part_name(disk.name(), p.number),
             disk: disk.clone(),
+            guid: p.guid,
             start: p.first_lba,
             sectors: p.last_lba - p.first_lba + 1,
             rdev: fs::dev::makedev(major, minor_base + p.number),
@@ -198,22 +233,16 @@ fn scan_partitions(disk: &Arc<dyn BlockDevice>, major: u32, minor_base: u32) {
     }
 }
 
-/// BLKRRPART: forgets `disk`'s partitions and reads its GPT again (after
-/// a partitioning program wrote a new one).
-pub fn rescan(disk: &Arc<dyn BlockDevice>) -> KResult<()> {
-    let Some((name, major, minor_base)) = DISKS.lock().iter().find(|d| d.0 == disk.name()).cloned()
-    else {
-        return Err(Errno::EINVAL);
-    };
-    sync_all();
+/// Forgets `disk`'s partitions.
+fn remove_partitions(disk: &str) {
     let old: Vec<alloc::string::String> = DEVICES
         .lock()
         .iter()
         .map(|d| d.name().into())
         .filter(|n: &alloc::string::String| {
-            n.len() > name.len()
-                && n.starts_with(name.as_str())
-                && (1..=128).any(|k| *n == part_name(&name, k))
+            n.len() > disk.len()
+                && n.starts_with(disk)
+                && (1..PARTITIONS).any(|k| *n == part_name(disk, k))
         })
         .collect();
     for n in &old {
@@ -222,6 +251,26 @@ pub fn rescan(disk: &Arc<dyn BlockDevice>) -> KResult<()> {
     DEVICES
         .lock()
         .retain(|d| !old.iter().any(|n| n == d.name()));
+}
+
+/// Forgets a disk that was pulled out. A file system mounted from it
+/// keeps the device, and gets errors.
+pub fn remove_disk(name: &str) {
+    remove_partitions(name);
+    let _ = fs::dev_dir().remove(name, false);
+    DEVICES.lock().retain(|d| d.name() != name);
+    DISKS.lock().retain(|d| d.0 != name);
+}
+
+/// BLKRRPART: forgets `disk`'s partitions and reads its GPT again (after
+/// a partitioning program wrote a new one).
+pub fn rescan(disk: &Arc<dyn BlockDevice>) -> KResult<()> {
+    let Some((name, major, minor_base)) = DISKS.lock().iter().find(|d| d.0 == disk.name()).cloned()
+    else {
+        return Err(Errno::EINVAL);
+    };
+    sync_all();
+    remove_partitions(&name);
     scan_partitions(disk, major, minor_base);
     Ok(())
 }
@@ -351,7 +400,7 @@ impl Inode for Node {
         match req {
             BLKGETSIZE64 => mm.write(arg, &self.dev.size_bytes())?,
             BLKGETSIZE => mm.write(arg, &self.dev.sector_count())?,
-            BLKSSZGET | BLKPBSZGET => mm.write(arg, &(SECTOR_SIZE as i32))?,
+            BLKSSZGET | BLKPBSZGET => mm.write(arg, &(self.dev.block_size() as i32))?,
             BLKROGET => mm.write(arg, &(self.dev.read_only() as i32))?,
             BLKFLSBUF => {
                 crate::fs::pagecache::sync_all();

@@ -12,9 +12,12 @@ mod console;
 mod efi;
 mod elf;
 mod mem;
+mod menu;
 mod paging;
 
-use bootinfo::{BootInfo, Framebuffer, HHDM_OFFSET, MAGIC, MemoryRegion, PixelFormat, VERSION};
+use bootinfo::{
+    BootFrom, BootInfo, Framebuffer, HHDM_OFFSET, MAGIC, MemoryRegion, PixelFormat, VERSION,
+};
 use core::arch::asm;
 use core::ffi::c_void;
 use core::fmt;
@@ -25,6 +28,9 @@ const KERNEL_PATH_STR: &str = "\\boot\\segkernel";
 static KERNEL_PATH: [u16; KERNEL_PATH_STR.len() + 1] = ucs2(KERNEL_PATH_STR);
 const INITRAMFS_PATH_STR: &str = "\\boot\\initramfs";
 static INITRAMFS_PATH: [u16; INITRAMFS_PATH_STR.len() + 1] = ucs2(INITRAMFS_PATH_STR);
+
+const MENU_PATH_STR: &str = "\\boot\\menu";
+static MENU_PATH: [u16; MENU_PATH_STR.len() + 1] = ucs2(MENU_PATH_STR);
 
 const SECURE_BOOT_STR: &str = "SecureBoot";
 static SECURE_BOOT: [u16; SECURE_BOOT_STR.len() + 1] = ucs2(SECURE_BOOT_STR);
@@ -149,6 +155,13 @@ const INITRAMFS_FILE: BootFile = BootFile {
     name: "\\boot\\initramfs",
 };
 
+/// The installer makes it where other systems may be on the computer:
+/// segboot then asks which to start.
+const MENU_FILE: BootFile = BootFile {
+    path: &MENU_PATH,
+    name: "\\boot\\menu",
+};
+
 impl BootFile {
     /// The name its signature is for.
     fn signed_name(&self) -> &'static str {
@@ -208,6 +221,49 @@ fn protocol<T>(
     // SAFETY: valid handle, GUID and out pointer.
     check(unsafe { (bs.handle_protocol)(handle, guid, &mut p) }, what)?;
     Ok(p.cast())
+}
+
+/// Where segboot was loaded from, by its device's path.
+fn boot_device(bs: &efi::BootServices, image: efi::Handle) -> (BootFrom, [u8; 16]) {
+    const MEDIA: u8 = 4;
+    const HARD_DRIVE: u8 = 1;
+    const CDROM: u8 = 2;
+    const END: u8 = 0x7f;
+    let unknown = (BootFrom::Unknown, [0; 16]);
+    let node = protocol::<efi::LoadedImage>(bs, image, &efi::LOADED_IMAGE_GUID, "").and_then(|l| {
+        // SAFETY: the firmware returned a valid protocol interface.
+        let device = unsafe { (*l).device_handle };
+        protocol::<efi::DevicePathNode>(bs, device, &efi::DEVICE_PATH_GUID, "")
+    });
+    let Ok(mut node) = node else {
+        return unknown;
+    };
+    // A path has a few nodes; one without an end is not followed forever.
+    for _ in 0..64 {
+        // SAFETY: the firmware's path is made of nodes of their lengths,
+        // and an end node.
+        unsafe {
+            let head = node.read_unaligned();
+            let len = u16::from_le_bytes(head.length) as usize;
+            match (head.ty, head.subtype) {
+                // Partition number, start, size, signature, the partition
+                // table's kind (2: GPT), the signature's (2: a GUID).
+                (MEDIA, HARD_DRIVE) if len >= 42 => {
+                    let b = node.cast::<u8>();
+                    if b.add(40).read() != 2 || b.add(41).read() != 2 {
+                        return unknown;
+                    }
+                    let guid = b.add(24).cast::<[u8; 16]>().read_unaligned();
+                    return (BootFrom::Partition, guid);
+                }
+                (MEDIA, CDROM) => return (BootFrom::Disc, [0; 16]),
+                (END, _) => break,
+                _ if len < 4 => break,
+                _ => node = node.byte_add(len),
+            }
+        }
+    }
+    unknown
 }
 
 /// The root directory of the partition segboot was loaded from.
@@ -500,7 +556,13 @@ fn boot(image: efi::Handle, st: &efi::SystemTable) -> Result<core::convert::Infa
         ));
     }
 
+    let (boot_from, boot_partition) = boot_device(bs, image);
     let root = open_boot_volume(bs, image)?;
+    if let Ok(Some(f)) = read_file(bs, root, &MENU_FILE) {
+        // SAFETY: allocated by read_whole.
+        unsafe { (bs.free_pool)(f.data) };
+        menu::show(st, bs);
+    }
     info!("loading {}", KERNEL_FILE.name);
     let file = read_file(bs, root, &KERNEL_FILE);
     let initramfs = match file {
@@ -647,6 +709,9 @@ fn boot(image: efi::Handle, st: &efi::SystemTable) -> Result<core::convert::Infa
             rsdp,
             initramfs: initramfs.as_ref().map_or(0, |f| f.data as u64),
             initramfs_len: initramfs.as_ref().map_or(0, |f| f.len as u64),
+            boot_from,
+            boot_partition,
+            efi_system_table: st as *const efi::SystemTable as u64,
         })
     };
 

@@ -51,6 +51,11 @@ pub fn create() -> Arc<dyn Inode> {
     mkdir(&root, "fs/cgroup");
     devices(&root);
     power(&root);
+    if crate::efi::available() {
+        let efi = mkdir(&root, "firmware/efi");
+        let _ = efi.insert("efivars", super::efivars::root(&efi));
+        put(&root, "firmware/efi/fw_platform_size", "64\n");
+    }
     root
 }
 

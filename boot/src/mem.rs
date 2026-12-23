@@ -75,11 +75,17 @@ fn is_ram(ty: u32) -> bool {
     )
 }
 
-/// End of the highest RAM region in the map.
+/// EFI_MEMORY_RUNTIME: runtime services need it mapped.
+const RUNTIME: u64 = 1 << 63;
+/// Device memory above this is no runtime service's.
+const SANE: u64 = 1 << 40;
+
+/// End of the highest region that is RAM or that runtime services use.
 pub fn top_of_ram(buf: u64, size: usize, desc_size: usize) -> u64 {
     descriptors(buf, size, desc_size)
-        .filter(|d| is_ram(d.ty))
-        .map(|d| d.physical_start + d.number_of_pages * PAGE)
+        .map(|d| (d, d.physical_start + d.number_of_pages * PAGE))
+        .filter(|(d, end)| is_ram(d.ty) || d.attribute & RUNTIME != 0 && *end <= SANE)
+        .map(|(_, end)| end)
         .max()
         .unwrap_or(0)
 }

@@ -263,7 +263,9 @@ pub fn init() {
             continue;
         }
         match setup(&d) {
-            Ok(dev) => crate::net::iface::add_ethernet(Arc::new(dev)),
+            Ok(dev) => {
+                crate::net::iface::add_ethernet(Arc::new(dev));
+            }
             Err(e) => crate::warn!("virtio-net at {:?}: {e}", d.addr),
         }
     }

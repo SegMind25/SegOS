@@ -10,6 +10,8 @@ pub struct GptPartition {
     /// 1-based, the entry's position in the table.
     pub number: u32,
     pub type_guid: [u8; 16],
+    /// The partition's own GUID.
+    pub guid: [u8; 16],
     pub first_lba: u64,
     pub last_lba: u64,
     pub name: String,
@@ -94,6 +96,7 @@ pub fn read(disk: &dyn BlockDevice) -> KResult<Vec<GptPartition>> {
         out.push(GptPartition {
             number: i as u32 + 1,
             type_guid,
+            guid: e[16..32].try_into().unwrap(),
             first_lba,
             last_lba,
             name,

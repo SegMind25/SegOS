@@ -70,7 +70,8 @@ environment:
   XTASK_SKIP_HOST     skip `test`'s cross-check on this Linux machine
   XTASK_SKIP_GPU      skip `test`'s virtio-gpu session (QEMU without it)
   XTASK_ONLY          skip `test`'s kernel tests and run only the shell
-                      session's commands containing this text
+                      session's commands containing this text; or, as windows,
+                      the part of `test-install` next to Windows
 
 The image is a GPT disk with one FAT32 EFI system partition holding
 segboot, the kernel and the initramfs (userland/ built with musl); write it
@@ -1006,8 +1007,23 @@ fn run(img: &Path, opts: &Opts) -> Result<(), String> {
     status(&mut cmd)
 }
 
+/// A second USB controller with two network cards.
+const USB_CARDS: [&str; 10] = [
+    "-device",
+    "qemu-xhci,id=xhci2",
+    "-netdev",
+    "user,id=net3,net=10.0.5.0/24",
+    "-device",
+    "usb-net,bus=xhci2.0,port=1,id=unet1,netdev=net3",
+    "-netdev",
+    "user,id=net4,net=10.0.6.0/24",
+    "-device",
+    "usb-net,bus=xhci2.0,port=2,id=unet2,netdev=net4",
+];
+
 fn test(img: &Path) -> Result<(), String> {
     let mut child = qemu(img)
+        .args(USB_CARDS)
         .args(["-display", "none"])
         .args(["-device", "isa-debug-exit,iobase=0xf4,iosize=0x04"])
         .spawn()
@@ -1298,7 +1314,19 @@ fn shell_session(img: &Path) -> Result<(), String> {
     let stick_path = root().join("target/usbstick.img");
     std::fs::write(&stick_path, stick)
         .map_err(|e| format!("cannot write {}: {e}", stick_path.display()))?;
+    // Another, which is plugged in later.
+    let late_path = root().join("target/usblate.img");
+    let mut late = vec![0u8; 4 << 20];
+    late[..16].copy_from_slice(b"SEGOS-LATE-STICK");
+    std::fs::write(&late_path, late)
+        .map_err(|e| format!("cannot write {}: {e}", late_path.display()))?;
     let mut child = qemu(img)
+        .args(USB_CARDS)
+        .arg("-drive")
+        .arg(format!(
+            "format=raw,if=none,id=late,file={}",
+            late_path.display()
+        ))
         // Two of Intel's cards, each on a network of its own.
         .args(["-netdev", "user,id=net1,net=10.0.3.0/24"])
         .args(["-device", "e1000e,netdev=net1,romfile="])
@@ -1456,6 +1484,21 @@ fn shell_session(img: &Path) -> Result<(), String> {
         steps.push((
             "for n in 3 4; do ping -c 1 -W 5 10.0.$n.2 | grep -c 'bytes from' | sed \"s/^/INTEL-$n=/\"; done | xargs",
             "INTEL-3=1 INTEL-4=1",
+        ));
+        steps.push((
+            "for n in 5 6; do ping -c 1 -W 5 10.0.$n.2 | grep -c 'bytes from' | sed \"s/^/USBNET-$n=/\"; done | xargs",
+            "USBNET-5=1 USBNET-6=1",
+        ));
+        steps.push((
+            "dmesg | grep -o 'net: eth[0-9] (USB, [A-Z-]*)' | cut -d, -f2 | sort | xargs",
+            "RNDIS) RNDIS)",
+        ));
+        steps.push((
+            leak(format!(
+                "curl -sS --resolve segos-host:{0}:10.0.5.2 --cacert /etc/segos-test/ca.pem https://segos-host:{0}/big.bin | md5sum",
+                nettest::HTTPS_PORT
+            )),
+            leak(s.big_md5.clone()),
         ));
         steps.push((
             leak(format!(
@@ -1678,6 +1721,59 @@ fn shell_session(img: &Path) -> Result<(), String> {
     };
     at = end;
     println!("xtask: shell session: USB tablet: evdev has where it points");
+    // Devices that come and go: a stick, a keyboard, a network card.
+    let id = "\"arguments\":{\"id\":";
+    let add = "{\"execute\":\"device_add\",\"arguments\":{\"bus\":\"xhci2.0\",\"port\":";
+    let stick = "head -c 16 /dev/sdc 2>/dev/null | grep -c LATE-STICK | sed 's/^/STICKS=/'";
+    let wait_until = |what: &str, want: &str| {
+        format!(
+            "for i in $(seq 40); do [ \"$({what})\" = {want} ] && break; sleep 0.5; done; {what}"
+        )
+    };
+    let cards = "grep -c eth /proc/net/dev | sed 's/^/CARDS=/'";
+    let keyboards = "dmesg | grep -c 'usb:.*keyboard' | sed 's/^/KEYBOARDS=/'";
+    for (command, look, want) in [
+        (
+            format!(
+                "{add}\"3\",\"driver\":\"usb-storage\",\"drive\":\"late\",\"id\":\"ulate\"}}}}"
+            ),
+            wait_until(stick, "STICKS=1"),
+            "STICKS=1",
+        ),
+        (
+            format!("{{\"execute\":\"device_del\",{id}\"ulate\"}}}}"),
+            wait_until(
+                "ls /dev/sdc 2>/dev/null | wc -l | sed 's/^/LEFT=/'",
+                "LEFT=0",
+            ),
+            "LEFT=0",
+        ),
+        (
+            format!("{add}\"4\",\"driver\":\"usb-kbd\",\"id\":\"ukbd2\"}}}}"),
+            wait_until(keyboards, "KEYBOARDS=2"),
+            "KEYBOARDS=2",
+        ),
+        (
+            format!("{{\"execute\":\"device_del\",{id}\"unet2\"}}}}"),
+            wait_until(cards, "CARDS=4"),
+            "CARDS=4",
+        ),
+        (
+            format!("{add}\"2\",\"driver\":\"usb-net\",\"netdev\":\"net4\",\"id\":\"unet5\"}}}}"),
+            wait_until(cards, "CARDS=5"),
+            "CARDS=5",
+        ),
+    ] {
+        if let Err(e) = qmp(&command) {
+            return fail(format!("usb: {command}: {e}"), &mut child);
+        }
+        send(&look);
+        let Some(end) = wait_for(&format!("\n{want}"), at, 60) else {
+            return fail(format!("usb: after {command}: no {want}"), &mut child);
+        };
+        at = end;
+        println!("xtask: shell session: USB: {command} -> {want}");
+    }
     let check_screen = |what: &str, want: &[&str], child: &mut std::process::Child| {
         // The kernel copies to the screen at once; give QEMU's display a moment.
         std::thread::sleep(Duration::from_millis(500));

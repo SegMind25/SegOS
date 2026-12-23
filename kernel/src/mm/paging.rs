@@ -56,6 +56,15 @@ pub fn init() {
     crate::debug!("paging: {created} kernel top-level tables created");
 }
 
+/// A top-level table with segboot's identity map next to the kernel's
+/// half, for the firmware's runtime services. Made before the kernel's own
+/// table loses that map.
+pub fn new_identity_pml4() -> Option<u64> {
+    let pml4 = frame::alloc_zeroed()?;
+    table(pml4).copy_from_slice(table(KERNEL_PML4.load(Ordering::Relaxed)));
+    Some(pml4)
+}
+
 /// Drops segboot's identity map of low memory from the kernel's table, once
 /// the application processors no longer need it: null pointers in the
 /// kernel then fault, and nothing in the lower half is mapped by accident.

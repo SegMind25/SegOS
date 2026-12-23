@@ -72,6 +72,18 @@ const TESTS: &[(&str, fn())] = &[
         "user: raw exit_group(42) from a hand-made ELF",
         user_exit_code,
     ),
+    (
+        "usb: network descriptors and frames",
+        crate::drivers::usb_net::self_test,
+    ),
+    (
+        "efi: variables' file names",
+        crate::fs::efivars::tests::names,
+    ),
+    (
+        "efi: the firmware's variables",
+        crate::fs::efivars::tests::variables,
+    ),
     ("user: a null write is SIGSEGV, ud2 is SIGILL", user_faults),
     ("user: musl hello world prints and exits 0", user_hello),
     ("user: BusyBox sh runs ls | grep | wc", user_pipeline),
@@ -168,6 +180,12 @@ const TESTS: &[(&str, fn())] = &[
     (
         "tcp: 2 MiB, twice, with 3% lost and 3% reordered",
         crate::net::tcp::tests::lossy,
+    ),
+    // The last: from here on the network and USB threads have work, and
+    // use memory.
+    (
+        "usb: network cards with RNDIS and CDC-ECM",
+        crate::drivers::usb_net::both_protocols,
     ),
 ];
 

@@ -5,18 +5,26 @@
 //! the bottom. Welcome, the disk, who uses the computer, gaming mode, a
 //! summary, then the work with a progress bar, and a restart.
 //!
-//! The work (`install`): a new GPT on the chosen disk with an EFI system
-//! partition and a root partition; the live disc's two partitions copied
-//! into them (the same FAT and ext4 images the disc boots from), the ext4
-//! grown to fill its partition; then the new root is mounted and set up
-//! (computer name, user, desktop at start, gaming mode, no installer).
+//! SegOS goes on a whole disk, or into the free space of one that has
+//! other systems: those keep their partitions, and the computer asks at
+//! each start which system to start (segboot's menu).
+//!
+//! The work (`install`): the live disc's two partitions (an EFI system
+//! partition and the root) are copied to where they will be, and entered
+//! in the disk's partition table (see disk.rs) once they are there. The
+//! ext4 is grown to fill its partition; then the new root is mounted and
+//! set up (computer name, user, desktop at start, gaming mode, no
+//! installer), and the firmware told to start it.
 //!
 //!     seginstall                     the installer, in the desktop
-//!     seginstall --list              the disks it would offer
-//!     seginstall --auto DISK [NAME]  install without asking: a user "user"
+//!     seginstall --list              where it could install: a disk
+//!                                    (/dev/sda), the free space of one
+//!                                    (/dev/sda:free)
+//!     seginstall --auto WHERE [NAME] install without asking: a user "user"
 //!                                    with the password in the
 //!                                    environment's SEGINSTALL_PASSWORD
 
+use crate::disk::{self, ALIGN, Contents, SECTOR, Table};
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect};
 use crate::segterm::{Wl, key_bytes, memfd};
@@ -76,8 +84,9 @@ unsafe extern "C" {
 }
 
 const BLKRRPART: u64 = 0x125f;
-const BLKGETSIZE64: u64 = 0x8008_1272;
-const SECTOR: u64 = 512;
+
+/// Free space must have room for this much more than the system itself.
+const SPARE: u64 = 1 << 30;
 
 // ---------------------------------------------------------------- disks
 
@@ -85,6 +94,36 @@ const SECTOR: u64 = 512;
 pub struct Disk {
     pub name: String,
     pub bytes: u64,
+    pub contents: Contents,
+}
+
+/// Somewhere SegOS can go.
+#[derive(Clone)]
+pub struct Place {
+    pub disk: Disk,
+    /// The free space to use, its first and last sector; None: all of the
+    /// disk.
+    pub free: Option<(u64, u64)>,
+}
+
+impl Place {
+    fn name(&self) -> String {
+        let more = if self.free.is_some() { ":free" } else { "" };
+        format!("/dev/{}{more}", self.disk.name)
+    }
+
+    fn bytes(&self) -> u64 {
+        self.free
+            .map_or(self.disk.bytes, |(a, b)| (b + 1 - a) * SECTOR)
+    }
+
+    /// What would be lost.
+    fn erases(&self) -> Option<String> {
+        match self.free {
+            Some(_) => None,
+            None => self.disk.contents.text(),
+        }
+    }
 }
 
 /// The disk the running system came from (the live disc), from the root
@@ -107,7 +146,7 @@ fn source_disk() -> Option<String> {
 
 /// Whole disks one can install on: SATA/SCSI/USB (`sdX`), virtio
 /// (`vdX`) and NVMe (`nvmeXnY`) disks, not the live disc's.
-pub fn disks() -> Vec<Disk> {
+fn disks() -> Vec<Disk> {
     let source = source_disk();
     let text = std::fs::read_to_string("/proc/partitions").unwrap_or_default();
     let mut v = Vec::new();
@@ -123,13 +162,61 @@ pub fn disks() -> Vec<Disk> {
         if !whole || Some(name) == source.as_deref() {
             continue;
         }
-        let bytes = f[2].parse::<u64>().unwrap_or(0) * 1024;
-        v.push(Disk {
-            name: name.into(),
-            bytes,
+        let looked = File::open(format!("/dev/{name}")).and_then(|mut f| {
+            let sectors = disk::sectors(&f)?;
+            Ok((sectors * SECTOR, Contents::of(&mut f, sectors)?))
         });
+        match looked {
+            Ok((bytes, contents)) => v.push(Disk {
+                name: name.into(),
+                bytes,
+                contents,
+            }),
+            // An empty card reader, or a disk that is broken.
+            Err(e) => eprintln!("seginstall: /dev/{name}: {e}"),
+        }
     }
     v
+}
+
+/// The live disc, and its two partitions' (first, last) sectors.
+fn source() -> io::Result<(File, [(u64, u64); 2])> {
+    let name = source_disk().ok_or(io::Error::other("cannot tell which disk is the live disc"))?;
+    let mut f = File::open(format!("/dev/{name}"))?;
+    let sectors = disk::sectors(&f)?;
+    let parts = live_partitions(&mut f, sectors)?;
+    Ok((f, parts))
+}
+
+/// Sectors the system takes on a disk, both partitions and their
+/// alignment.
+fn needed([esp, root]: [(u64, u64); 2]) -> u64 {
+    let len = |(a, b): (u64, u64)| (b + 1 - a).next_multiple_of(ALIGN);
+    len(esp) + len(root)
+}
+
+/// Where SegOS can go: free space first, which costs nobody anything.
+fn places() -> Vec<Place> {
+    let system = source().map_or(0, |(_, parts)| needed(parts) * SECTOR);
+    let (mut free, mut whole) = (Vec::new(), Vec::new());
+    for disk in disks() {
+        if let Contents::Table(t) = &disk.contents
+            && let Some(gap) = t.free()
+        {
+            let place = Place {
+                disk: disk.clone(),
+                free: Some(gap),
+            };
+            if place.bytes() >= system + SPARE {
+                free.push(place);
+            }
+        }
+        if disk.bytes > system {
+            whole.push(Place { disk, free: None });
+        }
+    }
+    free.extend(whole);
+    free
 }
 
 fn size_text(bytes: u64) -> String {
@@ -143,42 +230,10 @@ fn size_text(bytes: u64) -> String {
     }
 }
 
-// ------------------------------------------------------------------ GPT
-
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for &b in data {
-        crc ^= b as u32;
-        for _ in 0..8 {
-            crc = if crc & 1 != 0 {
-                (crc >> 1) ^ 0xedb8_8320
-            } else {
-                crc >> 1
-            };
-        }
-    }
-    !crc
-}
-
-const ESP_TYPE: [u8; 16] = [
-    0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9, 0x3b,
-];
-const LINUX_FS_TYPE: [u8; 16] = [
-    0xaf, 0x3d, 0xc6, 0x0f, 0x83, 0x84, 0x72, 0x47, 0x8e, 0x79, 0x3d, 0x69, 0xd8, 0x47, 0x7d, 0xe4,
-];
-
-fn random_guid() -> [u8; 16] {
-    let mut g = [0u8; 16];
-    if let Ok(mut f) = File::open("/dev/urandom") {
-        let _ = f.read_exact(&mut g);
-    }
-    g[7] = (g[7] & 0x0f) | 0x40;
-    g[8] = (g[8] & 0x3f) | 0x80;
-    g
-}
-
-/// (first LBA, last LBA) of partitions 1 and 2 in `disk`'s GPT.
-fn read_gpt(disk: &mut File) -> io::Result<[(u64, u64); 2]> {
+/// (first LBA, last LBA) of the live disc's two partitions.
+fn live_partitions(disk: &mut File, sectors: u64) -> io::Result<[(u64, u64); 2]> {
+    // A disc's table is for the disc; on a larger USB stick its second
+    // copy is not at the end, so only the first is looked at.
     let mut b = vec![0u8; 34 * SECTOR as usize];
     disk.seek(SeekFrom::Start(0))?;
     disk.read_exact(&mut b)?;
@@ -192,76 +247,18 @@ fn read_gpt(disk: &mut File) -> io::Result<[(u64, u64); 2]> {
             u64::from_le_bytes(e[40..48].try_into().unwrap()),
         )
     };
-    Ok([entry(0), entry(1)])
-}
-
-/// A new protective MBR and GPT on `disk` (of `sectors` sectors) with
-/// `parts`: (type, first LBA, last LBA, name).
-fn write_gpt(
-    disk: &mut File,
-    sectors: u64,
-    parts: &[([u8; 16], u64, u64, &str)],
-) -> io::Result<()> {
-    let last = sectors - 1;
-    let array_sectors = 32;
-    let first_usable = 2 + array_sectors;
-    let last_usable = sectors - 2 - array_sectors;
-    let mut mbr = [0u8; 512];
-    mbr[446 + 1..446 + 4].copy_from_slice(&[0, 2, 0]);
-    mbr[446 + 4] = 0xee;
-    mbr[446 + 5..446 + 8].copy_from_slice(&[0xff, 0xff, 0xff]);
-    mbr[446 + 8..446 + 12].copy_from_slice(&1u32.to_le_bytes());
-    mbr[446 + 12..446 + 16].copy_from_slice(&(last.min(u32::MAX as u64) as u32).to_le_bytes());
-    mbr[510] = 0x55;
-    mbr[511] = 0xaa;
-    let mut array = vec![0u8; 128 * 128];
-    for (i, (ty, first, end, name)) in parts.iter().enumerate() {
-        let e = &mut array[i * 128..(i + 1) * 128];
-        e[0..16].copy_from_slice(ty);
-        e[16..32].copy_from_slice(&random_guid());
-        e[32..40].copy_from_slice(&first.to_le_bytes());
-        e[40..48].copy_from_slice(&end.to_le_bytes());
-        for (j, c) in name.encode_utf16().take(36).enumerate() {
-            e[56 + j * 2..58 + j * 2].copy_from_slice(&c.to_le_bytes());
-        }
+    let parts = [entry(0), entry(1)];
+    if parts.iter().any(|&(a, b)| a == 0 || b < a || b >= sectors) {
+        return Err(io::Error::other("the live disc's partitions are damaged"));
     }
-    let array_crc = crc32(&array);
-    let disk_guid = random_guid();
-    let header = |me: u64, other: u64, array_lba: u64| {
-        let mut h = [0u8; 512];
-        h[0..8].copy_from_slice(b"EFI PART");
-        h[8..12].copy_from_slice(&0x0001_0000u32.to_le_bytes());
-        h[12..16].copy_from_slice(&92u32.to_le_bytes());
-        h[24..32].copy_from_slice(&me.to_le_bytes());
-        h[32..40].copy_from_slice(&other.to_le_bytes());
-        h[40..48].copy_from_slice(&first_usable.to_le_bytes());
-        h[48..56].copy_from_slice(&last_usable.to_le_bytes());
-        h[56..72].copy_from_slice(&disk_guid);
-        h[72..80].copy_from_slice(&array_lba.to_le_bytes());
-        h[80..84].copy_from_slice(&128u32.to_le_bytes());
-        h[84..88].copy_from_slice(&128u32.to_le_bytes());
-        h[88..92].copy_from_slice(&array_crc.to_le_bytes());
-        let crc = crc32(&h[..92]);
-        h[16..20].copy_from_slice(&crc.to_le_bytes());
-        h
-    };
-    let mut put = |lba: u64, data: &[u8]| -> io::Result<()> {
-        disk.seek(SeekFrom::Start(lba * SECTOR))?;
-        disk.write_all(data)
-    };
-    put(0, &mbr)?;
-    put(1, &header(1, last, 2))?;
-    put(2, &array)?;
-    put(last - array_sectors, &array)?;
-    put(last, &header(last, 1, last - array_sectors))?;
-    Ok(())
+    Ok(parts)
 }
 
 // -------------------------------------------------------------- install
 
 #[derive(Clone)]
 pub struct Choices {
-    pub disk: Disk,
+    pub place: Place,
     pub full_name: String,
     pub user: String,
     pub password: String,
@@ -277,6 +274,8 @@ pub struct Progress {
     pub step: String,
     pub done: bool,
     pub error: Option<String>,
+    /// The firmware starts SegOS by itself from now on.
+    pub starts: bool,
 }
 
 type Shared = Arc<Mutex<Progress>>;
@@ -331,46 +330,49 @@ fn copy(
 }
 
 pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
-    let src_name =
-        source_disk().ok_or(io::Error::other("cannot tell which disk is the live disc"))?;
-    let mut src = File::open(format!("/dev/{src_name}"))?;
-    let [esp, root] = read_gpt(&mut src)?;
+    let (mut src, parts) = source()?;
+    let [esp, root] = parts;
     let esp_sectors = esp.1 - esp.0 + 1;
     let root_sectors = root.1 - root.0 + 1;
 
-    report(p, 0.01, "Partitioning the disk");
-    let path = format!("/dev/{}", ch.disk.name);
+    report(p, 0.01, "Looking at the disk");
+    let path = format!("/dev/{}", ch.place.disk.name);
     let mut dst = OpenOptions::new().read(true).write(true).open(&path)?;
-    let mut size = [0u8; 8];
-    sys::ioctl_bytes(dst.as_raw_fd(), BLKGETSIZE64, &mut size)?;
-    let sectors = u64::from_le_bytes(size) / SECTOR;
-    let esp_first = 2048;
-    let root_first = (esp_first + esp_sectors).div_ceil(2048) * 2048;
-    let root_last = sectors - 2 - 32 - 1;
-    if root_last < root_first + root_sectors {
+    let sectors = disk::sectors(&dst)?;
+    // The table as it is now, which is as it was when the choice was made.
+    let mut gone = Vec::new();
+    let (mut table, first, last) = match ch.place.free {
+        Some((first, last)) => {
+            let t = Table::read(&mut dst, sectors)?;
+            if t.free() != Some((first, last)) {
+                return Err(io::Error::other(format!(
+                    "{path} has changed: start the installer again"
+                )));
+            }
+            (t, first, last)
+        }
+        None => {
+            if let Ok(t) = Table::read(&mut dst, sectors) {
+                gone.extend(t.partitions().iter().map(|(_, p)| p.guid));
+            }
+            let t = Table::new(sectors)?;
+            let (first, last) = t.free().ok_or(io::Error::other("no room on the disk"))?;
+            (t, first, last)
+        }
+    };
+    let root_first = first + esp_sectors.next_multiple_of(ALIGN);
+    if last < root_first + root_sectors {
         return Err(io::Error::other(format!(
-            "{path} is too small: SegOS needs {} MB",
-            ((root_first + root_sectors + 2048) * SECTOR) >> 20
+            "{} is too small: SegOS needs {} MB",
+            ch.place.name(),
+            (needed(parts) * SECTOR) >> 20
         )));
     }
-    write_gpt(
-        &mut dst,
-        sectors,
-        &[
-            (
-                ESP_TYPE,
-                esp_first,
-                esp_first + esp_sectors - 1,
-                "EFI System Partition",
-            ),
-            (LINUX_FS_TYPE, root_first, root_last, "SegOS"),
-        ],
-    )?;
     copy(
         &mut src,
         esp.0 * SECTOR,
         &mut dst,
-        esp_first * SECTOR,
+        first * SECTOR,
         esp_sectors * SECTOR,
         p,
         (0.02, 0.06),
@@ -387,23 +389,66 @@ pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
         "Copying the system",
     )?;
     dst.sync_all()?;
-    report(p, 0.93, "Reading the new partition table");
+    report(p, 0.93, "Writing the partition table");
+    if ch.place.free.is_none() {
+        disk::write_protective_mbr(&mut dst, sectors)?;
+    }
+    let new = [
+        disk::New {
+            ty: disk::ESP_TYPE,
+            first,
+            last: first + esp_sectors - 1,
+            name: "SegOS boot",
+        },
+        disk::New {
+            ty: disk::LINUX_FS_TYPE,
+            first: root_first,
+            last,
+            name: "SegOS",
+        },
+    ];
+    let [(boot_n, boot), (root_n, _)] = table.add(&mut dst, &new)?[..] else {
+        return Err(io::Error::other("no partitions"));
+    };
     sys::ioctl_int(dst.as_raw_fd(), BLKRRPART, 0)?;
     drop(dst);
 
-    let part = if ch.disk.name.ends_with(|c: char| c.is_ascii_digit()) {
-        format!("{path}p2")
+    let sep = if path.ends_with(|c: char| c.is_ascii_digit()) {
+        "p"
     } else {
-        format!("{path}2")
+        ""
     };
+    let part = format!("{path}{sep}{root_n}");
     grow(&part, p)?;
+    at_mount(&part, "ext4", |t| configure(t, ch))?;
+    // segboot asks which system to start if it finds this file (and
+    // another system).
+    at_mount(&format!("{path}{sep}{boot_n}"), "vfat", |t| {
+        std::fs::write(
+            format!("{t}/boot/menu"),
+            "segboot asks which system to start\n",
+        )
+    })?;
+    // Not being able to is no failure: the user picks the disk in the
+    // firmware's own menu.
+    match disk::start_first(boot_n, &boot, &gone) {
+        Ok(()) => p.lock().unwrap().starts = true,
+        Err(e) => eprintln!("seginstall: the firmware's list of systems: {e}"),
+    }
+    report(p, 1.0, "SegOS is installed");
+    p.lock().unwrap().done = true;
+    Ok(())
+}
+
+/// Mounts `part`, runs `work` on where it is, and unmounts it.
+fn at_mount(part: &str, ty: &str, work: impl FnOnce(&str) -> io::Result<()>) -> io::Result<()> {
     let target = "/tmp/seginstall-target";
     std::fs::create_dir_all(target)?;
     let r = unsafe {
         mount(
-            c(&part).as_ptr(),
+            c(part).as_ptr(),
             c(target).as_ptr(),
-            c("ext4").as_ptr(),
+            c(ty).as_ptr(),
             0,
             std::ptr::null(),
         )
@@ -414,16 +459,13 @@ pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
             io::Error::last_os_error()
         )));
     }
-    let configured = configure(target, ch);
+    let done = work(target);
     unsafe {
         sync();
         umount2(c(target).as_ptr(), 0);
         sync();
     }
-    configured?;
-    report(p, 1.0, "SegOS is installed");
-    p.lock().unwrap().done = true;
-    Ok(())
+    done
 }
 
 /// Grows the copied root file system (the size of the disc's) to fill its
@@ -432,7 +474,7 @@ pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
 fn grow(part: &str, p: &Shared) -> io::Result<()> {
     const RESIZE2FS: &str = "/usr/sbin/resize2fs";
     if std::path::Path::new(RESIZE2FS).exists() {
-        report(p, 0.94, "Using the whole disk");
+        report(p, 0.94, "Using all of the space");
         // -f: the copy is fresh, no e2fsck needs to have run on it.
         let out = std::process::Command::new(RESIZE2FS)
             .args(["-f", part])
@@ -516,7 +558,8 @@ struct Ids {
 enum Hit {
     Back,
     Next,
-    Disk(usize),
+    Place(usize),
+    Confirm,
     Field(usize),
     Toggle,
     Theme(usize),
@@ -537,8 +580,10 @@ struct App {
     hits: Vec<(Rect, Hit)>,
 
     page: usize,
-    disks: Vec<Disk>,
-    disk: usize,
+    places: Vec<Place>,
+    place: usize,
+    /// Yes to losing what is on the disk.
+    confirmed: bool,
     /// Your name, computer name, user name, password, and that again.
     fields: [String; 5],
     field: usize,
@@ -553,17 +598,21 @@ struct App {
 
 pub fn main(args: &[String]) {
     if args.iter().any(|a| a == "--list") {
-        for d in disks() {
-            println!("/dev/{}\t{}", d.name, size_text(d.bytes));
+        for p in places() {
+            let erases = p.erases().map(|e| format!("\terases: {e}"));
+            println!(
+                "{}\t{}{}",
+                p.name(),
+                size_text(p.bytes()),
+                erases.unwrap_or_default()
+            );
         }
         return;
     }
     if let Some(i) = args.iter().position(|a| a == "--auto") {
-        let name = args
-            .get(i + 1)
-            .map(|s| s.trim_start_matches("/dev/").to_string());
-        let Some(disk) = name.and_then(|n| disks().into_iter().find(|d| d.name == n)) else {
-            eprintln!("seginstall: no such disk (see seginstall --list)");
+        let name = args.get(i + 1);
+        let Some(place) = name.and_then(|n| places().into_iter().find(|p| p.name() == *n)) else {
+            eprintln!("seginstall: no such place (see seginstall --list)");
             std::process::exit(1);
         };
         let password = std::env::var("SEGINSTALL_PASSWORD").unwrap_or_default();
@@ -573,7 +622,7 @@ pub fn main(args: &[String]) {
         }
         let ch = Choices {
             password,
-            disk,
+            place,
             full_name: "SegOS User".into(),
             user: "user".into(),
             hostname: args.get(i + 2).cloned().unwrap_or("segos-pc".into()),
@@ -582,7 +631,10 @@ pub fn main(args: &[String]) {
         };
         let p = Shared::default();
         match install(&ch, &p) {
-            Ok(()) => println!("SEGINSTALL-OK"),
+            Ok(()) => {
+                let starts = p.lock().unwrap().starts;
+                println!("SEGINSTALL-OK{}", if starts { " STARTS" } else { "" });
+            }
             Err(e) => {
                 eprintln!("seginstall: {e}");
                 std::process::exit(1);
@@ -613,8 +665,9 @@ fn run() -> io::Result<()> {
         pointer: (-1, -1),
         hits: Vec::new(),
         page: 0,
-        disks: disks(),
-        disk: 0,
+        places: places(),
+        place: 0,
+        confirmed: false,
         fields: [
             String::new(),
             "segos-pc".into(),
@@ -802,7 +855,8 @@ impl App {
         match hit {
             Hit::Back => self.back(),
             Hit::Next => self.next(),
-            Hit::Disk(i) => self.disk = i,
+            Hit::Place(i) => self.choose(i),
+            Hit::Confirm => self.confirmed = !self.confirmed,
             Hit::Field(i) => self.field = i,
             Hit::Toggle => self.gaming = !self.gaming,
             Hit::Theme(i) => self.theme = i,
@@ -812,7 +866,8 @@ impl App {
 
     fn can_go_on(&self) -> bool {
         match self.page {
-            1 => !self.disks.is_empty(),
+            1 => !self.places.is_empty(),
+            SUMMARY => self.confirmed || self.places[self.place].erases().is_none(),
             2 => self.account_problem().is_none(),
             INSTALLING => false,
             _ => true,
@@ -834,6 +889,13 @@ impl App {
             Some("Type the same password in both boxes.")
         } else {
             None
+        }
+    }
+
+    fn choose(&mut self, i: usize) {
+        if i != self.place && i < self.places.len() {
+            self.place = i;
+            self.confirmed = false;
         }
     }
 
@@ -860,7 +922,7 @@ impl App {
     fn begin(&mut self) {
         self.page = INSTALLING;
         let ch = Choices {
-            disk: self.disks[self.disk].clone(),
+            place: self.places[self.place].clone(),
             full_name: self.fields[0].clone(),
             user: self.fields[2].clone(),
             password: self.fields[PASSWORD].clone(),
@@ -895,8 +957,8 @@ impl App {
         }
         match self.page {
             1 => match key {
-                UP if self.disk > 0 => self.disk -= 1,
-                DOWN if self.disk + 1 < self.disks.len() => self.disk += 1,
+                UP => self.choose(self.place.saturating_sub(1)),
+                DOWN => self.choose(self.place + 1),
                 _ => {}
             },
             2 => match key {
@@ -936,6 +998,7 @@ impl App {
                 }
             },
             3 if key == SPACE => self.gaming = !self.gaming,
+            SUMMARY if key == SPACE => self.confirmed = !self.confirmed,
             LOOK => {
                 let n = crate::theme::THEMES.len();
                 match key {
@@ -1260,34 +1323,46 @@ impl App {
             x,
             y,
             width,
-            "Installing takes a few minutes. The disk you choose next will be erased.",
+            "Installing takes a few minutes. Nothing changes before you press Install now at the end.",
             MUTED,
         );
     }
 
     fn disk_page(&mut self, c: &mut Canvas, x: i32, width: i32) {
+        const SHOWN: usize = 4;
         self.title(
             c,
             x,
             "Where should SegOS go?",
-            "Choose a disk. All of it will be used for SegOS.",
+            "Next to what is on a disk, or on all of it.",
         );
-        if self.disks.is_empty() {
-            self.para(
+        if self.places.is_empty() {
+            let y = self.para(
                 c,
                 15,
                 x,
                 160,
                 width,
-                "No disk was found to install on. Attach a disk of at least 4 GB and start the installer again.",
+                "No disk with enough room was found. SegOS needs one of at least 4 GB.",
                 DANGER,
+            );
+            self.para(
+                c,
+                14,
+                x,
+                y + 10,
+                width,
+                "If this computer has a disk, its storage may be set to RAID, Intel RST or VMD, which SegOS does not know yet; it needs AHCI or NVMe. Do not change that setting on a computer with Windows without reading up on it first: Windows may not start afterwards.",
+                MUTED,
             );
             return;
         }
-        for i in 0..self.disks.len().min(4) {
-            let d = self.disks[i].clone();
-            let r = Rect::new(x, 146 + i as i32 * 84, width, 72);
-            let sel = i == self.disk;
+        let from = (self.place + 1).saturating_sub(SHOWN);
+        for (row, i) in (from..self.places.len()).take(SHOWN).enumerate() {
+            let p = self.places[i].clone();
+            let d = &p.disk;
+            let r = Rect::new(x, 146 + row as i32 * 84, width, 72);
+            let sel = i == self.place;
             c.round_rect(r, 8, if sel { ACCENT } else { 0xd5d9de } | 0xff00_0000);
             c.round_rect(
                 r.grow(if sel { -2 } else { -1 }),
@@ -1314,25 +1389,50 @@ impl App {
             } else {
                 "SATA or USB disk"
             };
-            self.t(
+            let size = size_text(p.bytes());
+            let (head, text, color) = match (p.free, d.contents.text()) {
+                (Some(_), what) => (
+                    format!("Free space on the {kind} — {size}"),
+                    format!("{}  ·  keeps {}", d.name, what.unwrap_or_default()),
+                    0x1e8449,
+                ),
+                (None, None) => (
+                    format!("{kind} — {size}"),
+                    format!("{}  ·  empty", d.name),
+                    MUTED,
+                ),
+                (None, Some(what)) => (
+                    format!("All of the {kind} — {size}"),
+                    format!("{}  ·  erases {what}", d.name),
+                    DANGER,
+                ),
+            };
+            self.t(c, true, 16, r.x + 80, r.y + 31, &head, INK);
+            self.t(c, false, 13, r.x + 80, r.y + 54, &text, color);
+            self.hits.push((r, Hit::Place(i)));
+        }
+        // How to have both, where that is not on offer.
+        let shown = self.places.len().min(SHOWN) as i32;
+        let none_free = self.places.iter().all(|p| p.free.is_none());
+        if none_free && shown < 4 && self.places.iter().any(|p| p.erases().is_some()) {
+            let y = self.para(
                 c,
-                true,
-                16,
-                r.x + 80,
-                r.y + 31,
-                &format!("{kind} — {}", size_text(d.bytes)),
-                INK,
-            );
-            self.t(
-                c,
-                false,
                 13,
-                r.x + 80,
-                r.y + 54,
-                &format!("/dev/{}  ·  everything on it will be erased", d.name),
+                x,
+                146 + shown * 84 + 18,
+                width,
+                "To keep Windows and have SegOS too, make free space first: in Windows, open Disk Management, right-click C:, choose Shrink Volume and give it 20000 MB or more. Leave that space empty and start this installer again.",
                 MUTED,
             );
-            self.hits.push((r, Hit::Disk(i)));
+            self.para(
+                c,
+                13,
+                x,
+                y + 8,
+                width,
+                "Next to Linux it is the same, with a program such as GParted.",
+                MUTED,
+            );
         }
     }
 
@@ -1551,13 +1651,22 @@ impl App {
             "Ready to install",
             "Check what will happen. Nothing has changed yet.",
         );
-        let d = self.disks[self.disk].clone();
+        let p = self.places[self.place].clone();
         let mut y = 160;
         let rows = [
-            ("Disk", format!("/dev/{} ({})", d.name, size_text(d.bytes))),
+            (
+                "Disk",
+                match p.free {
+                    Some(_) => format!("free space on {}", p.disk.name),
+                    None => format!("all of {}", p.disk.name),
+                },
+            ),
             (
                 "Partitions",
-                "EFI system (64 MB), SegOS root (ext4, the rest)".into(),
+                format!(
+                    "a small one to start from, SegOS ({})",
+                    size_text(p.bytes())
+                ),
             ),
             ("Computer name", self.fields[1].clone()),
             (
@@ -1580,26 +1689,56 @@ impl App {
             y += 34;
         }
         let r = Rect::new(x, y + 6, width, 56);
+        let Some(lost) = p.erases() else {
+            c.round_rect(r, 8, 0xd5f0df | 0xff00_0000);
+            c.fill(Rect::new(r.x, r.y, 4, r.h), 0x27ae60 | 0xff00_0000);
+            let head = match p.free {
+                Some(_) => "What is on the disk stays as it is.",
+                None => "The disk is empty: nothing is lost.",
+            };
+            self.t(c, true, 14, r.x + 18, r.y + 24, head, 0x1e8449);
+            self.t(
+                c,
+                false,
+                13,
+                r.x + 18,
+                r.y + 44,
+                "Press Install now to start, or Back to change something.",
+                INK,
+            );
+            return;
+        };
         c.round_rect(r, 8, 0xf6d5d9 | 0xff00_0000);
         c.fill(Rect::new(r.x, r.y, 4, r.h), DANGER | 0xff00_0000);
+        // The box to tick first.
+        let tick = Rect::new(r.x + 18, r.y + 18, 20, 20);
+        c.round_rect(tick, 4, DANGER | 0xff00_0000);
+        if self.confirmed {
+            let (tx, ty) = (tick.x as f32, tick.y as f32);
+            c.line(tx + 4.0, ty + 10.0, tx + 9.0, ty + 15.0, 2.5, 0xffff_ffff);
+            c.line(tx + 9.0, ty + 15.0, tx + 16.0, ty + 5.0, 2.5, 0xffff_ffff);
+        } else {
+            c.round_rect(tick.grow(-2), 3, 0xffff_ffff);
+        }
         self.t(
             c,
             true,
             14,
-            r.x + 18,
+            r.x + 52,
             r.y + 24,
-            &format!("Everything on /dev/{} will be erased.", d.name),
+            &format!("Yes, erase everything on {} for good.", p.disk.name),
             DANGER,
         );
         self.t(
             c,
             false,
             13,
-            r.x + 18,
+            r.x + 52,
             r.y + 44,
-            "Press Install now to start, or Back to change something.",
+            &format!("On it now: {lost}. Click here or press Space."),
             INK,
         );
+        self.hits.push((r, Hit::Confirm));
     }
 
     fn installing(&mut self, c: &mut Canvas, x: i32, width: i32) {
@@ -1678,6 +1817,27 @@ impl App {
             0xffffffff,
         );
         let host = self.fields[1].clone();
+        if !self.progress.lock().unwrap().starts {
+            self.para(
+                c,
+                14,
+                x,
+                310,
+                width,
+                "This computer's firmware did not let SegOS put itself first. If something else starts, open the computer's boot menu (often F12, F11, F9 or Esc right after switching on) and choose the disk SegOS is on.",
+                MUTED,
+            );
+        } else if self.places[self.place].free.is_some() {
+            self.para(
+                c,
+                14,
+                x,
+                310,
+                width,
+                "With another system on this computer, each start asks which one you want. SegOS starts by itself after 5 seconds.",
+                MUTED,
+            );
+        }
         self.para(
             c,
             15,

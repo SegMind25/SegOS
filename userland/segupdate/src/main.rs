@@ -2,7 +2,7 @@
 
 use segupdate::apply::Target;
 use std::ffi::CString;
-use std::io;
+use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 
 const USAGE: &str = "\
@@ -27,7 +27,9 @@ fn c(s: &str) -> CString {
     CString::new(s).unwrap_or_default()
 }
 
-/// The partition the installer put before the root's.
+/// The boot partition of the running system: on the root's disk, the last
+/// EFI system partition before the root's. Others there are other
+/// systems'.
 fn boot_partition() -> Option<String> {
     let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
     let root = mounts.lines().find_map(|l| {
@@ -35,7 +37,37 @@ fn boot_partition() -> Option<String> {
         let (dev, at) = (w.next()?, w.next()?);
         (at == "/").then(|| dev.to_string())
     })?;
-    Some(format!("{}1", root.strip_suffix('2')?))
+    let stem = root.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number: usize = root[stem.len()..].parse().ok()?;
+    // "/dev/nvme0n1p2" is on "/dev/nvme0n1", "/dev/sda2" on "/dev/sda".
+    let disk = match stem.strip_suffix('p') {
+        Some(d) if d.ends_with(|c: char| c.is_ascii_digit()) => d,
+        _ => stem,
+    };
+    let mut table = vec![0u8; 34 * 512];
+    std::fs::File::open(disk)
+        .ok()?
+        .read_exact(&mut table)
+        .ok()?;
+    boot_before(&table, number).map(|n| format!("{stem}{n}"))
+}
+
+/// The number of the last EFI system partition before partition `root`, in
+/// a disk's first 34 sectors.
+fn boot_before(table: &[u8], root: usize) -> Option<usize> {
+    const ESP: [u8; 16] = [
+        0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9, 0x3e, 0xc9,
+        0x3b,
+    ];
+    let entries = table.get(1024..)?.as_chunks::<128>().0;
+    let first = |e: &[u8; 128]| u64::from_le_bytes(e[32..40].try_into().unwrap());
+    let root = first(entries.get(root.checked_sub(1)?)?);
+    entries
+        .iter()
+        .enumerate()
+        .filter(|(_, e)| e[..16] == ESP && first(e) < root)
+        .max_by_key(|(_, e)| first(e))
+        .map(|(i, _)| i + 1)
 }
 
 /// The boot partition, mounted until this is dropped.
@@ -175,5 +207,34 @@ fn main() {
     if let Err(e) = run() {
         eprintln!("segos-update: {e}");
         std::process::exit(1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn boot_partition_next_to_others() {
+        let mut t = vec![0u8; 34 * 512];
+        let mut put = |n: usize, esp: bool, first: u64| {
+            let e = &mut t[1024 + (n - 1) * 128..][..128];
+            if esp {
+                e[..16].copy_from_slice(&[
+                    0x28, 0x73, 0x2a, 0xc1, 0x1f, 0xf8, 0xd2, 0x11, 0xba, 0x4b, 0x00, 0xa0, 0xc9,
+                    0x3e, 0xc9, 0x3b,
+                ]);
+            } else {
+                e[..16].fill(1);
+            }
+            e[32..40].copy_from_slice(&first.to_le_bytes());
+        };
+        put(1, true, 2048); // Windows's
+        put(3, false, 10_000);
+        put(2, true, 50_000); // SegOS's, in a number that was free
+        put(5, false, 60_000);
+        put(4, true, 90_000);
+        assert_eq!(super::boot_before(&t, 5), Some(2));
+        assert_eq!(super::boot_before(&t, 3), Some(1));
+        assert_eq!(super::boot_before(&t, 0), None);
+        assert_eq!(super::boot_before(&t, 999), None);
     }
 }

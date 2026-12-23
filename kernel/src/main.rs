@@ -18,6 +18,7 @@ mod console;
 mod cpufreq;
 mod drivers;
 mod drm;
+mod efi;
 mod font;
 mod fs;
 mod gaming;
@@ -92,6 +93,7 @@ extern "sysv64" fn kmain(boot: &'static BootInfo) -> ! {
     hal::smp::start_aps(boot.rsdp);
     cpufreq::init();
     // The AP trampoline was the last user of segboot's identity map.
+    efi::init(boot.efi_system_table);
     mm::paging::remove_identity_map();
     hal::acpi::set_rsdp(boot.rsdp);
     hal::acpi::init_power_button();
@@ -146,7 +148,7 @@ fn kernel_init(boot: &'static BootInfo) {
     sound::populate(&fs::dev_dir());
     net::init();
     block::start_flusher();
-    match fs::disk::mount_root() {
+    match fs::disk::mount_root(boot) {
         Some(dev) => info!("root: {dev} (ext4)"),
         None => load_initramfs(boot),
     }

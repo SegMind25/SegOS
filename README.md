@@ -328,9 +328,23 @@ or from a USB stick it was written to with `dd`: one file is both an ISO
 9660 disc with an El Torito EFI boot entry and a GPT disk. It starts the
 SegOS desktop with **Install SegOS**, an installer laid out like other
 systems' (welcome, the disk, your name and the computer's, gaming mode,
-the desktop's look, a summary, a progress bar, restart). It writes a new GPT on the chosen disk,
-copies the disc's EFI system partition and root file system onto it and
-sets the new system up; the installed SegOS starts its desktop at boot.
+the desktop's look, a summary, a progress bar, restart). The installed SegOS starts its desktop at boot.
+
+SegOS can go **next to Windows or another Linux**, into free space on the
+disk; nothing that is there changes. Make the space first: in Windows, open
+Disk Management, right-click `C:`, choose *Shrink Volume* and give it
+20000 MB or more; on Linux, shrink a partition with a program such as
+GParted. The installer then offers "Free space on …". Each start asks which
+system you want, and starts SegOS after 5 seconds. The other choice, a whole
+disk, erases it, and asks you to confirm that first.
+
+Before installing next to something you need, make a backup, and try SegOS
+from the USB stick: that changes nothing on the computer.
+
+For the network, plug in a cable (Intel's cards) or a USB network adapter,
+or connect a phone with its USB cable and turn on USB tethering. The adapter
+or phone has to speak CDC-ECM, CDC-NCM or RNDIS, as Android phones and many
+adapters do; iPhones do not.
 
 ![The live disc's installer](docs/screenshots/01-installer-welcome.png)
 
@@ -474,7 +488,7 @@ musl-gcc -static -O2 -o /tmp/t userland/tests/NAME.c && /tmp/t > userland/tests/
 | `kernel/src/fs/` | the VFS with symbolic links, tmpfs, `/dev` devices, pipes, `/proc`, cgroup v2 (`/sys/fs/cgroup`), the initramfs (cpio) unpacker |
 | `kernel/src/vdso.rs`, `vdso.s` | the clocks without a system call: a page of code that every program shares |
 | `kernel/src/tty.rs` | the console terminal: line discipline, termios, job control |
-| `kernel/src/drivers/` | PCI and MSI, virtio (block, network, GPU), Intel network cards, NVMe, AHCI, Intel HD Audio, xHCI with USB hubs, HID keyboards, mice and tablets and mass storage, PS/2 keyboard |
+| `kernel/src/drivers/` | PCI and MSI, virtio (block, network, GPU), Intel network cards, NVMe, AHCI, Intel HD Audio, xHCI with USB hubs, HID keyboards, mice and tablets, mass storage and network cards, UEFI variables, PS/2 keyboard |
 | `kernel/src/abi.rs` | Linux's error numbers, flags and structure layouts |
 | `kernel/src/task/` | kernel threads, scheduler and context switch, wait queues |
 | `kernel/src/sync.rs` | interrupt-safe spinlock, sleeping mutex |

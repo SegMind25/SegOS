@@ -12,8 +12,14 @@ machine, and choose *Install SegOS* in the launcher to put it on a disk.
 - More programs from Artix Linux in the Terminal: `sudo pacman -S NAME`.
   Programs with windows work if they can use Wayland; those that need X11
   do not start.
-- Tested in virtual machines, **not yet on real PCs**. Installing erases the
-  disk you choose.
+- It installs next to Windows or another Linux, into free space on the
+  disk, and asks at each start which one you want. To make space in Windows:
+  Disk Management, right-click `C:`, *Shrink Volume*. Or it takes a whole
+  disk and erases it.
+- Network through a cable (Intel's cards), a USB network adapter, or an
+  Android phone with USB tethering.
+- Tested in virtual machines, **not yet on real PCs**: try it from the USB
+  stick first, and make a backup before you install it.
 - Not there yet: drivers for AMD, Intel and NVIDIA graphics cards, Wi-Fi,
   games with 3D graphics, 32-bit Windows programs, .NET.
 

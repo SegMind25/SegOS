@@ -62,6 +62,12 @@ pub const FILE_INFO_GUID: Guid = Guid {
     c: 0x11d2,
     d: [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
 };
+pub const DEVICE_PATH_GUID: Guid = Guid {
+    a: 0x09576e91,
+    b: 0x6d3f,
+    c: 0x11d2,
+    d: [0x8e, 0x39, 0x00, 0xa0, 0xc9, 0x69, 0x72, 0x3b],
+};
 pub const GRAPHICS_OUTPUT_GUID: Guid = Guid {
     a: 0x9042a9de,
     b: 0x23dc,
@@ -96,7 +102,7 @@ pub struct SystemTable {
     pub firmware_vendor: *const u16,
     pub firmware_revision: u32,
     pub console_in_handle: Handle,
-    pub con_in: *mut c_void,
+    pub con_in: *mut SimpleTextInput,
     pub console_out_handle: Handle,
     pub con_out: *mut SimpleTextOutput,
     pub standard_error_handle: Handle,
@@ -131,6 +137,42 @@ pub struct RuntimeServices {
         *mut usize,
         *mut c_void,
     ) -> Status,
+    pub get_next_variable_name: usize,
+    pub set_variable:
+        unsafe extern "efiapi" fn(*const u16, *const Guid, u32, usize, *const c_void) -> Status,
+    pub get_next_high_mono_count: usize,
+    pub reset_system: unsafe extern "efiapi" fn(u32, Status, usize, *const c_void) -> !,
+}
+
+/// EFI_VARIABLE_NON_VOLATILE, _BOOTSERVICE_ACCESS and _RUNTIME_ACCESS.
+pub const VARIABLE_KEPT: u32 = 7;
+/// EfiResetCold
+pub const RESET_COLD: u32 = 0;
+
+#[repr(C)]
+pub struct SimpleTextInput {
+    pub reset: unsafe extern "efiapi" fn(*mut SimpleTextInput, bool) -> Status,
+    pub read_key_stroke: unsafe extern "efiapi" fn(*mut SimpleTextInput, *mut InputKey) -> Status,
+    pub wait_for_key: Handle,
+}
+
+#[repr(C)]
+#[derive(Default)]
+pub struct InputKey {
+    pub scan_code: u16,
+    pub unicode_char: u16,
+}
+
+pub const SCAN_UP: u16 = 1;
+pub const SCAN_DOWN: u16 = 2;
+
+/// The head of each node of a device path.
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct DevicePathNode {
+    pub ty: u8,
+    pub subtype: u8,
+    pub length: [u8; 2],
 }
 
 #[repr(C)]
@@ -146,9 +188,10 @@ pub struct SimpleTextOutput {
     pub test_string: usize,
     pub query_mode: usize,
     pub set_mode: usize,
-    pub set_attribute: usize,
-    pub clear_screen: usize,
-    pub set_cursor_position: usize,
+    pub set_attribute: unsafe extern "efiapi" fn(*mut SimpleTextOutput, usize) -> Status,
+    pub clear_screen: unsafe extern "efiapi" fn(*mut SimpleTextOutput) -> Status,
+    pub set_cursor_position:
+        unsafe extern "efiapi" fn(*mut SimpleTextOutput, usize, usize) -> Status,
     pub enable_cursor: usize,
     pub mode: *mut c_void,
 }

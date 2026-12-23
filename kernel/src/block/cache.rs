@@ -162,6 +162,9 @@ impl BlockDevice for Cached {
     fn rdev(&self) -> u64 {
         self.disk.rdev()
     }
+    fn block_size(&self) -> usize {
+        self.disk.block_size()
+    }
 
     fn read_sectors(&self, lba: u64, buf: &mut [u8]) -> KResult<()> {
         let mut st = self.state.lock();

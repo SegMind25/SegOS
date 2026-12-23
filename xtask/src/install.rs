@@ -2,7 +2,8 @@
 //! `target/segos.iso` from a CD drive next to an empty disk, `seginstall
 //! --auto` installs on it, Linux's e2fsck checks the new root file
 //! system, and the disk then boots on its own: its user logs in on the
-//! console, and on the login screen, which starts their desktop.
+//! console, and on the login screen, which starts their desktop. Then the
+//! same next to another system (`next_to_windows`).
 
 use crate::{Opts, gpt, nettest, qemu_base, qemu_with, release, root, status};
 use std::fs::File;
@@ -128,6 +129,18 @@ impl Machine {
             .map_err(|e| e.to_string())
     }
 
+    /// Waits for the machine to go off or restart (QEMU ends for both).
+    fn wait_for_end(mut self, secs: u64) -> Result<(), String> {
+        let start = Instant::now();
+        while start.elapsed() < Duration::from_secs(secs) {
+            if self.child.try_wait().map_err(|e| e.to_string())?.is_some() {
+                return Ok(());
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        Err("the machine did not restart".into())
+    }
+
     fn power_off(mut self, how: &str) -> Result<(), String> {
         let _ = self.stdin.write_all(format!("{how}\n").as_bytes());
         let _ = self.stdin.flush();
@@ -146,11 +159,11 @@ impl Machine {
     }
 }
 
-/// (first LBA, last LBA) of the disk's second partition, SegOS's root.
-fn root_partition(disk: &Path) -> Result<(u64, u64), String> {
+/// (first LBA, last LBA) of the disk's partition `n`.
+fn partition(disk: &Path, n: u64) -> Result<(u64, u64), String> {
     let mut f = File::open(disk).map_err(|e| e.to_string())?;
     let mut e = [0u8; 128];
-    f.seek(SeekFrom::Start(2 * gpt::SECTOR + 128))
+    f.seek(SeekFrom::Start(2 * gpt::SECTOR + (n - 1) * 128))
         .and_then(|_| f.read_exact(&mut e))
         .map_err(|e| e.to_string())?;
     let lba = |i: usize| u64::from_le_bytes(e[i..i + 8].try_into().unwrap());
@@ -221,10 +234,10 @@ fn graphical_login(m: &mut Machine) -> Result<(), String> {
     Ok(())
 }
 
-/// Linux's opinion of the root file system on the disk SegOS wrote; its
-/// partition's size.
-fn fsck(disk: &Path) -> Result<u64, String> {
-    let (first, last) = root_partition(disk)?;
+/// Linux's opinion of the root file system on the disk SegOS wrote, in
+/// partition `n`; that partition's size.
+fn fsck(disk: &Path, n: u64) -> Result<u64, String> {
+    let (first, last) = partition(disk, n)?;
     let part_bytes = (last + 1 - first) * gpt::SECTOR;
     let fs = root().join("target/install.ext4");
     let _ = std::fs::remove_file(&fs);
@@ -355,7 +368,7 @@ fn update(disk: &Path, opts: &Opts) -> Result<(), String> {
     m.wait(&format!("SegOS is now version {new}"), 120)?;
     log_in(&mut m)?;
     m.power_off(&format!("echo '{PASSWORD}' | sudo poweroff -f"))?;
-    fsck(disk)?;
+    fsck(disk, 2)?;
 
     let mut m = Machine::start(&args)?;
     m.wait(&format!("{HOSTNAME} login: "), 300)?;
@@ -373,6 +386,10 @@ fn update(disk: &Path, opts: &Opts) -> Result<(), String> {
 }
 
 pub fn test(iso: &Path, opts: &Opts) -> Result<(), String> {
+    // XTASK_ONLY=windows: only the second half (for debugging it).
+    if std::env::var("XTASK_ONLY").is_ok_and(|o| o == "windows") {
+        return next_to_windows(iso, opts);
+    }
     let disk = root().join("target/install.img");
     File::create(&disk)
         .and_then(|f| f.set_len(DISK_BYTES))
@@ -403,7 +420,7 @@ pub fn test(iso: &Path, opts: &Opts) -> Result<(), String> {
     }
     m.power_off("poweroff -f")?;
 
-    let part_bytes = fsck(&disk)?;
+    let part_bytes = fsck(&disk, 2)?;
     println!("xtask: install: e2fsck finds the installed root file system clean");
 
     let mut m = Machine::start(&["-drive".into(), drive])?;
@@ -459,5 +476,309 @@ pub fn test(iso: &Path, opts: &Opts) -> Result<(), String> {
     m.power_off(&format!("echo '{PASSWORD}' | sudo poweroff -f"))?;
     update(&disk, opts)?;
     let _ = std::fs::remove_file(&disk);
+    next_to_windows(iso, opts)
+}
+
+/// The firmware with variables that stay when the machine is off, as a
+/// PC's do.
+const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
+const VARIABLES: &str = "/usr/share/OVMF/OVMF_VARS_4M.fd";
+/// What segboot says without a kernel: as Windows's loader on a partition
+/// without one, that means "Windows was started".
+const WINDOWS_STARTED: &str = "kernel not found";
+
+/// A disk laid out as Windows does it: its EFI system partition, a
+/// reserved one, C:, free space made by shrinking C:, and a recovery
+/// partition at the end. SegOS installs into the free space; nothing else
+/// may change, and both systems must start.
+fn next_to_windows(iso: &Path, opts: &Opts) -> Result<(), String> {
+    if !Path::new(FIRMWARE).exists() || !Path::new(VARIABLES).exists() {
+        println!("xtask: install: no firmware with variables here: Windows's side not tested");
+        return Ok(());
+    }
+    const MIB: u64 = (1 << 20) / gpt::SECTOR;
+    let err = |e: std::io::Error| e.to_string();
+    let target = root().join("target");
+    let disk = target.join("install-windows.img");
+    let mut f = File::options()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .open(&disk)
+        .map_err(err)?;
+    f.set_len(DISK_BYTES).map_err(err)?;
+    let sectors = DISK_BYTES / gpt::SECTOR;
+    let part = |type_guid, first: u64, mib: u64, name| gpt::Partition {
+        type_guid,
+        guid: gpt::random_guid(crate::random_bytes()),
+        first_lba: first * MIB,
+        last_lba: (first + mib) * MIB - 1,
+        name,
+    };
+    // Microsoft's reserved, basic data and recovery partitions.
+    const RESERVED: [u8; 16] = [
+        0x16, 0xe3, 0xc9, 0xe3, 0x5c, 0x0b, 0xb8, 0x4d, 0x81, 0x7d, 0xf9, 0x2d, 0xf0, 0x02, 0x15,
+        0xae,
+    ];
+    const BASIC: [u8; 16] = [
+        0xa2, 0xa0, 0xd0, 0xeb, 0xe5, 0xb9, 0x33, 0x44, 0x87, 0xc0, 0x68, 0xb6, 0xb7, 0x26, 0x99,
+        0xc7,
+    ];
+    const RECOVERY: [u8; 16] = [
+        0xa4, 0xbb, 0x94, 0xde, 0xd1, 0x06, 0x40, 0x4d, 0xa1, 0x6a, 0xbf, 0xd5, 0x01, 0x79, 0xd6,
+        0xac,
+    ];
+    let end = sectors / MIB;
+    let parts = [
+        part(gpt::ESP_TYPE, 1, 64, "EFI system partition"),
+        part(RESERVED, 65, 16, "Microsoft reserved partition"),
+        part(BASIC, 81, 300, "Basic data partition"),
+        part(RECOVERY, end - 101, 100, "Recovery"),
+    ];
+    let mut put = |at: u64, data: &[u8]| {
+        f.seek(SeekFrom::Start(at))
+            .and_then(|_| f.write_all(data))
+            .map_err(err)
+    };
+    let mut done = Ok(());
+    gpt::write_with(
+        sectors,
+        gpt::random_guid(crate::random_bytes()),
+        &parts,
+        |at, data| {
+            if done.is_ok() {
+                done = put(at as u64, data);
+            }
+        },
+    )?;
+    done?;
+    let loader = crate::read(&crate::build_bootloader(opts)?)?;
+    let mut esp = vec![0u8; (64 * MIB * gpt::SECTOR) as usize];
+    crate::fat::format(
+        &mut esp,
+        MIB as u32,
+        1,
+        &[("EFI/Microsoft/Boot/bootmgfw.efi", loader)],
+    )?;
+    put(MIB * gpt::SECTOR, &esp)?;
+    drop(esp);
+    // Something at every partition's edges, and all over C:.
+    let noise = |seed: u64| -> Vec<u8> {
+        let mut x = seed | 1;
+        (0..1 << 17)
+            .flat_map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x.to_le_bytes()
+            })
+            .collect()
+    };
+    for mib in (65..381).step_by(7).chain([80, 380, end - 101, end - 2]) {
+        put(mib * MIB * gpt::SECTOR, &noise(mib))?;
+    }
+    // What must be the same afterwards: all but the free space, the second
+    // copy of the table, and what the first says beyond four entries.
+    let before = others(&disk, end)?;
+
+    let vars = target.join("install-vars.fd");
+    std::fs::copy(VARIABLES, &vars).map_err(err)?;
+    let flash = |file: &str, more: &str| format!("if=pflash,format=raw,file={file}{more}");
+    let firmware = [
+        "-M".into(),
+        "q35,i8042=off".into(),
+        "-drive".into(),
+        flash(FIRMWARE, ",readonly=on"),
+        "-drive".into(),
+        flash(&vars.display().to_string(), ""),
+    ];
+    let drive = [
+        "-drive".into(),
+        format!("format=raw,file={}", disk.display()),
+    ];
+    // The disc is first in a new PC's list only if asked for.
+    let disc = [
+        "-drive".into(),
+        format!(
+            "if=none,id=cd,media=cdrom,format=raw,file={}",
+            iso.display()
+        ),
+        "-device".into(),
+        "ide-cd,drive=cd,bus=ide.2,bootindex=0".into(),
+    ];
+    let with_disc = [&drive[..], &disc[..]].concat();
+
+    let mut m = Machine::start_with(&firmware, &with_disc)?;
+    m.wait("root@segos:~# ", 300)?;
+    // Windows's own entry, as its installer makes it, and a Linux's come
+    // first.
+    let esp = &parts[0];
+    let octal = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("\\{b:03o}")).collect() };
+    let utf16 = |s: &str| -> Vec<u8> {
+        (s.encode_utf16().chain([0]))
+            .flat_map(|c| c.to_le_bytes())
+            .collect()
+    };
+    let option = |name: &str, loader: &str| -> Vec<u8> {
+        let file = utf16(loader);
+        let path = [
+            &[4, 1, 42, 0, 1, 0, 0, 0][..],
+            &esp.first_lba.to_le_bytes(),
+            &(esp.last_lba + 1 - esp.first_lba).to_le_bytes(),
+            &esp.guid,
+            &[2, 2, 4, 4],
+            &(file.len() as u16 + 4).to_le_bytes(),
+            &file,
+            &[0x7f, 0xff, 4, 0],
+        ]
+        .concat();
+        [
+            &[7, 0, 0, 0, 1, 0, 0, 0][..],
+            &(path.len() as u16).to_le_bytes(),
+            &utf16(name),
+            &path,
+        ]
+        .concat()
+    };
+    let dir = "/sys/firmware/efi/efivars";
+    let global = "8be4df61-93ca-11d2-aa0d-00e098032b8c";
+    let entries = [
+        (
+            "00AA",
+            option(
+                "Windows Boot Manager",
+                "\\EFI\\Microsoft\\Boot\\bootmgfw.efi",
+            ),
+        ),
+        ("00BB", option("ubuntu", "\\EFI\\ubuntu\\shimx64.efi")),
+    ];
+    for (n, option) in &entries {
+        // In pieces: a terminal's line has an end.
+        m.run("cd /tmp; rm -f option; echo READY-$?", "\nREADY-0", 30)?;
+        for piece in option.chunks(100) {
+            m.run(
+                &format!("printf '{}' >> option; echo PIECE-$?", octal(piece)),
+                "\nPIECE-0",
+                30,
+            )?;
+        }
+        m.run(
+            &format!(
+                "cat option > {dir}/Boot{n}-{global} && cmp option {dir}/Boot{n}-{global}; echo ENTRY-$?"
+            ),
+            "\nENTRY-0",
+            30,
+        )?;
+    }
+    m.run(
+        &format!(
+            "{{ printf '\\007\\000\\000\\000\\252\\000\\273\\000'; tail -c +5 {dir}/BootOrder-{global}; }} > order && cat order > {dir}/BootOrder-{global}; echo ORDER-$?"
+        ),
+        "\nORDER-0",
+        30,
+    )?;
+    println!("xtask: install: the firmware's variables can be read and written");
+    m.run("seginstall --list; echo LISTED", "\nLISTED", 60)
+        .and_then(|said| {
+            let free = said.lines().any(|l| l.starts_with("/dev/sda:free\t"));
+            match free && said.contains("erases: Windows (4 partitions)") {
+                true => Ok(()),
+                false => Err(format!(
+                    "seginstall does not see the disk for what it is:\n{said}"
+                )),
+            }
+        })?;
+    m.run(
+        &format!(
+            "SEGINSTALL_PASSWORD='{PASSWORD}' seginstall --auto /dev/sda:free {HOSTNAME}; echo \"INSTALL=$?\""
+        ),
+        "\nINSTALL=",
+        1200,
+    )
+    .and_then(|log| match log.contains("SEGINSTALL-OK STARTS") {
+        true => Ok(()),
+        false => Err(format!("seginstall failed:\n{log}")),
+    })?;
+    m.power_off("poweroff -f")?;
+    if others(&disk, end)? != before {
+        return Err("installing next to Windows changed something of Windows's".into());
+    }
+    fsck(&disk, 6)?;
+    println!("xtask: install: installed next to Windows, which kept every byte");
+
+    // SegOS, after its question went unanswered.
+    let mut m = Machine::start_with(&firmware, &drive)?;
+    m.wait("Which system should start?", 120)?;
+    let list = m.wait("Up and Down choose", 10)?;
+    if !list.contains("SegOS") || !list.contains("Windows") || !list.contains("ubuntu") {
+        return Err(format!("a system is missing from the question:\n{list}"));
+    }
+    m.wait(&format!("{HOSTNAME} login: "), 300)?;
+    log_in(&mut m)?;
+    m.power_off(&format!("echo '{PASSWORD}' | sudo poweroff -f"))?;
+    println!("xtask: install: SegOS starts by itself after the question");
+
+    // Windows, chosen: the computer restarts into it, this once.
+    let mut m = Machine::start_with(&firmware, &drive)?;
+    m.wait("Which system should start?", 120)?;
+    std::thread::sleep(Duration::from_secs(1));
+    crate::send_key("down")?;
+    std::thread::sleep(Duration::from_secs(1));
+    crate::send_key("ret")?;
+    m.wait("restarting into Windows", 30)?;
+    m.wait_for_end(60)?;
+    let mut m = Machine::start_with(&firmware, &drive)?;
+    let said = m.wait(WINDOWS_STARTED, 120)?;
+    if said.contains("Which system") {
+        return Err("SegOS's question came instead of Windows".into());
+    }
+    drop(m);
+    println!("xtask: install: Windows starts when chosen");
+
+    // The disc again, with SegOS on the disk: each starts its own root.
+    let mut m = Machine::start_with(&firmware, &with_disc)?;
+    m.wait("root@segos:~# ", 300)?;
+    m.run(
+        "ls /etc/segos-live /etc/segos-installed 2>/dev/null; seginstall --list | cut -f1; echo LIVE-$?",
+        "\nLIVE-0",
+        60,
+    )
+    .and_then(|said| {
+        match said.contains("\n/etc/segos-live") && !said.contains("\n/etc/segos-installed") {
+            true => Ok(()),
+            false => Err(format!("the disc started the disk's system:\n{said}")),
+        }
+    })?;
+    // Nor did it touch the other on the way.
+    m.power_off("poweroff -f")?;
+    println!("xtask: install: the disc still starts the disc's system");
+    let _ = std::fs::remove_file(&disk);
+    let _ = std::fs::remove_file(&vars);
     Ok(())
+}
+
+/// A checksum of the parts of `disk` (of `end` MiB) that are Windows's.
+fn others(disk: &Path, end: u64) -> Result<Vec<u64>, String> {
+    let mut f = File::open(disk).map_err(|e| e.to_string())?;
+    let mib = 1u64 << 20;
+    let mut sums = Vec::new();
+    for (from, to) in [
+        (0, 512),
+        (1024, 1024 + 4 * 128),
+        (mib, 381 * mib),
+        ((end - 101) * mib, (end - 1) * mib),
+    ] {
+        f.seek(SeekFrom::Start(from)).map_err(|e| e.to_string())?;
+        let mut buf = vec![0u8; (to - from).min(mib) as usize];
+        let mut sum = 0xcbf2_9ce4_8422_2325u64;
+        for _ in 0..(to - from) / buf.len() as u64 {
+            f.read_exact(&mut buf).map_err(|e| e.to_string())?;
+            for w in buf.as_chunks::<8>().0 {
+                sum = (sum ^ u64::from_le_bytes(*w)).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        sums.push(sum);
+    }
+    Ok(sums)
 }

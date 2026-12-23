@@ -45,6 +45,11 @@ pub fn start(f: &Arc<Iface>) {
     });
 }
 
+/// Forgets an interface that is gone.
+pub fn stop(f: &Arc<Iface>) {
+    CLIENTS.lock().retain(|c| !Arc::ptr_eq(&c.iface, f));
+}
+
 fn message(c: &Client) -> Vec<u8> {
     let mut m = alloc::vec![0u8; 240];
     m[0] = 1; // BOOTREQUEST

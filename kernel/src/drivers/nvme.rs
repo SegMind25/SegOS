@@ -326,6 +326,9 @@ impl BlockDevice for Namespace {
     fn rdev(&self) -> u64 {
         self.rdev
     }
+    fn block_size(&self) -> usize {
+        1 << self.block_shift
+    }
 
     fn read_sectors(&self, lba: u64, buf: &mut [u8]) -> KResult<()> {
         self.check(lba, buf.len())?;

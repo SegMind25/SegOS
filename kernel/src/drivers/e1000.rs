@@ -460,7 +460,9 @@ pub fn init() {
             continue;
         };
         match setup(&d, family) {
-            Ok(dev) => crate::net::iface::add_ethernet(Arc::new(dev)),
+            Ok(dev) => {
+                crate::net::iface::add_ethernet(Arc::new(dev));
+            }
             Err(e) => crate::warn!("e1000 {:04x} at {:?}: {e}", d.device, d.addr),
         }
     }

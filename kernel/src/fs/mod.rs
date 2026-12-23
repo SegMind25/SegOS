@@ -15,6 +15,7 @@ pub mod cgroup;
 pub mod cpio;
 pub mod dev;
 pub mod disk;
+pub mod efivars;
 pub mod event;
 pub mod ext4;
 pub mod fat;

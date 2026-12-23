@@ -336,6 +336,7 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         251 => Ok(0),
         252 => Ok((2 << 13) | 4),
         100 => info::times(ctx, a[0]),
+        103 => info::syslog(ctx, a[0] as i32, a[1], a[2] as i32),
         102 | 104 | 107 | 108 => info::get_id(ctx, nr),
         // setuid, setgid, setreuid, setregid, setresuid, setresgid,
         // setfsuid, setfsgid.

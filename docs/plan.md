@@ -388,7 +388,8 @@ user network (10.0.2.2, `segos-host` in `/etc/hosts`).
   (`userland/tests/inet6.c`). Not yet: DHCPv6, multicast groups, options
   as control messages (`IPV6_PKTINFO`, hop limits).
 
-Not yet: drivers for Realtek's cards and for Wi-Fi.
+USB network cards are in section 14 with USB. Not yet: drivers for Realtek's
+cards on PCI and for Wi-Fi.
 
 ## 13. Phase 7, as built
 
@@ -658,6 +659,17 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    The QEMU test machine has no i8042 (as on most new PCs) and types a
    shell command on the USB keyboard and moves the USB mouse through
    QMP; a USB stick behind a USB hub is read and written from the shell.
+   **Coming and going**: every controller has a thread that looks at its
+   ports and its hubs' twice a second; a device that is pulled out gives
+   its slot back, releases its keys, and its disk or network card goes.
+   All of a device's HID interfaces are used (a wireless receiver is a
+   keyboard and a mouse). At the start the kernel waits up to 10 s for
+   the disk it was started from.
+   **Network cards** (`drivers/usb_net.rs`): CDC-ECM, CDC-NCM and RNDIS,
+   for USB Ethernet adapters and phones' USB tethering. The tests download
+   through a card with RNDIS and pull one out, and get an address through
+   one with ECM; NCM is
+   only tested without a device, as QEMU has none.
  5. **dma-buf** (`drm.rs`, done): DRM PRIME exports a dumb buffer as an
     anonymous fd (`PRIME_HANDLE_TO_FD`) whose mmap aliases the same pages,
     and imports it back as a new GEM handle (`PRIME_FD_TO_HANDLE`). The fd
@@ -764,14 +776,22 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    live disc. Pages: welcome, disk (from `/proc/partitions`, not the
    disc), your name and password and the computer's name, gaming mode, appearance (the
    desktop theme), summary, progress,
-   finish (restart). The work: a new GPT (EFI system partition and a root
-   partition over the rest of the disk), both of the disc's partitions
-   copied, BLKRRPART, the ext4 grown to fill its partition (e2fsprogs'
+   finish (restart). It goes on a whole disk (a new GPT), or into the
+   largest free space of a disk that has something, whose partitions keep
+   their place and contents (`segdesk/src/disk.rs`). The work: an EFI
+   system partition of its own and a root partition, both of the disc's
+   partitions copied, the partition table written only after that, BLKRRPART, the ext4 grown to fill its partition (e2fsprogs'
    resize2fs), the new root mounted and set up (hostname, hosts, a
    user with a home, the desktop at start, gaming mode, no installer).
    `seginstall --auto DISK` does the same without asking, and `cargo xtask
    test-install` runs that from the disc in QEMU, has Linux's e2fsck check
-   the result and boots it. The kernel
+   the result and boots it; then it installs next to a stand-in for
+   Windows and compares every byte of the other partitions. SegOS puts
+   itself first in the firmware's list of systems
+   (`kernel/src/fs/efivars.rs`: `/sys/firmware/efi/efivars`), and segboot
+   asks which system to start if there are others in it; it starts them
+   through the firmware (BootNext and a reset), so that BitLocker sees a
+   normal start. The kernel
    gained BLKGETSIZE64, BLKSSZGET, BLKRRPART and BLKFLSBUF on block
    devices, and `/proc/partitions`.
 4. **Desktop themes** (`userland/segdesk/src/theme.rs`, `look.rs`, done):

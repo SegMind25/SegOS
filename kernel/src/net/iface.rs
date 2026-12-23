@@ -1,7 +1,7 @@
 //! Network interfaces, Ethernet, ARP, routing, and the network thread.
 //!
 //! Interfaces are `lo` (loopback, 127.0.0.1/8) and one `ethN` per network
-//! card. Outgoing IPv4 packets go through [`send_ip`]: the route picks the
+//! card (a USB one's comes and goes with it). Outgoing IPv4 packets go through [`send_ip`]: the route picks the
 //! interface and next hop, ARP finds the next hop's Ethernet address
 //! (queueing the packet until the answer comes), and the card sends the
 //! frame. Packets for this machine itself go through the loopback queue.
@@ -98,7 +98,7 @@ pub fn by_name(n: &str) -> Option<Arc<Iface>> {
 fn new_iface(name: String, dev: Option<Arc<dyn NetDevice>>) -> Arc<Iface> {
     let mut list = IFACES.lock();
     let f = Arc::new(Iface {
-        index: list.len() as u32 + 1,
+        index: list.iter().map(|f| f.index).max().unwrap_or(0) + 1,
         name,
         mac: dev.as_ref().map_or([0; 6], |d| d.mac()),
         dev,
@@ -130,9 +130,12 @@ fn ensure_lo() {
 }
 
 /// A network card found by a driver: interface `ethN`.
-pub fn add_ethernet(dev: Arc<dyn NetDevice>) {
+pub fn add_ethernet(dev: Arc<dyn NetDevice>) -> Arc<Iface> {
     ensure_lo();
-    let n = IFACES.lock().iter().filter(|f| !f.is_loopback()).count();
+    let mut n = 0;
+    while by_name(&format!("eth{n}")).is_some() {
+        n += 1;
+    }
     let mac = dev.mac();
     if let Some(irq) = dev.irq() {
         // The network thread sleeps on the first card's interrupt; the
@@ -156,6 +159,25 @@ pub fn add_ethernet(dev: Arc<dyn NetDevice>) {
         mac[4],
         mac[5]
     );
+    if started() {
+        super::dhcp::start(&f);
+        wake();
+    }
+    f
+}
+
+/// A card that was pulled out: its interface goes.
+pub fn remove(f: &Arc<Iface>) {
+    crate::info!("net: {} is gone", f.name);
+    f.up.store(false, Ordering::Relaxed);
+    super::dhcp::stop(f);
+    IFACES.lock().retain(|i| !Arc::ptr_eq(i, f));
+    WAITING.lock().retain(|p| p.iface != f.index);
+}
+
+/// Whether the network thread runs.
+pub fn started() -> bool {
+    STARTED.load(Ordering::Relaxed)
 }
 
 pub fn wake() {
@@ -406,11 +428,8 @@ pub fn init() {
     if STARTED.swap(true, Ordering::Relaxed) {
         return;
     }
-    let dhcp = true;
     for f in all().into_iter().filter(|f| !f.is_loopback()) {
-        if dhcp {
-            super::dhcp::start(&f);
-        }
+        super::dhcp::start(&f);
     }
     crate::task::spawn_named("net", run);
 }

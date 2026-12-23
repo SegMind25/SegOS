@@ -424,6 +424,40 @@ pub fn sched_getaffinity(ctx: &Ctx, tid: u32, len: u64, mask: u64) -> KResult<u6
     Ok(bytes as u64)
 }
 
+/// syslog(2), the kernel's log: `dmesg` reads all of it.
+pub fn syslog(ctx: &Ctx, action: i32, buf: u64, len: i32) -> KResult<u64> {
+    const CLOSE: i32 = 0;
+    const OPEN: i32 = 1;
+    const READ_ALL: i32 = 3;
+    const READ_CLEAR: i32 = 4;
+    const CLEAR: i32 = 5;
+    const SIZE_BUFFER: i32 = 10;
+    match action {
+        CLOSE | OPEN => return Ok(0),
+        READ_ALL => {}
+        SIZE_BUFFER => return Ok(crate::klog::KEPT as u64),
+        READ_CLEAR | CLEAR => {
+            if !crate::proc::cred::capable(ctx.thread(), crate::proc::cred::CAP_SYS_ADMIN) {
+                return Err(Errno::EPERM);
+            }
+        }
+        _ => return Err(Errno::EINVAL),
+    }
+    let mut n = 0;
+    if action != CLEAR {
+        if len < 0 || buf == 0 {
+            return Err(Errno::EINVAL);
+        }
+        let text = crate::klog::kept(len as usize);
+        ctx.mm().copy_to(buf, &text)?;
+        n = text.len() as u64;
+    }
+    if action != READ_ALL {
+        crate::klog::clear();
+    }
+    Ok(n)
+}
+
 /// `sysinfo`: uptime, memory and process count.
 pub fn sysinfo(ctx: &Ctx, buf: u64) -> KResult<u64> {
     let mut b = [0u8; 112];
