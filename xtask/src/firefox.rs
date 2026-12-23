@@ -182,6 +182,7 @@ const PAGE: &str = "<!DOCTYPE html>\n<html><head><title>SegOS</title></head>\n\
 /// Default preferences (`defaults/pref/segos.js`).
 const PREFS: &str = "// SegOS: start on the page asked for, without onboarding screens.
 pref(\"browser.aboutwelcome.enabled\", false);
+pref(\"browser.shell.checkDefaultBrowser\", false);
 pref(\"browser.preonboarding.enabled\", false);
 pref(\"browser.startup.homepage_override.mstone\", \"ignore\");
 pref(\"datareporting.policy.dataSubmissionPolicyBypassNotification\", true);
