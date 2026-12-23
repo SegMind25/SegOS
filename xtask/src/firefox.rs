@@ -157,6 +157,8 @@ pub fn add(tree: &Path) -> Result<Vec<String>, String> {
     // the first page (they would also cover the test page).
     let prefs = tree.join("opt/firefox/defaults/pref/segos.js");
     std::fs::write(&prefs, PREFS).map_err(|e| format!("{}: {e}", prefs.display()))?;
+    let config = tree.join("opt/firefox/segos.cfg");
+    std::fs::write(&config, CONFIG).map_err(|e| format!("{}: {e}", config.display()))?;
     // The shell session's test page and the checker of its screenshot.
     let test = tree.join(TEST_DIR.trim_start_matches('/'));
     std::fs::create_dir_all(&test).map_err(|e| format!("{}: {e}", test.display()))?;
@@ -179,13 +181,21 @@ const PAGE: &str = "<!DOCTYPE html>\n<html><head><title>SegOS</title></head>\n\
 <div style=\"position:fixed; left:0; right:0; top:60%; bottom:0; background:#0000ff\"></div>\n\
 </body></html>\n";
 
-/// Default preferences (`defaults/pref/segos.js`).
-const PREFS: &str = "// SegOS: start on the page asked for, without onboarding screens.
-pref(\"browser.aboutwelcome.enabled\", false);
-pref(\"browser.shell.checkDefaultBrowser\", false);
-pref(\"browser.preonboarding.enabled\", false);
-pref(\"browser.startup.homepage_override.mstone\", \"ignore\");
-pref(\"datareporting.policy.dataSubmissionPolicyBypassNotification\", true);
-pref(\"termsofuse.bypassNotification\", true);
-pref(\"trailhead.firstrun.didSeeAboutWelcome\", true);
+/// `defaults/pref/segos.js`: where SegOS's preferences are. In this file
+/// itself they would lose to the browser's own defaults, which are read
+/// after it.
+const PREFS: &str = "// SegOS's preferences are in segos.cfg.
+pref(\"general.config.filename\", \"segos.cfg\");
+pref(\"general.config.obscure_value\", 0);
+";
+
+/// Default preferences (`segos.cfg`; its first line is not read).
+const CONFIG: &str = "// SegOS: start on the page asked for, without questions over it.
+defaultPref(\"browser.aboutwelcome.enabled\", false);
+defaultPref(\"browser.shell.checkDefaultBrowser\", false);
+defaultPref(\"browser.preonboarding.enabled\", false);
+defaultPref(\"browser.startup.homepage_override.mstone\", \"ignore\");
+defaultPref(\"datareporting.policy.dataSubmissionPolicyBypassNotification\", true);
+defaultPref(\"termsofuse.bypassNotification\", true);
+defaultPref(\"trailhead.firstrun.didSeeAboutWelcome\", true);
 ";
