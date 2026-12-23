@@ -1,4 +1,4 @@
 [toolchain]
 channel = "1.97.0"
 components = ["rust-src", "llvm-tools", "clippy", "rustfmt"]
-targets = ["x86_64-unknown-none", "x86_64-unknown-uefi", "x86_64-unknown-linux-musl"]
+targets = ["x86_64-unknown-none", "x86_64-unknown-uefi", "x86_64-unknown-linux-musl", "x86_64-pc-windows-gnu"]

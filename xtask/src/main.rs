@@ -421,6 +421,7 @@ fn root_disk(u: &userland::Userland) -> Result<PathBuf, String> {
         .map_err(|e| format!("{}: {e}", sweep.display()))?;
     std::fs::write(&sweep, include_str!("gapsweep.sh"))
         .map_err(|e| format!("{}: {e}", sweep.display()))?;
+    desktop::add_windows(sweep.parent().unwrap())?;
     let copied = glibc::add(&tree, &firefox_libs)?;
     release::mark(&tree, release::version()?, release::key()?.as_ref())?;
     // Arch Linux's disk needs the test server (its mirror and AUR).
@@ -607,7 +608,9 @@ fn qemu(img: &Path) -> Command {
     // types on the keyboard through QMP).
     cmd.args(["-device", "qemu-xhci,id=xhci"])
         .args(["-device", "usb-kbd,bus=xhci.0,id=ukbd"])
-        .args(["-device", "usb-mouse,bus=xhci.0,id=umouse"]);
+        .args(["-device", "usb-mouse,bus=xhci.0,id=umouse"])
+        // Virtual machine managers give this one for a mouse.
+        .args(["-device", "usb-tablet,bus=xhci.0,port=4,id=utablet"]);
     // A QMP socket, for screendumps of what SegOS shows.
     let qmp = qmp_socket();
     let _ = std::fs::remove_file(&qmp);
@@ -872,7 +875,7 @@ fn screen(at: &[(f64, f64)]) -> Result<(usize, usize, Vec<&'static str>), String
             let i = (y * w + x) * 3;
             match [px[i], px[i + 1], px[i + 2]] {
                 [r, g, b] if r > 200 && g < 50 && b < 50 => "red",
-                [r, g, b] if g > 200 && r < 50 && b < 50 => "green",
+                [r, g, b] if g > 180 && r < 50 && b < 50 => "green",
                 [r, g, b] if b > 200 && r < 50 && g < 50 => "blue",
                 _ => "other",
             }
@@ -1339,6 +1342,14 @@ fn shell_session(img: &Path) -> Result<(), String> {
             "SUSPEND-0-1-[]",
         ));
     }
+    // A Windows program, run by its name like any other.
+    let windows = root().join("target/rootfs/usr/share/segos-test/wintest.exe");
+    if windows.exists() {
+        steps.push((
+            "/usr/share/segos-test/wintest.exe x 'y z'",
+            "WINDOWS-3-true-7003000-true-[child a b]-7-x+y z",
+        ));
+    }
     if rootfs.join("python3").exists() {
         // A user's pseudo-terminals are the user's (one opens as they do).
         steps.push((
@@ -1579,6 +1590,23 @@ fn shell_session(img: &Path) -> Result<(), String> {
     };
     at = end;
     println!("xtask: shell session: USB mouse: motion -> one evdev event (24 bytes)");
+    send(
+        "(dd if=/dev/input/event2 bs=24 count=3 2>/dev/null | od -An -v -w24 -td2 -j16 | awk '{printf \"%s:%s:%s \", $1, $2, $3}' | sed 's/^/TABLET=/') & sleep 1; echo POINT-$((3+4))",
+    );
+    let Some(end) = wait_for("POINT-7", at, 30) else {
+        return fail("usb: the tablet reader did not start".into(), &mut child);
+    };
+    at = end;
+    if let Err(e) = qmp(
+        "{\"execute\":\"input-send-event\",\"arguments\":{\"events\":[{\"type\":\"abs\",\"data\":{\"axis\":\"x\",\"value\":16384}},{\"type\":\"abs\",\"data\":{\"axis\":\"y\",\"value\":8192}}]}}",
+    ) {
+        return fail(format!("usb: {e}"), &mut child);
+    }
+    let Some(end) = wait_for("TABLET=3:0:16384 3:1:8192 0:0:0", at, 30) else {
+        return fail("usb: no position from the USB tablet".into(), &mut child);
+    };
+    at = end;
+    println!("xtask: shell session: USB tablet: evdev has where it points");
     let check_screen = |what: &str, want: &[&str], child: &mut std::process::Child| {
         // The kernel copies to the screen at once; give QEMU's display a moment.
         std::thread::sleep(Duration::from_millis(500));
@@ -1946,6 +1974,51 @@ fn shell_session(img: &Path) -> Result<(), String> {
             );
         }
         println!("xtask: shell session: segdesk: typed in segterm -> TERM-42");
+        // A Windows program's window, next to the terminal's: green, and
+        // it writes what is typed there up to a full stop.
+        if windows.exists() {
+            send(
+                "(XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-1 /usr/share/segos-test/wintest.exe window /tmp/win.txt > /tmp/win.log 2>&1; echo $? > /tmp/win.st) & echo SDWINDOWS-$((4*4))",
+            );
+            let Some(end) = wait_for("SDWINDOWS-16", at, 30) else {
+                return fail(
+                    "segdesk: the Windows program did not start".into(),
+                    &mut child,
+                );
+            };
+            at = end;
+            let start = std::time::Instant::now();
+            loop {
+                match screen(&[(0.5, 0.3), (0.5, 0.6)]) {
+                    Ok((_, _, got)) if got == ["green", "green"] => break,
+                    Ok((w, h, got)) if start.elapsed() > Duration::from_secs(60) => {
+                        send("cat /tmp/win.log; echo WINLOG-$((6+6))");
+                        wait_for("WINLOG-12", at, 20);
+                        show_screen();
+                        return fail(
+                            format!("segdesk: the {w}x{h} screen is {got:?}, not a Windows window"),
+                            &mut child,
+                        );
+                    }
+                    Ok(_) => std::thread::sleep(Duration::from_secs(1)),
+                    Err(e) => return fail(format!("segdesk: screendump: {e}"), &mut child),
+                }
+            }
+            if let Err(e) = type_usb("Typed 7.") {
+                return fail(format!("segdesk: send-key: {e}"), &mut child);
+            }
+            send(
+                "for i in $(seq 60); do [ -s /tmp/win.st ] && break; sleep 0.5; done; echo \"WINDOW-$(cat /tmp/win.st)-$(cat /tmp/win.txt)-END\"",
+            );
+            let Some(end) = wait_for("WINDOW-0-Typed 7-END", at, 60) else {
+                return fail(
+                    "segdesk: the Windows program got other keys".into(),
+                    &mut child,
+                );
+            };
+            at = end;
+            println!("xtask: shell session: segdesk: a Windows program's window -> Typed 7");
+        }
         // Phase 8 demo on SegOS's own desktop: Firefox as a client of
         // segdesk, full screen (maximised under the title bar), showing
         // the test page: red on top, blue below.

@@ -326,6 +326,7 @@ impl Files {
             Icon::Image => "segview",
             Icon::Globe => "firefox",
             Icon::Music if e.name.ends_with(".wav") => "aplay",
+            _ if e.name.to_lowercase().ends_with(".exe") => "segwin",
             _ if is_text(&p) => "segedit",
             _ => return self.say("No program opens this file", e.name.clone()),
         };

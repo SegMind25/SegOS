@@ -41,6 +41,7 @@ mod term;
 mod theme;
 mod ui;
 mod view;
+mod win;
 mod wire;
 
 use desk::{Client, Desk};
@@ -65,6 +66,7 @@ fn main() {
         "segcalc" => Some(calc::main as _),
         "segmonitor" => Some(monitor::main as _),
         "segsettings" => Some(settings::main as _),
+        "segwin" => Some(win::main as _),
         _ => None,
     };
     if let Some(p) = program {
@@ -201,9 +203,11 @@ fn serve(
             let _ = screen.set_cursor(&shell::cursor_image(d.theme.pixel));
         }
         let since = last_frame.elapsed();
-        if d.dirty && since >= FRAME {
-            d.compose();
-            screen.present(&d.frame, 0, d.h);
+        if (d.dirty || d.damage.is_some()) && since >= FRAME {
+            let (y0, y1) = d.compose();
+            if y0 < y1 {
+                screen.present(&d.frame, y0, y1);
+            }
             d.frame_done();
             last_frame = Instant::now();
             if std::mem::take(&mut d.sleep) {
@@ -214,7 +218,7 @@ fn serve(
             }
         }
         flush_all(d);
-        let timeout = if d.dirty {
+        let timeout = if d.dirty || d.damage.is_some() {
             FRAME.saturating_sub(last_frame.elapsed()).as_millis() as i32
         } else if waiting {
             50

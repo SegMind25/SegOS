@@ -325,10 +325,12 @@ impl Desk {
             }
             (Kind::Subsurface(s), 1) => {
                 let (x, y) = (a.i32(), a.i32());
-                if let Some(s) = self.surface_mut(key(s)) {
+                if let Some(s) = self.surface_mut(key(s))
+                    && s.sub_pos != (x, y)
+                {
                     s.sub_pos = (x, y);
+                    self.dirty = true;
                 }
-                self.dirty = true;
             }
             (Kind::Subsurface(_), _) => {}
             (Kind::WmBase, 1) => {
@@ -386,10 +388,13 @@ impl Desk {
             }
             (Kind::XdgSurface(s), 3) => {
                 let r = Rect::new(a.i32(), a.i32(), a.i32(), a.i32());
-                if let Some(sf) = self.surface_mut(key(s)) {
-                    sf.geometry = (r.w > 0 && r.h > 0).then_some(r);
+                let r = (r.w > 0 && r.h > 0).then_some(r);
+                if let Some(sf) = self.surface_mut(key(s))
+                    && sf.geometry != r
+                {
+                    sf.geometry = r;
+                    self.dirty = true;
                 }
-                self.dirty = true;
             }
             (Kind::XdgSurface(s), 4) => {
                 if let Some(sf) = self.surface_mut(key(s)) {
@@ -422,6 +427,13 @@ impl Desk {
             (Kind::Toplevel(s), 6) => {
                 let (_seat, _serial, edges) = (a.u32(), a.u32(), a.u32());
                 self.begin_resize(key(s), edges);
+            }
+            (Kind::Toplevel(s), 7 | 8) => {
+                let size = (a.i32(), a.i32());
+                if let Some(sf) = self.surface_mut(key(s)) {
+                    sf.limits[op as usize - 7] = size;
+                }
+                self.dirty = true;
             }
             (Kind::Toplevel(s), 9 | 11) => self.maximize(key(s), true),
             (Kind::Toplevel(s), 10 | 12) => self.maximize(key(s), false),
@@ -640,10 +652,13 @@ impl Desk {
             return;
         };
         let mut release = None;
+        let mut changed = Rect::default();
+        let shape = |s: &Surface| (s.w, s.h, s.geo(), s.opaque);
+        let was = shape(s);
         if let Some(att) = s.attach.take() {
             match att.and_then(|b| cl.buffers.get(&b).map(|buf| (b, buf))) {
                 Some((id, buf)) => {
-                    copy_buffer(buf, s);
+                    changed = copy_buffer(buf, s);
                     release = Some(id);
                 }
                 None => {
@@ -656,10 +671,18 @@ impl Desk {
         let pending = std::mem::take(&mut s.frames_pending);
         s.frames.extend(pending);
         let (role, configured, has, acked) = (s.role, s.configured, s.w > 0, s.acked);
+        let same = has && shape(s) == was;
         if let Some(b) = release {
             cl.send(Event::new(b, 0));
         }
-        self.dirty = true;
+        // A picture of the same size: only what differs is drawn again.
+        match self.origin(k) {
+            Some((x, y)) if same => {
+                let r = Rect::new(x + changed.x, y + changed.y, changed.w, changed.h);
+                self.damage = Some(self.damage.map_or(r, |d| d.union(&r)));
+            }
+            _ => self.dirty = true,
+        }
         match role {
             Role::Toplevel if !configured => {
                 if let Some(s) = self.surface_mut(k) {
@@ -896,10 +919,11 @@ impl Desk {
 }
 
 /// Copies an shm buffer's pixels into the surface.
-fn copy_buffer(buf: &Buffer, s: &mut Surface) {
+/// Takes the picture in `buf`; returns the part of it that is new.
+fn copy_buffer(buf: &Buffer, s: &mut Surface) -> Rect {
     let pool = buf.pool.borrow();
     let Some(map) = &pool.map else {
-        return;
+        return Rect::default();
     };
     let (w, h) = (buf.w.max(0) as usize, buf.h.max(0) as usize);
     let bytes = map.bytes();
@@ -908,20 +932,32 @@ fn copy_buffer(buf: &Buffer, s: &mut Surface) {
         || buf.stride < w * 4
         || buf.offset + (h - 1) * buf.stride + w * 4 > bytes.len()
     {
-        return;
+        return Rect::default();
     }
     if pool.gpu {
         // What the GPU drew, finished and where the processor sees it.
         let _ = crate::sys::dmabuf_sync(pool.fd, true);
     }
-    s.pix.resize(w * h, 0);
+    // The first and last of the rows and columns that differ.
+    let (mut top, mut bottom, mut left, mut right) = (h, 0, w, 0);
+    if s.pix.len() != w * h {
+        s.pix = vec![0; w * h];
+    }
     for y in 0..h {
         let row = &bytes[buf.offset + y * buf.stride..buf.offset + y * buf.stride + w * 4];
-        for (d, sp) in s.pix[y * w..(y + 1) * w]
-            .iter_mut()
-            .zip(row.chunks_exact(4))
-        {
-            *d = u32::from_ne_bytes([sp[0], sp[1], sp[2], sp[3]]);
+        let old = &mut s.pix[y * w..(y + 1) * w];
+        let new = || {
+            row.chunks_exact(4)
+                .map(|p| u32::from_ne_bytes([p[0], p[1], p[2], p[3]]))
+        };
+        let Some(first) = old.iter().zip(new()).position(|(a, b)| *a != b) else {
+            continue;
+        };
+        let last = old.iter().zip(new()).rposition(|(a, b)| *a != b);
+        (top, bottom) = (top.min(y), y + 1);
+        (left, right) = (left.min(first), right.max(last.unwrap_or(first) + 1));
+        for (d, p) in old.iter_mut().zip(new()) {
+            *d = p;
         }
     }
     if pool.gpu {
@@ -930,4 +966,9 @@ fn copy_buffer(buf: &Buffer, s: &mut Surface) {
     s.w = w as i32;
     s.h = h as i32;
     s.opaque = buf.format == SHM_XRGB;
+    if top >= bottom {
+        return Rect::default();
+    }
+    let (x, y) = (left as i32, top as i32);
+    Rect::new(x, y, right as i32 - x, bottom as i32 - y)
 }

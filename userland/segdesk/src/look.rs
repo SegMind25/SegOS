@@ -199,14 +199,17 @@ impl Desk {
                 if active { 120 } else { 80 },
             );
             cv.round_rect(frame.grow(1), t.radius, rgba(0x00_00_00, 90));
+            let none = Rect::new(0, 0, 0, 0);
+            let within = cv.clip;
+            let clip = |r: Rect| r.intersect(&within).unwrap_or(none);
             let mut c = Canvas::new(cv.w, cv.h, cv.px);
-            c.clip = Rect::new(bar.x, bar.y, bar.w, bar.h + 8);
+            c.clip = clip(Rect::new(bar.x, bar.y, bar.w, bar.h + 8));
             c.round_rect(
                 Rect::new(bar.x, bar.y, bar.w, bar.h + 8),
                 t.radius,
                 rgb(top),
             );
-            c.clip = Rect::new(bar.x, bar.y + bar.h / 2, bar.w, bar.h / 2);
+            c.clip = clip(Rect::new(bar.x, bar.y + bar.h / 2, bar.w, bar.h / 2));
             c.vgradient(
                 Rect::new(bar.x, bar.y + bar.h / 2, bar.w, bar.h / 2),
                 top,
@@ -239,6 +242,9 @@ impl Desk {
             cv.text_fit(f, 13, tx, base, title, room, col);
         }
         for (r, which) in [(min, 0u8), (max, 1), (close, 2)] {
+            if r.w == 0 {
+                continue;
+            }
             let hover = match self.hover {
                 Hover::Close(k) if which == 2 => k == win.key,
                 Hover::Maximize(k) if which == 1 => k == win.key,

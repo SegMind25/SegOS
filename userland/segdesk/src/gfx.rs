@@ -4,7 +4,7 @@
 
 use crate::font::Font;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Rect {
     pub x: i32,
     pub y: i32,
@@ -25,6 +25,19 @@ impl Rect {
         let x1 = (self.x + self.w).min(o.x + o.w);
         let y1 = (self.y + self.h).min(o.y + o.h);
         (x1 > x0 && y1 > y0).then(|| Rect::new(x0, y0, x1 - x0, y1 - y0))
+    }
+    /// The smallest one with both in it; an empty one adds nothing.
+    pub fn union(&self, o: &Rect) -> Rect {
+        if self.w <= 0 || self.h <= 0 {
+            return *o;
+        }
+        if o.w <= 0 || o.h <= 0 {
+            return *self;
+        }
+        let (x, y) = (self.x.min(o.x), self.y.min(o.y));
+        let right = (self.x + self.w).max(o.x + o.w);
+        let bottom = (self.y + self.h).max(o.y + o.h);
+        Rect::new(x, y, right - x, bottom - y)
     }
     pub fn grow(&self, d: i32) -> Rect {
         Rect::new(self.x - d, self.y - d, self.w + 2 * d, self.h + 2 * d)

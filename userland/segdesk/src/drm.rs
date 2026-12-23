@@ -125,8 +125,11 @@ impl Screen {
         for y in y0.max(0) as usize..(y1.min(self.h)) as usize {
             words[y * stride..y * stride + w].copy_from_slice(&frame[y * w..(y + 1) * w]);
         }
+        let clip = [0, y0.max(0) as u16, self.w as u16, y1.min(self.h) as u16];
         let mut d = [0u8; 24];
         put32(&mut d, 0, self.fb);
+        put32(&mut d, 12, 1);
+        put64(&mut d, 16, clip.as_ptr() as u64);
         let _ = self.ioctl(DIRTYFB, &mut d);
     }
 

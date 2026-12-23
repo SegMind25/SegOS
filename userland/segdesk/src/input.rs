@@ -1,4 +1,4 @@
-//! Keyboard and mouse, from evdev (`/dev/input/event*`). The devices are
+//! Keyboard, mouse and tablet, from evdev (`/dev/input/event*`). The devices are
 //! grabbed, so key presses do not also reach the text console.
 
 use crate::sys::{self, iow};
@@ -8,6 +8,9 @@ use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 
 pub const EV_KEY: u16 = 1;
 pub const EV_REL: u16 = 2;
+pub const EV_ABS: u16 = 3;
+/// A tablet's largest coordinate.
+pub const ABS_MAX: i32 = 32767;
 pub const REL_X: u16 = 0;
 pub const REL_Y: u16 = 1;
 pub const REL_WHEEL: u16 = 8;

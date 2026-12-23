@@ -23,6 +23,36 @@ Settings | segsettings | Look, sound, network, users
 Update SegOS | segterm -e /usr/bin/segos-update --ask | Install the newest version
 ";
 
+/// Adds a Windows program for the tests, if this computer can link one.
+pub fn add_windows(dest: &Path) -> Result<(), String> {
+    let root = super::root();
+    let linker = Command::new("x86_64-w64-mingw32-gcc")
+        .arg("--version")
+        .output();
+    if !linker.is_ok_and(|o| o.status.success()) {
+        eprintln!("xtask: no x86_64-w64-mingw32-gcc: the Windows test program is left out");
+        return Ok(());
+    }
+    let target = "x86_64-pc-windows-gnu";
+    let target_dir = root.join("target/wintest");
+    let ok = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
+        .current_dir(&root)
+        .args(["build", "-q", "-p", "wintest", "--release"])
+        .args(["--target", target, "--target-dir"])
+        .arg(&target_dir)
+        .env("CARGO_PROFILE_RELEASE_STRIP", "true")
+        .status()
+        .map_err(|e| format!("cannot run cargo: {e}"))?
+        .success();
+    if !ok {
+        return Err("building the Windows test program failed".into());
+    }
+    let bin = target_dir.join(target).join("release/wintest.exe");
+    let to = dest.join("wintest.exe");
+    std::fs::copy(&bin, to).map_err(|e| format!("{}: {e}", bin.display()))?;
+    Ok(())
+}
+
 pub fn add(tree: &Path) -> Result<(), String> {
     let root = super::root();
     let target_dir = root.join("target/segdesk");
@@ -33,6 +63,8 @@ pub fn add(tree: &Path) -> Result<(), String> {
         .args(["--target", "x86_64-unknown-linux-gnu", "--target-dir"])
         .arg(&target_dir)
         .env("RUSTFLAGS", "-C target-feature=+crt-static")
+        // Nine tenths of the programs would be what debuggers read.
+        .env("CARGO_PROFILE_RELEASE_STRIP", "true")
         .status()
         .map_err(|e| format!("cannot run cargo: {e}"))?
         .success();
@@ -52,6 +84,7 @@ pub fn add(tree: &Path) -> Result<(), String> {
         "segcalc",
         "segmonitor",
         "segsettings",
+        "segwin",
         "seginstall",
         "segos-gamemode",
         "segos-theme",

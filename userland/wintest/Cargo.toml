@@ -1,0 +1,9 @@
+[package]
+name = "wintest"
+description = "A Windows program, to test that SegOS runs them"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+

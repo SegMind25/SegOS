@@ -155,6 +155,8 @@ pub struct Surface {
     pub role: Role,
     pub xdg: u32,
     pub toplevel: u32,
+    /// The largest and smallest size the client wants.
+    pub limits: [(i32, i32); 2],
     pub popup: u32,
     /// Window geometry (xdg_surface.set_window_geometry), surface-local.
     pub geometry: Option<Rect>,
@@ -284,6 +286,8 @@ pub struct Win {
     pub x: i32,
     pub y: i32,
     pub minimized: bool,
+    /// When it was opened: the order of the task bar's buttons.
+    pub opened: u32,
     /// Its place before it was maximized.
     pub saved: Option<(i32, i32, i32, i32)>,
     /// The right and bottom edges that stay where they are while the
@@ -354,7 +358,10 @@ pub struct Desk {
     /// The pointer's image must be set again (the theme changed).
     pub cursor_changed: bool,
     pub frame: Vec<u32>,
+    /// Everything is to be drawn again.
     pub dirty: bool,
+    /// Else what is, on the screen; empty to answer frame callbacks only.
+    pub damage: Option<Rect>,
     pub start: Instant,
     pub keymap: Option<(RawFd, u32)>,
     pub children: Vec<Child>,
@@ -425,6 +432,7 @@ impl Desk {
             cursor_changed: false,
             frame: vec![0; (w * h) as usize],
             dirty: true,
+            damage: None,
             start: Instant::now(),
             keymap: None,
             children: Vec::new(),

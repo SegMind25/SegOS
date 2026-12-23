@@ -27,7 +27,8 @@ pub const LEAVE: [(Icon, &str); 4] = [
 
 impl Desk {
     pub(crate) fn task_rects(&self) -> Vec<(usize, Rect)> {
-        let shown: Vec<usize> = (0..self.wins.len()).collect();
+        let mut shown: Vec<usize> = (0..self.wins.len()).collect();
+        shown.sort_by_key(|&i| self.wins[i].opened);
         let left = PANEL + 6;
         let right = self.w - 120;
         let n = shown.len().max(1) as i32;
@@ -89,6 +90,12 @@ impl Desk {
         }
     }
 
+    /// Whether a window has one size only, as dialogs do.
+    fn fixed(&self, k: SKey) -> bool {
+        self.surface(k)
+            .is_some_and(|s| s.limits[0].0 > 0 && s.limits[0] == s.limits[1])
+    }
+
     /// The title bar of window `i`, and its close, maximize and minimize
     /// buttons.
     pub(crate) fn title_rects(&self, i: usize) -> Option<(Rect, Rect, Rect, Rect)> {
@@ -99,13 +106,32 @@ impl Desk {
         let g = self.surface(win.key)?.geo();
         let bar = Rect::new(win.x, win.y - TITLE, g.w, TITLE);
         let b = |n: i32| Rect::new(bar.x + bar.w - 30 * n - 4, bar.y + 4, 26, TITLE - 8);
+        if self.fixed(win.key) {
+            // Only to be closed.
+            let none = Rect::new(bar.x, bar.y, 0, 0);
+            return Some((bar, b(1), none, none));
+        }
         Some((bar, b(1), b(2), b(3)))
     }
 
-    /// Draws everything into `self.frame`.
-    pub fn compose(&mut self) {
+    /// Draws what changed into `self.frame`, and says which rows of it
+    /// that is.
+    pub fn compose(&mut self) -> (i32, i32) {
+        let screen = Rect::new(0, 0, self.w, self.h);
+        let damage = self.damage.take();
+        let clip = if self.dirty || self.lock.is_some() {
+            screen
+        } else {
+            match damage.and_then(|d| d.intersect(&screen)) {
+                Some(c) => c,
+                None => return (0, 0),
+            }
+        };
         let mut frame = std::mem::take(&mut self.frame);
-        frame.copy_from_slice(&self.wallpaper);
+        for y in clip.y..clip.y + clip.h {
+            let at = (y * self.w + clip.x) as usize..(y * self.w + clip.x + clip.w) as usize;
+            frame[at.clone()].copy_from_slice(&self.wallpaper[at]);
+        }
         let mut font = self.font.take();
         let mut bold = self.bold.take();
         if let Some(l) = &mut self.lock {
@@ -113,6 +139,7 @@ impl Desk {
             l.draw(&mut cv, self.theme, font.as_mut(), bold.as_mut());
         } else {
             let mut cv = Canvas::new(self.w, self.h, &mut frame);
+            cv.clip = clip;
             for i in 0..self.wins.len() {
                 if !self.wins[i].minimized {
                     self.draw_window(&mut cv, i, font.as_mut(), bold.as_mut());
@@ -131,6 +158,7 @@ impl Desk {
         self.bold = bold;
         self.frame = frame;
         self.dirty = false;
+        (clip.y, clip.y + clip.h)
     }
 
     /// A surface and its subsurfaces.
@@ -173,11 +201,13 @@ impl Desk {
         let area_h = self.h - PANEL;
         let x = ((self.w - g.w) / 2 + (n % 6) * 28 - 70).clamp(0, (self.w - g.w).max(0));
         let y = ((area_h - g.h) / 2 + (n % 6) * 28 - 40).clamp(deco, (area_h - g.h).max(deco));
+        let opened = self.wins.iter().map(|w| w.opened + 1).max().unwrap_or(0);
         self.wins.push(Win {
             key: k,
             x,
             y,
             minimized: false,
+            opened,
             saved: None,
             anchor: (None, None),
         });
@@ -334,6 +364,9 @@ impl Desk {
 
     pub fn maximize(&mut self, k: SKey, on: bool) {
         let Some(i) = self.win_index(k) else { return };
+        if on && self.fixed(k) {
+            return;
+        }
         let deco = if self.decorated(k) { TITLE } else { 0 };
         let g = self
             .surface(k)
@@ -996,6 +1029,14 @@ impl Desk {
         match (ev.ty, ev.code) {
             (input::EV_REL, input::REL_X) => self.pointer_motion(ev.value as f64, 0.0),
             (input::EV_REL, input::REL_Y) => self.pointer_motion(0.0, ev.value as f64),
+            (input::EV_ABS, a @ 0..=1) => {
+                let at = ev.value as f64 / input::ABS_MAX as f64;
+                if a == 0 {
+                    self.pointer_motion(at * (self.w - 1) as f64 - self.px, 0.0);
+                } else {
+                    self.pointer_motion(0.0, at * (self.h - 1) as f64 - self.py);
+                }
+            }
             (input::EV_REL, input::REL_WHEEL) => self.pointer_wheel(ev.value),
             (input::EV_KEY, c) if (0x110..0x118).contains(&c) => {
                 self.pointer_button(c, ev.value != 0)

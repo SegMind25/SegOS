@@ -2,6 +2,7 @@
 //! format 4 and 12, simple and composite `glyf` outlines), drawn with
 //! exact area coverage. No hinting and no kerning.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 
 pub struct Font {
@@ -125,6 +126,32 @@ impl Font {
     /// How many screen pixels a font pixel covers at size `px`.
     pub fn pixel_scale(px: u16) -> usize {
         (px as usize + 6) / 14
+    }
+
+    /// A character the pixel font has no picture of, from DejaVu's fixed
+    /// width one: the same width, and no grey pixels either.
+    fn other_glyph(c: char, px: u16, bold: bool) -> Option<Glyph> {
+        thread_local!(static OTHER: RefCell<Option<Option<Font>>> = const { RefCell::new(None) });
+        let has = |c| matches!(c, ' '..='~' | '\u{a0}' | '\u{b7}' | '\u{2010}'..='\u{2015}' | '\u{2018}' | '\u{2019}' | '\u{201c}' | '\u{201d}' | '\u{2022}' | '\u{2026}' | '\u{2212}');
+        if has(c) {
+            return None;
+        }
+        let cell = (crate::pixfont::WIDTH * Font::pixel_scale(px).max(1)) as f32;
+        OTHER.with_borrow_mut(|f| {
+            let load = || Font::load("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf");
+            let f = f.get_or_insert_with(load).as_mut()?;
+            if f.glyph_index(c) == 0 {
+                return None;
+            }
+            // Its characters are 0.602 of its size wide.
+            let mut g = f.glyph(c, (cell / 0.602) as u16);
+            let ink = if bold { 70 } else { 110 };
+            for a in &mut g.alpha {
+                *a = if *a > ink { 255 } else { 0 };
+            }
+            g.advance = cell;
+            Some(g)
+        })
     }
 
     fn pixel_glyph(c: char, px: u16, bold: bool) -> Glyph {
@@ -361,11 +388,15 @@ impl Font {
             return g.clone();
         }
         if let Some(bold) = self.pixel {
-            let g = Font::pixel_glyph(c, px, bold);
+            let g = Font::other_glyph(c, px, bold).unwrap_or(Font::pixel_glyph(c, px, bold));
             self.cache.insert((c, px), g.clone());
             return g;
         }
-        let gi = self.glyph_index(c);
+        let gi = match (self.glyph_index(c), c) {
+            // The wide forms of ASCII, which few fonts have.
+            (0, '\u{ff01}'..='\u{ff5e}') => self.glyph_index((c as u32 - 0xfee0) as u8 as char),
+            (g, _) => g,
+        };
         let s = px as f32 / self.units;
         let mut contours = Vec::new();
         // Font units to pixels, y down.

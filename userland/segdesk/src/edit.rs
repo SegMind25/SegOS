@@ -362,6 +362,8 @@ struct Edit {
     /// The change the saved file is at.
     saved: u64,
     windows: bool,
+    /// It began with a byte order mark, as Windows programs write.
+    mark: bool,
     x: i32,
     y: i32,
     follow: bool,
@@ -381,6 +383,7 @@ pub fn main(args: &[String]) {
         file: None,
         saved: 0,
         windows: false,
+        mark: false,
         x: 0,
         y: 0,
         follow: true,
@@ -402,6 +405,8 @@ impl Edit {
         match std::fs::read(&f) {
             Ok(b) => match String::from_utf8(b) {
                 Ok(s) => {
+                    self.mark = s.starts_with('\u{feff}');
+                    let s = s.trim_start_matches('\u{feff}');
                     self.windows = s.contains("\r\n");
                     self.text = Text::new(&s.replace("\r\n", "\n"));
                     self.file = Some(f);
@@ -432,6 +437,9 @@ impl Edit {
         if self.windows {
             s = s.replace('\n', "\r\n");
         }
+        if self.mark {
+            s.insert(0, '\u{feff}');
+        }
         match std::fs::write(&f, s) {
             Ok(()) => {
                 // What is typed next is a change of its own.
@@ -455,6 +463,7 @@ impl Edit {
                 self.file = None;
                 self.saved = 0;
                 self.windows = false;
+                self.mark = false;
                 self.follow = true;
             }
             Then::Nothing => {}
