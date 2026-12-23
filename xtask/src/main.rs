@@ -1133,7 +1133,6 @@ fn gpu_session(img: &Path) -> Result<(), String> {
 /// Boots with a graphics card that draws in 3D and runs an OpenGL program
 /// on the desktop: its drawing must reach the card.
 fn gl_session(img: &Path) -> Result<(), String> {
-    use std::io::Write;
     let has = Command::new("qemu-system-x86_64")
         .args(["-device", "help"])
         .output()
@@ -1142,6 +1141,22 @@ fn gl_session(img: &Path) -> Result<(), String> {
         println!("xtask: skipping the 3D session (no virtio-vga-gl in QEMU, or no Mesa)");
         return Ok(());
     }
+    // QEMU 8.2 without KVM locks itself up in one start of some twenty: its
+    // main thread waits for the processor to redraw the VGA screen, while
+    // that waits for the main thread to reset the card. Such a QEMU does
+    // not answer on its QMP socket either; when SegOS hangs, it does.
+    for _ in 0..4 {
+        if gl_boot(img)? {
+            return Ok(());
+        }
+        println!("xtask: 3D session: QEMU itself hangs, starting it again");
+    }
+    Err("3D session: QEMU itself hung four times".into())
+}
+
+/// One start for [`gl_session`]; false if QEMU hangs.
+fn gl_boot(img: &Path) -> Result<bool, String> {
+    use std::io::Write;
     let trace = root().join("target/gl-trace.log");
     let serial = root().join("target/gl-serial.log");
     let _ = std::fs::remove_file(&trace);
@@ -1173,6 +1188,14 @@ fn gl_session(img: &Path) -> Result<(), String> {
         false
     };
     let ready = wait(180, &|| read(&serial).contains("root@segos:~# "));
+    if !ready
+        && child.try_wait().is_ok_and(|s| s.is_none())
+        && qmp("{\"execute\":\"query-status\"}").is_err()
+    {
+        let _ = child.kill();
+        let _ = child.wait();
+        return Ok(false);
+    }
     let submits = || read(&trace).matches("virtio_gpu_cmd_ctx_submit").count();
     let result = if ready {
         if let Some(s) = &mut child.stdin {
@@ -1196,7 +1219,7 @@ fn gl_session(img: &Path) -> Result<(), String> {
     };
     let _ = child.kill();
     let _ = child.wait();
-    result.map_err(|e| {
+    result.map(|()| true).map_err(|e| {
         let log = read(&serial);
         let from = log.char_indices().rev().nth(2000).map_or(0, |c| c.0);
         format!(
