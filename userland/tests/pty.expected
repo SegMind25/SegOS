@@ -22,6 +22,16 @@ ok   rd(s, buf, 2) == 2 && strcmp(buf, "x\r") == 0
 ok   poll(&p, 1, 200) == 0
 ok   write(s, "a\nb", 3) == 3
 ok   rd(m, buf, 3) == 3 && strcmp(buf, "a\nb") == 0
+# termios2
+ok   ioctl(s, _IOR('T', 0x2a, t2), &t2) == 0
+ok   t2.c_iflag == t.c_iflag && t2.c_lflag == t.c_lflag && t2.c_cc[VMIN] == 1
+ok   t2.c_ispeed == 38400 && t2.c_ospeed == 38400
+ok   ioctl(s, _IOW('T', 0x2b, t2), &t2) == 0
+ok   tcgetattr(s, &t) == 0 && (t.c_lflag & ICANON) && cfgetospeed(&t) == B115200
+ok   ioctl(s, _IOR('T', 0x2a, t2), &t2) == 0 && t2.c_ispeed == 115200 && t2.c_ospeed == 115200
+ok   ioctl(s, _IOW('T', 0x2c, t2), &t2) == 0 && ioctl(s, _IOW('T', 0x2d, t2), &t2) == 0
+ok   ioctl(s, _IOR('T', 0x2a, t2), &t2) == 0 && t2.c_ospeed == 12345
+ok   tcgetattr(s, &t) == 0 && !(t.c_lflag & ICANON)
 # window size
 ok   ioctl(m, TIOCSWINSZ, &w) == 0
 ok   ioctl(s, TIOCGWINSZ, &w2) == 0 && w2.ws_row == 30 && w2.ws_col == 100

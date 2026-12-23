@@ -189,4 +189,98 @@ ok   count_pids(mnt_dir) == 1
 ok   umount(mnt_dir) == 0
 ok   in_child(proc_init) == 0
 ok   WIFEXITED(status) && WEXITSTATUS(status) == 0
+# a sandbox
+ok   fails(pivot("/", "/"), EPERM) || outer_uid == 0
+ok   become_root() == 0 && unshare(CLONE_NEWNS) == 0
+ok   mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) == 0
+ok   mount("tmpfs", mnt_dir, "tmpfs", MS_NOSUID | MS_NODEV, NULL) == 0
+ok   realpath(mnt_dir, real) && info_is(real, "/ rw tmpfs")
+ok   chdir(mnt_dir) == 0
+ok   mkdir("src", 0755) == 0 && mkdir("src/sub", 0755) == 0
+ok   put("src/sub/f", "one") == 0 && put("file", "two") == 0
+ok   mkdir("new", 0755) == 0 && mkdir("old", 0755) == 0
+ok   fails(pivot("new", "new"), EINVAL)
+ok   mount("new", "new", NULL, MS_BIND | MS_REC, NULL) == 0
+ok   fails(pivot("new", "old"), EINVAL)
+ok   fails(pivot("file", "old"), ENOTDIR)
+ok   pivot(mnt_dir, "old") == 0
+ok   getcwd(at, sizeof at) && strcmp(at, "/") == 0
+ok   chdir("/") == 0 && access("/old/proc/self", F_OK) == 0
+ok   mkdir("/proc", 0755) == 0
+ok   mount("/old/proc", "/proc", NULL, MS_BIND | MS_REC, NULL) == 0
+ok   info_is("/", "/ rw tmpfs") && info_is("/new", "/new rw tmpfs")
+ok   info_of("/old") && !info_of(real)
+ok   mkdir("/new/dir", 0755) == 0 && put("/new/one file", "") == 0
+ok   mount("/src", "/new/dir", NULL, MS_BIND | MS_REC, NULL) == 0
+ok   info_is("/new/dir", "/src rw tmpfs")
+ok   mount("none", "/new/dir", NULL, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL) == 0
+ok   info_is("/new/dir", "/src ro tmpfs")
+ok   fails(mount("/src", "/new/one file", NULL, MS_BIND, NULL), ENOTDIR)
+ok   fails(mount("/file", "/new/dir", NULL, MS_BIND, NULL), ENOTDIR)
+ok   mount("/file", "/new/one file", NULL, MS_BIND, NULL) == 0
+ok   info_is("/new/one\\040file", "/file rw tmpfs")
+ok   holds("/new/one file", "two")
+ok   put("/new/one file", "three") == 0 && holds("/file", "three")
+ok   fails(unlink("/new/one file"), EBUSY)
+ok   holds("/new/dir/sub/f", "one")
+ok   fails(put("/new/dir/sub/f", "x"), EROFS)
+ok   fails(put("/new/dir/sub/g", "x"), EROFS)
+ok   fails(unlink("/new/dir/sub/f"), EROFS)
+ok   fails(rename("/new/dir/sub/f", "/new/dir/sub/g"), EROFS)
+ok   fails(chmod("/new/dir/sub/f", 0600), EROFS)
+ok   fails(truncate("/new/dir/sub/f", 0), EROFS)
+ok   put("/src/sub/f", "four") == 0 && holds("/new/dir/sub/f", "four")
+ok   at >= 0 && src >= 0 && symlink("/dir/sub", "/new/up") == 0
+ok   symlink("../../src", "/src/away") == 0 && symlink("dir", "/new/here") == 0
+ok   opens(at, "dir/sub", 0, "/src/sub") && opens(at, "/src", 0, "/src")
+ok   opens(at, magic, 0, "/src")
+ok   opens(at, "/", IN_ROOT, "/new") && opens(at, "/../..", IN_ROOT, "/new")
+ok   opens(at, "up", IN_ROOT, "/src/sub") && opens(at, "/dir/../here/sub", IN_ROOT, "/src/sub")
+ok   refused(at, "/dir/away", IN_ROOT, ENOENT)
+ok   refused(at, "/", BENEATH, EXDEV) && refused(at, "..", BENEATH, EXDEV)
+ok   refused(at, "up", BENEATH, EXDEV) && refused(at, "dir/away", BENEATH, EXDEV)
+ok   opens(at, "here/sub/..", BENEATH, "/src")
+ok   refused(at, "here/sub", NO_SYMLINKS, ELOOP) && opens(at, "dir/sub", NO_SYMLINKS, "/src/sub")
+ok   refused(at, magic, NO_MAGICLINKS, ELOOP) && opens(at, "here", NO_MAGICLINKS, "/src")
+ok   refused(at, "dir/sub", NO_XDEV, EXDEV) && opens(at, "here/..", 0, "/new")
+ok   refused(at, "dir", 64, EINVAL) && refused(at, "dir", BENEATH | IN_ROOT, EINVAL)
+ok   fd >= 0 && access("/new/made", F_OK) == 0
+ok   strcmp(name, "/new/made") == 0 && close(fd) == 0 && unlink("/new/made") == 0
+ok   fails((int)syscall(437, at, "/", how, sizeof how), E2BIG)
+ok   fails((int)syscall(437, at, "/", how, 16), EINVAL)
+ok   fails((int)syscall(437, at, "/", how, 24), EINVAL)
+ok   mkdir("/new/again", 0755) == 0
+ok   mount(from, to, NULL, MS_BIND | MS_REC, NULL) == 0
+ok   syscall(442, fd, "", 0x1000 | 0x8000, attr, sizeof attr) == 0
+ok   info_is("/new/again", "/src ro tmpfs")
+ok   fails(put("/new/again/x", "x"), EROFS) && put("/src/x", "x") == 0 && unlink("/src/x") == 0
+ok   syscall(442, fd, "", 0x1000, attr, sizeof attr) == 0
+ok   info_is("/new/again", "/src rw tmpfs")
+ok   fails((int)syscall(442, src, "", 0x1000, attr, sizeof attr), EINVAL)
+ok   fails((int)syscall(442, fd, "", 0x1000, attr, sizeof attr), EINVAL)
+ok   fails(rmdir("/new/again"), EBUSY) && fails(rename("/new/again", "/new/b"), EBUSY)
+ok   umount("/new/again") == 0 && rmdir("/new/again") == 0
+ok   syscall(452, f, "", 0640, 0x1000) == 0
+ok   fstat(f, &st) == 0 && (st.st_mode & 07777) == 0640 && close(f) == 0
+ok   mount("tmpfs", "/old/tmp", "tmpfs", 0, NULL) == 0
+ok   fails(umount("/old"), EBUSY)
+ok   umount2("/old", MNT_DETACH) == 0
+ok   fails(access("/old/proc", F_OK), ENOENT) && !info_of("/old")
+ok   mkdir("/new/proc", 0755) == 0
+ok   mount("/proc", "/new/proc", NULL, MS_BIND | MS_REC, NULL) == 0
+ok   before >= 0 && chdir("/new") == 0
+ok   pivot(".", ".") == 0
+ok   fchdir(before) == 0 && umount2(".", MNT_DETACH) == 0
+ok   chdir("/") == 0 && close(before) == 0
+ok   getcwd(at, sizeof at) && strcmp(at, "/") == 0
+ok   fails(access("/src", F_OK), ENOENT)
+ok   fails(access("/../src", F_OK), ENOENT)
+ok   holds("/dir/sub/f", "four") && holds("/one file", "three")
+ok   info_is("/", "/new rw tmpfs") && info_is("/dir", "/src ro tmpfs")
+ok   info_of("/proc") && !info_of("/new")
+ok   umount("/one file") == 0 && holds("/one file", "")
+ok   unlink("/one file") == 0
+ok   access("/dir/sub", F_OK) == 0 && access("/src", F_OK) == -1
+ok   in_child(proc_seen) == 0
+ok   WIFEXITED(status) && WEXITSTATUS(status) == 0
 PASSED

@@ -731,26 +731,61 @@ fn loadavg() -> String {
 
 /// `/proc/mounts`: the reading process's mount table.
 fn mounts() -> String {
-    mount_list(super::mount::all())
+    let task = crate::task::current();
+    task.user()
+        .map(|u| process_mounts(&u.process))
+        .unwrap_or_default()
 }
 
-/// `/proc/<pid>/mounts`: that process's mount table.
-fn process_mounts(p: &Process) -> String {
-    mount_list(super::mount::all_in(&p.mnt_ns.lock()))
-}
-
-fn mount_list(mounts: Vec<Arc<super::mount::Mount>>) -> String {
+/// A path in the mount lists: blanks as octal, for they separate fields.
+fn quoted(path: &str) -> String {
     let mut s = String::new();
-    if !mounts.iter().any(|m| m.path == "/") {
-        s.push_str("rootfs / rootfs rw 0 0\nproc /proc proc rw,nosuid,nodev,noexec 0 0\n");
+    for c in path.chars() {
+        match c {
+            ' ' | '\t' | '\n' | '\\' => s.push_str(&format!("\\{:03o}", c as u32)),
+            c => s.push(c),
+        }
     }
-    for m in mounts {
+    s
+}
+
+/// `/proc/<pid>/mounts`: the mounts that process sees.
+fn process_mounts(p: &Process) -> String {
+    let mut s = String::new();
+    for (m, path) in super::mount::seen_by(p) {
         s.push_str(&format!(
             "{} {} {} {} 0 0\n",
-            m.source,
-            m.path,
+            quoted(&m.source),
+            quoted(&path),
             m.fstype,
             if m.read_only { "ro" } else { "rw" }
+        ));
+        if m.fstype == "rootfs" {
+            // It has the kernel's own /proc in it.
+            s.push_str("proc /proc proc rw,nosuid,nodev,noexec 0 0\n");
+        }
+    }
+    s
+}
+
+/// `/proc/<pid>/mountinfo`: the same with each mount's id, the one it
+/// sits in, its device, and which directory of its file system it shows.
+fn process_mountinfo(p: &Process) -> String {
+    let mut s = String::new();
+    for (m, path) in super::mount::seen_by(p) {
+        let dev = m.root.dev();
+        let major = (dev >> 8) & 0xfff;
+        let minor = (dev & 0xff) | ((dev >> 12) & 0xf_ff00);
+        let sub = if m.sub.is_empty() { "/" } else { &m.sub };
+        let ro = if m.read_only { "ro" } else { "rw" };
+        s.push_str(&format!(
+            "{} {} {major}:{minor} {} {} {ro} - {} {} {ro}\n",
+            m.id,
+            m.parent,
+            quoted(sub),
+            quoted(&path),
+            m.fstype,
+            quoted(&m.source),
         ));
     }
     s
@@ -1074,6 +1109,10 @@ fn pid_dir(pid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> 
             (
                 "mounts".into(),
                 file(ino_of(pid, 0x29), me, with(process_mounts))
+            ),
+            (
+                "mountinfo".into(),
+                file(ino_of(pid, 0x3a), me, with(process_mountinfo))
             ),
             (
                 "uid_map".into(),

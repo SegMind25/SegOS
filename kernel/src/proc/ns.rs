@@ -376,13 +376,17 @@ static INIT_MNT: SpinLock<Option<Arc<MntNs>>> = SpinLock::new(None);
 
 impl MntNs {
     pub fn initial() -> Arc<MntNs> {
+        if let Some(ns) = &*INIT_MNT.lock() {
+            return ns.clone();
+        }
+        let first = crate::fs::mount::first(crate::fs::base_root());
         INIT_MNT
             .lock()
             .get_or_insert_with(|| {
                 Arc::new(MntNs {
                     ino: new_ino(),
                     owner: UserNs::initial(),
-                    mounts: SpinLock::new(Vec::new()),
+                    mounts: SpinLock::new(alloc::vec![first]),
                 })
             })
             .clone()

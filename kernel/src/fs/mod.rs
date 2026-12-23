@@ -381,7 +381,7 @@ pub fn dev_dir() -> Arc<dyn Inode> {
 }
 
 /// The boot root file system (the initramfs), under any mount on "/".
-fn base_root() -> Arc<dyn Inode> {
+pub fn base_root() -> Arc<dyn Inode> {
     ROOT.call_once(|| {
         let root = tmpfs::Dir::new_root(0o755);
         let devdir = root.create("dev", FileType::Directory, 0o755).unwrap();
@@ -411,21 +411,26 @@ const MAX_SYMLINKS: usize = 40;
 /// hence the shortest. Without any way to `top`, as far up as it goes.
 fn climb(starts: Vec<Arc<dyn Inode>>, top: &Arc<dyn Inode>) -> (usize, Vec<String>) {
     let ways = starts.into_iter().enumerate();
-    let mut ways: Vec<_> = ways.map(|(i, s)| (i, s, Vec::new())).collect();
+    // (start, where it has got to, names so far, whether that is the
+    // directory below a mount of itself: `mount --bind new new`)
+    let mut ways: Vec<_> = ways.map(|(i, s)| (i, s, Vec::new(), false)).collect();
     // Mounts already crossed, so that one inside itself ends.
     let mut crossed: Vec<(u64, u64)> = Vec::new();
     let mut dead_end = None;
     while let Some(k) = (0..ways.len()).min_by_key(|&k| ways[k].2.len()) {
-        let (start, cur, mut parts) = ways.remove(k);
+        let (start, cur, mut parts, below) = ways.remove(k);
         if same(&cur, top) {
             return (start, parts);
         }
         let points = mount::points(&cur);
-        if !points.is_empty() {
+        if !points.is_empty() && !below {
             let key = (cur.dev(), cur.ino());
             if !crossed.contains(&key) {
                 crossed.push(key);
-                ways.extend(points.into_iter().map(|p| (start, p, parts.clone())));
+                ways.extend(points.into_iter().map(|p| {
+                    let below = same(&p, &cur);
+                    (start, p, parts.clone(), below)
+                }));
             }
             continue;
         }
@@ -439,7 +444,7 @@ fn climb(starts: Vec<Arc<dyn Inode>>, top: &Arc<dyn Inode>) -> (usize, Vec<Strin
         match up {
             Some((parent, name)) => {
                 parts.push(name);
-                ways.push((start, parent, parts));
+                ways.push((start, parent, parts, false));
             }
             None => {
                 dead_end.get_or_insert((start, parts));
@@ -487,6 +492,32 @@ pub fn resolve(
     path: &str,
     follow_last: bool,
 ) -> KResult<(Arc<dyn Inode>, String)> {
+    resolve_within(cwd, path, follow_last, 0)
+}
+
+/// `openat2`'s limits on a lookup.
+pub mod limit {
+    /// Stay on the mount it starts on.
+    pub const NO_XDEV: u64 = 0x01;
+    /// Not through /proc/<pid>/fd/N and its like.
+    pub const NO_MAGICLINKS: u64 = 0x02;
+    /// Through no symbolic link at all.
+    pub const NO_SYMLINKS: u64 = 0x04;
+    /// Never out of the directory it starts in, not even to come back.
+    pub const BENEATH: u64 = 0x08;
+    /// The directory it starts in is "/" for it.
+    pub const IN_ROOT: u64 = 0x10;
+}
+
+/// [`resolve`] within `limits`. With BENEATH or IN_ROOT, `cwd` is the
+/// directory not to leave, whatever `path` starts with.
+pub fn resolve_within(
+    cwd: &Arc<dyn Inode>,
+    path: &str,
+    follow_last: bool,
+    limits: u64,
+) -> KResult<(Arc<dyn Inode>, String)> {
+    let has = |l: u64| limits & l != 0;
     if path.is_empty() {
         return Err(Errno::ENOENT);
     }
@@ -499,17 +530,24 @@ pub fn resolve(
         .filter(|p| !p.is_empty())
         .map(|p| p.to_string())
         .collect();
-    let (mut cur, mut canon): (Arc<dyn Inode>, Vec<String>) = if path.starts_with('/') {
-        (root(), Vec::new())
+    // Where "/" leads.
+    let top = || -> KResult<(Arc<dyn Inode>, Vec<String>)> {
+        if has(limit::BENEATH) {
+            return Err(Errno::EXDEV);
+        }
+        if !has(limit::IN_ROOT) {
+            return Ok((root(), Vec::new()));
+        }
+        let p = path_of(cwd);
+        let names = p.split('/').filter(|s| !s.is_empty());
+        Ok((cwd.clone(), names.map(|s| s.to_string()).collect()))
+    };
+    let (mut cur, mut canon) = if path.starts_with('/') {
+        top()?
     } else {
         let p = path_of(cwd);
-        (
-            cwd.clone(),
-            p.split('/')
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .collect(),
-        )
+        let names = p.split('/').filter(|s| !s.is_empty());
+        (cwd.clone(), names.map(|s| s.to_string()).collect())
     };
     let mut links = 0;
     while let Some(part) = todo.pop_front() {
@@ -521,6 +559,12 @@ pub fn resolve(
         match part.as_str() {
             "." => continue,
             ".." => {
+                if has(limit::BENEATH | limit::IN_ROOT) && same(&cur, cwd) {
+                    if has(limit::BENEATH) {
+                        return Err(Errno::EXDEV);
+                    }
+                    continue;
+                }
                 // "/.." is "/" (the process's own, after chroot).
                 let me = root();
                 if same(&cur, &me) {
@@ -528,6 +572,9 @@ pub fn resolve(
                     continue;
                 }
                 let up = cross_up(cur.clone());
+                if has(limit::NO_XDEV) && !same(&up, &cur) {
+                    return Err(Errno::EXDEV);
+                }
                 // At the system's "/": the file system mounted there, not
                 // what that mount covers.
                 let top = base_root();
@@ -542,15 +589,30 @@ pub fn resolve(
             p if p.len() > NAME_MAX => return Err(Errno::ENAMETOOLONG),
             _ => {}
         }
-        let next = mount::cross_down(cur.lookup(&part)?);
+        let found = cur.lookup(&part)?;
+        let next = mount::cross_down(found.clone());
+        if has(limit::NO_XDEV) && !same(&next, &found) {
+            return Err(Errno::EXDEV);
+        }
         let last = todo.is_empty();
         if next.file_type() == FileType::Symlink && (!last || follow_last || trailing_slash) {
             links += 1;
             if links > MAX_SYMLINKS {
                 return Err(Errno::ELOOP);
             }
+            if has(limit::NO_SYMLINKS) {
+                return Err(Errno::ELOOP);
+            }
             let target = next.readlink()?;
             if let Some(inode) = next.magic_target() {
+                if has(limit::NO_MAGICLINKS) {
+                    return Err(Errno::ELOOP);
+                }
+                if has(limit::BENEATH | limit::IN_ROOT)
+                    || has(limit::NO_XDEV) && inode.dev() != cwd.dev()
+                {
+                    return Err(Errno::EXDEV);
+                }
                 cur = inode;
                 canon = target
                     .split('/')
@@ -560,8 +622,10 @@ pub fn resolve(
                 continue;
             }
             if target.starts_with('/') {
-                cur = root();
-                canon.clear();
+                (cur, canon) = top()?;
+                if has(limit::NO_XDEV) && cur.dev() != cwd.dev() {
+                    return Err(Errno::EXDEV);
+                }
             }
             for p in target.split('/').filter(|p| !p.is_empty()).rev() {
                 todo.push_front(p.to_string());
@@ -593,6 +657,15 @@ pub fn lookup_nofollow(cwd: &Arc<dyn Inode>, path: &str) -> KResult<Arc<dyn Inod
 /// "path/." and "path/.." have no usable last name: EEXIST-style errors
 /// come from the directory operations themselves.
 pub fn lookup_parent(cwd: &Arc<dyn Inode>, path: &str) -> KResult<(Arc<dyn Inode>, String)> {
+    lookup_parent_within(cwd, path, 0).map(|(dir, _, name)| (dir, name))
+}
+
+/// [`lookup_parent`] within `limits`, with the directory's absolute path.
+pub fn lookup_parent_within(
+    cwd: &Arc<dyn Inode>,
+    path: &str,
+    limits: u64,
+) -> KResult<(Arc<dyn Inode>, String, String)> {
     let trimmed = path.trim_end_matches('/');
     if path.is_empty() {
         return Err(Errno::ENOENT);
@@ -609,11 +682,11 @@ pub fn lookup_parent(cwd: &Arc<dyn Inode>, path: &str) -> KResult<(Arc<dyn Inode
     if name.len() > NAME_MAX {
         return Err(Errno::ENAMETOOLONG);
     }
-    let dir = lookup(cwd, dir_path)?;
+    let (dir, at) = resolve_within(cwd, dir_path, true, limits)?;
     if dir.file_type() != FileType::Directory {
         return Err(Errno::ENOTDIR);
     }
-    Ok((dir, name.to_string()))
+    Ok((dir, at, name.to_string()))
 }
 
 /// Joins `path` onto the absolute directory `base` and removes ".", ".."

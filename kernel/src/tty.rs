@@ -53,8 +53,9 @@ const VEOL: usize = 11;
 const VWERASE: usize = 14;
 const VEOL2: usize = 16;
 
-/// The kernel's `struct termios` (what TCGETS/TCSETS transfer: 36 bytes;
-/// C libraries convert to their own larger struct).
+/// The kernel's `struct termios2` (what TCGETS2/TCSETS2 transfer).
+/// TCGETS/TCSETS transfer `struct termios`, the same without the speeds; C
+/// libraries convert to their own larger struct.
 #[derive(Clone, Copy)]
 struct Termios {
     iflag: u32,
@@ -63,9 +64,13 @@ struct Termios {
     lflag: u32,
     line: u8,
     cc: [u8; 19],
+    /// Bits per second, which only the settings know of here.
+    ispeed: u32,
+    ospeed: u32,
 }
 
 const TERMIOS_SIZE: usize = 36;
+const TERMIOS2_SIZE: usize = 44;
 
 impl Termios {
     /// Linux's console defaults (`stty -a`: icrnl ixon opost onlcr, 38400
@@ -82,11 +87,13 @@ impl Termios {
             cc: [
                 3, 28, 127, 21, 4, 0, 1, 0, 17, 19, 26, 0, 18, 15, 23, 22, 0, 0, 0,
             ],
+            ispeed: 38400,
+            ospeed: 38400,
         }
     }
 
-    fn to_bytes(self) -> [u8; TERMIOS_SIZE] {
-        let mut b = [0u8; TERMIOS_SIZE];
+    fn to_bytes(self) -> [u8; TERMIOS2_SIZE] {
+        let mut b = [0u8; TERMIOS2_SIZE];
         for (i, w) in [self.iflag, self.oflag, self.cflag, self.lflag]
             .iter()
             .enumerate()
@@ -95,21 +102,49 @@ impl Termios {
         }
         b[16] = self.line;
         b[17..36].copy_from_slice(&self.cc);
+        b[36..40].copy_from_slice(&self.ispeed.to_le_bytes());
+        b[40..44].copy_from_slice(&self.ospeed.to_le_bytes());
         b
     }
 
-    fn from_bytes(b: &[u8; TERMIOS_SIZE]) -> Self {
+    fn from_bytes(b: &[u8; TERMIOS2_SIZE]) -> Self {
         let w = |i: usize| u32::from_le_bytes(b[i * 4..i * 4 + 4].try_into().unwrap());
         let mut cc = [0u8; 19];
         cc.copy_from_slice(&b[17..36]);
-        Self {
+        let mut t = Self {
             iflag: w(0),
             oflag: w(1),
             cflag: w(2),
             lflag: w(3),
             line: b[16],
             cc,
-        }
+            ispeed: w(9),
+            ospeed: w(10),
+        };
+        t.ospeed = baud(t.cflag, t.ospeed);
+        // Input's own, if any (CIBAUD).
+        t.ispeed = match t.cflag >> 16 & CBAUD {
+            0 => t.ospeed,
+            c => baud(c, t.ispeed),
+        };
+        t
+    }
+}
+
+const CBAUD: u32 = 0o10017;
+
+/// The speed `cflag` has a number for; with BOTHER, `given`.
+fn baud(cflag: u32, given: u32) -> u32 {
+    const BOTHER: u32 = 0o10000;
+    const SPEEDS: [u32; 31] = [
+        0, 50, 75, 110, 134, 150, 200, 300, 600, 1200, 1800, 2400, 4800, 9600, 19200, 38400, 57600,
+        115200, 230400, 460800, 500000, 576000, 921600, 1000000, 1152000, 1500000, 2000000,
+        2500000, 3000000, 3500000, 4000000,
+    ];
+    match cflag & CBAUD {
+        BOTHER => given,
+        c if c & BOTHER != 0 => SPEEDS[(c & 0o17) as usize + 15],
+        c => SPEEDS[c as usize],
     }
 }
 
@@ -651,19 +686,31 @@ impl Tty {
         let me = crate::task::current();
         let process = me.user().map(|u| u.process.clone());
         match req {
-            TCGETS => {
-                mm.copy_to(arg, &self.termios.lock().to_bytes())?;
+            TCGETS | TCGETS2 => {
+                let b = self.termios.lock().to_bytes();
+                let size = if req == TCGETS2 {
+                    TERMIOS2_SIZE
+                } else {
+                    TERMIOS_SIZE
+                };
+                mm.copy_to(arg, &b[..size])?;
                 Ok(0)
             }
-            TCSETS | TCSETSW | TCSETSF => {
-                let mut b = [0u8; TERMIOS_SIZE];
-                mm.copy_from(arg, &mut b)?;
+            TCSETS | TCSETSW | TCSETSF | TCSETS2 | TCSETSW2 | TCSETSF2 => {
+                // (The older struct leaves the speeds as they are.)
+                let mut b = self.termios.lock().to_bytes();
+                let size = if matches!(req, TCSETS2 | TCSETSW2 | TCSETSF2) {
+                    TERMIOS2_SIZE
+                } else {
+                    TERMIOS_SIZE
+                };
+                mm.copy_from(arg, &mut b[..size])?;
                 let new = Termios::from_bytes(&b);
                 // Both under the input lock, or a byte typed now would
                 // overtake those before it.
                 let mut i = self.input.lock();
                 let old = core::mem::replace(&mut *self.termios.lock(), new);
-                if req == TCSETSF {
+                if matches!(req, TCSETSF | TCSETSF2) {
                     i.clear();
                 } else if old.lflag & ICANON != new.lflag & ICANON {
                     i.switch(new.lflag & ICANON != 0);

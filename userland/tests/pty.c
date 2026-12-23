@@ -2,7 +2,7 @@
  * Phase 8 conformance test: pseudo-terminals, as terminal emulators use
  * them: posix_openpt, unlockpt and ptsname; a locked slave; the slave's
  * line discipline (canonical input, echo, output's \n to \r\n, raw
- * mode); the window size set on the master; hangups both ways; and a
+ * mode; the newer struct termios2); the window size set on the master; hangups both ways; and a
  * slave becoming a new session's controlling terminal (/dev/tty).
  * `cargo xtask test` runs it on Linux and on SegOS; both must print
  * exactly pty.expected and exit with 0.
@@ -102,6 +102,28 @@ static void opening(void)
 	CHECK(poll(&p, 1, 200) == 0);
 	CHECK(write(s, "a\nb", 3) == 3);
 	CHECK(rd(m, buf, 3) == 3 && strcmp(buf, "a\nb") == 0);
+
+	printf("# termios2\n");
+	struct {
+		unsigned c_iflag, c_oflag, c_cflag, c_lflag;
+		unsigned char c_line, c_cc[19];
+		unsigned c_ispeed, c_ospeed;
+	} t2;
+	memset(&t2, 0x55, sizeof t2);
+	CHECK(ioctl(s, _IOR('T', 0x2a, t2), &t2) == 0);
+	CHECK(t2.c_iflag == t.c_iflag && t2.c_lflag == t.c_lflag && t2.c_cc[VMIN] == 1);
+	CHECK(t2.c_ispeed == 38400 && t2.c_ospeed == 38400);
+	t2.c_lflag |= ICANON | ECHO;
+	t2.c_cflag = (t2.c_cflag & ~010017) | B115200;
+	CHECK(ioctl(s, _IOW('T', 0x2b, t2), &t2) == 0);
+	CHECK(tcgetattr(s, &t) == 0 && (t.c_lflag & ICANON) && cfgetospeed(&t) == B115200);
+	CHECK(ioctl(s, _IOR('T', 0x2a, t2), &t2) == 0 && t2.c_ispeed == 115200 && t2.c_ospeed == 115200);
+	t2.c_cflag = (t2.c_cflag & ~010017) | 010000;
+	t2.c_ispeed = t2.c_ospeed = 12345;
+	t2.c_lflag &= ~(ICANON | ECHO);
+	CHECK(ioctl(s, _IOW('T', 0x2c, t2), &t2) == 0 && ioctl(s, _IOW('T', 0x2d, t2), &t2) == 0);
+	CHECK(ioctl(s, _IOR('T', 0x2a, t2), &t2) == 0 && t2.c_ospeed == 12345);
+	CHECK(tcgetattr(s, &t) == 0 && !(t.c_lflag & ICANON));
 
 	printf("# window size\n");
 	struct winsize w = {30, 100, 0, 0}, w2;

@@ -57,9 +57,10 @@ The first time it makes this computer's keyring and fetches the list of
 packages; every package's signature is checked. `sudo pacman -Syu` updates
 them, `pacman -Ss WORD` looks for some, `sudo pacman -Rs NAME` removes one.
 Programs for the terminal such as `htop`, `git`, `python` and `nano` work.
-Many programs with windows do not yet: today's GTK loads its pictures in a
-sandbox (`bwrap`) that SegOS's kernel cannot run so far. Those that do
-appear in the launcher.
+Programs with windows appear in the launcher: `mousepad`,
+`gnome-calculator`, `featherpad` and `foot` (GTK 3, GTK 4, Qt 6 and plain
+Wayland) were tried. SegOS's desktop speaks Wayland only, so programs that
+need X11 do not start.
 
 Artix's files are in `/artix`, apart from SegOS's own, so neither can break
 the other. An installed program runs with `/artix` as its root directory

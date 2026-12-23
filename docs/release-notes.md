@@ -10,7 +10,8 @@ machine, and choose *Install SegOS* in the launcher to put it on a disk.
 - On the disc: SegOS's desktop and its programs, Firefox, LibreOffice,
   bash, Python and gcc.
 - More programs from Artix Linux in the Terminal: `sudo pacman -S NAME`.
-  Many of its programs with windows do not start yet.
+  Programs with windows work if they can use Wayland; those that need X11
+  do not start.
 - Tested in virtual machines, **not yet on real PCs**. Installing erases the
   disk you choose.
 - Not there yet: drivers for AMD, Intel and NVIDIA graphics cards, Wi-Fi,

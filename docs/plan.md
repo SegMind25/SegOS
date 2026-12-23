@@ -617,7 +617,12 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    --init`/`--populate`, `pacman -Syu base-devel git` (downloads in
    pacman's Landlock sandbox as user `alpm`, signatures checked),
    `makepkg -si` of `yay-bin` as an ordinary user with `sudo`, and
-   `yay -S` of a package compiled from source.
+   `yay -S` of a package compiled from source. **Sandboxes** as bubblewrap
+   builds them (GTK loads pictures in one): each mount knows the mount it
+   sits in (`fs/mount.rs`), hence `/proc/<pid>/mountinfo`, `pivot_root` and
+   lazy unmounts; single files mounted, binds read-only on their own,
+   `mount_setattr` (only "read-only" is enforced; nosuid, nodev and noexec
+   are accepted and mean nothing) and `openat2` with its limits.
 3. **Sound** (done): an Intel HD Audio driver (`drivers/hda.rs`:
    CORB/RIRB, codecs set up for playback, the best microphone or line
    input connected to an ADC, one stream each way with an interrupt per

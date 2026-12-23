@@ -11,7 +11,9 @@
  * directory and umask (Chromium chroots its sandbox into a dead process's
  * /proc/<pid>/fdinfo that way); setns with the files /proc/<pid>/ns
  * links lead to, their NS_GET_* ioctls, cgroup namespaces, and /proc
- * mounted in a PID namespace (its processes, numbered as there). `cargo xtask test` runs it on Linux and on
+ * mounted in a PID namespace (its processes, numbered as there); and what
+ * bubblewrap builds its sandboxes with: mountinfo, single files mounted,
+ * read-only binds, mount_setattr, pivot_root, lazy unmounts, and openat2. `cargo xtask test` runs it on Linux and on
  * SegOS; both must print exactly namespaces.expected and exit with 0. It
  * never prints an id, so the output is the same whoever runs it.
  */
@@ -19,11 +21,13 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <grp.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <sched.h>
 #include <signal.h>
 #include <stddef.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -797,6 +801,238 @@ static void proc_mount(void)
 	CHECK(in_child(proc_init) == 0);
 }
 
+/* --- a sandbox as bubblewrap builds it ------------------------------- */
+
+/* The mount of /proc/self/mountinfo at `path` (the last of several): its
+ * directory in the file system, options and type, in buf. */
+static int info_of(const char *path)
+{
+	static char all[65536];
+	char where[256], root[64], opt[128], type[32];
+	int fd = open("/proc/self/mountinfo", O_RDONLY), n = 0, found = 0;
+	ssize_t r;
+	if (fd < 0)
+		return 0;
+	while ((r = read(fd, all + n, sizeof all - 1 - n)) > 0)
+		n += r;
+	close(fd);
+	all[n] = 0;
+	for (char *l = strtok(all, "\n"); l; l = strtok(NULL, "\n")) {
+		int id, up;
+		unsigned major, minor;
+		char *dash = strstr(l, " - ");
+		if (!dash || sscanf(l, "%d %d %u:%u %63s %255s %127s", &id, &up,
+				    &major, &minor, root, where, opt) != 7)
+			return 0;
+		if (sscanf(dash, " - %31s", type) != 1 || id == up)
+			return 0;
+		if (strcmp(where, path) == 0) {
+			opt[2] = 0;
+			snprintf(buf, sizeof buf, "%s %s %s", root, opt, type);
+			found = 1;
+		}
+	}
+	return found;
+}
+
+static int info_is(const char *path, const char *want)
+{
+	return info_of(path) && strcmp(buf, want) == 0;
+}
+
+static int fails(int r, int error)
+{
+	return r == -1 && errno == error;
+}
+
+static int put(const char *path, const char *text)
+{
+	int fd = open(path, O_CREAT | O_WRONLY | O_TRUNC, 0644);
+	if (fd < 0)
+		return -1;
+	ssize_t n = write(fd, text, strlen(text));
+	close(fd);
+	return n == (ssize_t)strlen(text) ? 0 : -1;
+}
+
+static int holds(const char *path, const char *text)
+{
+	return read_file(path) >= 0 && strcmp(buf, text) == 0;
+}
+
+static int pivot(const char *new, const char *old)
+{
+	return (int)syscall(SYS_pivot_root, new, old);
+}
+
+/* Opens `path` from `at` with openat2's `resolve`; whether that is the
+ * file or directory `want`. */
+static int opens(int at, const char *path, uint64_t resolve, const char *want)
+{
+	uint64_t how[3] = { O_PATH | O_CLOEXEC, 0, resolve };
+	struct stat a, b;
+	int fd = (int)syscall(437, at, path, how, sizeof how);
+	if (fd < 0)
+		return 0;
+	int r = fstat(fd, &a) == 0 && stat(want, &b) == 0 && a.st_ino == b.st_ino && a.st_dev == b.st_dev;
+	close(fd);
+	return r;
+}
+
+static int refused(int at, const char *path, uint64_t resolve, int error)
+{
+	uint64_t how[3] = { O_PATH | O_CLOEXEC, 0, resolve };
+	return fails((int)syscall(437, at, path, how, sizeof how), error);
+}
+
+/* openat2 in /new, with /new/dir a mount: /new/up -> /dir/sub,
+ * /new/dir/away -> ../../src, /new/here -> dir. */
+static void limits(void)
+{
+	enum { NO_XDEV = 1, NO_MAGICLINKS = 2, NO_SYMLINKS = 4, BENEATH = 8, IN_ROOT = 16 };
+	char magic[64], name[128];
+	int at = open("/new", O_PATH | O_CLOEXEC), src = open("/src", O_PATH | O_CLOEXEC);
+	CHECK(at >= 0 && src >= 0 && symlink("/dir/sub", "/new/up") == 0);
+	CHECK(symlink("../../src", "/src/away") == 0 && symlink("dir", "/new/here") == 0);
+	snprintf(magic, sizeof magic, "/proc/self/fd/%d", src);
+	CHECK(opens(at, "dir/sub", 0, "/src/sub") && opens(at, "/src", 0, "/src"));
+	CHECK(opens(at, magic, 0, "/src"));
+	CHECK(opens(at, "/", IN_ROOT, "/new") && opens(at, "/../..", IN_ROOT, "/new"));
+	CHECK(opens(at, "up", IN_ROOT, "/src/sub") && opens(at, "/dir/../here/sub", IN_ROOT, "/src/sub"));
+	CHECK(refused(at, "/dir/away", IN_ROOT, ENOENT));
+	CHECK(refused(at, "/", BENEATH, EXDEV) && refused(at, "..", BENEATH, EXDEV));
+	CHECK(refused(at, "up", BENEATH, EXDEV) && refused(at, "dir/away", BENEATH, EXDEV));
+	CHECK(opens(at, "here/sub/..", BENEATH, "/src"));
+	CHECK(refused(at, "here/sub", NO_SYMLINKS, ELOOP) && opens(at, "dir/sub", NO_SYMLINKS, "/src/sub"));
+	CHECK(refused(at, magic, NO_MAGICLINKS, ELOOP) && opens(at, "here", NO_MAGICLINKS, "/src"));
+	CHECK(refused(at, "dir/sub", NO_XDEV, EXDEV) && opens(at, "here/..", 0, "/new"));
+	CHECK(refused(at, "dir", 64, EINVAL) && refused(at, "dir", BENEATH | IN_ROOT, EINVAL));
+	uint64_t how[4] = { O_CREAT | O_WRONLY | O_CLOEXEC, 0600, IN_ROOT, 0 };
+	int fd = (int)syscall(437, at, "/made", how, sizeof how);
+	CHECK(fd >= 0 && access("/new/made", F_OK) == 0);
+	snprintf(magic, sizeof magic, "/proc/self/fd/%d", fd);
+	ssize_t n = readlink(magic, name, sizeof name - 1);
+	name[n > 0 ? n : 0] = 0;
+	CHECK(strcmp(name, "/new/made") == 0 && close(fd) == 0 && unlink("/new/made") == 0);
+	how[3] = 1;
+	CHECK(fails((int)syscall(437, at, "/", how, sizeof how), E2BIG));
+	CHECK(fails((int)syscall(437, at, "/", how, 16), EINVAL));
+	how[0] = O_RDONLY;
+	CHECK(fails((int)syscall(437, at, "/", how, 24), EINVAL));
+
+	/* Mounted by descriptor, as bubblewrap does, and made read-only. */
+	uint64_t attr[4] = { 1 | 2 | 4, 0, 0, 0 };
+	char from[64], to[64];
+	CHECK(mkdir("/new/again", 0755) == 0);
+	int put_at = open("/new/again", O_PATH | O_NOFOLLOW | O_CLOEXEC);
+	snprintf(from, sizeof from, "/proc/self/fd/%d", src);
+	snprintf(to, sizeof to, "/proc/self/fd/%d", put_at);
+	CHECK(mount(from, to, NULL, MS_BIND | MS_REC, NULL) == 0);
+	fd = open("/new/again", O_PATH | O_CLOEXEC);
+	CHECK(syscall(442, fd, "", 0x1000 | 0x8000, attr, sizeof attr) == 0);
+	CHECK(info_is("/new/again", "/src ro tmpfs"));
+	CHECK(fails(put("/new/again/x", "x"), EROFS) && put("/src/x", "x") == 0 && unlink("/src/x") == 0);
+	attr[0] = 0, attr[1] = 1;
+	CHECK(syscall(442, fd, "", 0x1000, attr, sizeof attr) == 0);
+	CHECK(info_is("/new/again", "/src rw tmpfs"));
+	CHECK(fails((int)syscall(442, src, "", 0x1000, attr, sizeof attr), EINVAL));
+	attr[1] = 1ull << 40;
+	CHECK(fails((int)syscall(442, fd, "", 0x1000, attr, sizeof attr), EINVAL));
+	close(fd), close(put_at), close(at), close(src);
+	CHECK(fails(rmdir("/new/again"), EBUSY) && fails(rename("/new/again", "/new/b"), EBUSY));
+	CHECK(umount("/new/again") == 0 && rmdir("/new/again") == 0);
+}
+
+/* A child finds itself behind the same "/". */
+static void proc_seen(void)
+{
+	CHECK(access("/dir/sub", F_OK) == 0 && access("/src", F_OK) == -1);
+}
+
+static void sandbox(void)
+{
+	char at[128], real[PATH_MAX];
+	CHECK(fails(pivot("/", "/"), EPERM) || outer_uid == 0);
+	CHECK(become_root() == 0 && unshare(CLONE_NEWNS) == 0);
+	CHECK(mount(NULL, "/", NULL, MS_REC | MS_SLAVE, NULL) == 0);
+	CHECK(mount("tmpfs", mnt_dir, "tmpfs", MS_NOSUID | MS_NODEV, NULL) == 0);
+	CHECK(realpath(mnt_dir, real) && info_is(real, "/ rw tmpfs"));
+	CHECK(chdir(mnt_dir) == 0);
+	CHECK(mkdir("src", 0755) == 0 && mkdir("src/sub", 0755) == 0);
+	CHECK(put("src/sub/f", "one") == 0 && put("file", "two") == 0);
+	CHECK(mkdir("new", 0755) == 0 && mkdir("old", 0755) == 0);
+
+	/* A new "/" must be a mount, and the old one's place inside it. */
+	CHECK(fails(pivot("new", "new"), EINVAL));
+	CHECK(mount("new", "new", NULL, MS_BIND | MS_REC, NULL) == 0);
+	CHECK(fails(pivot("new", "old"), EINVAL));
+	CHECK(fails(pivot("file", "old"), ENOTDIR));
+
+	CHECK(pivot(mnt_dir, "old") == 0);
+	CHECK(getcwd(at, sizeof at) && strcmp(at, "/") == 0);
+	CHECK(chdir("/") == 0 && access("/old/proc/self", F_OK) == 0);
+	CHECK(mkdir("/proc", 0755) == 0);
+	CHECK(mount("/old/proc", "/proc", NULL, MS_BIND | MS_REC, NULL) == 0);
+	CHECK(info_is("/", "/ rw tmpfs") && info_is("/new", "/new rw tmpfs"));
+	CHECK(info_of("/old") && !info_of(real));
+
+	/* A directory, read-only, and a single file. */
+	CHECK(mkdir("/new/dir", 0755) == 0 && put("/new/one file", "") == 0);
+	CHECK(mount("/src", "/new/dir", NULL, MS_BIND | MS_REC, NULL) == 0);
+	CHECK(info_is("/new/dir", "/src rw tmpfs"));
+	CHECK(mount("none", "/new/dir", NULL, MS_BIND | MS_REMOUNT | MS_RDONLY | MS_NOSUID | MS_NODEV, NULL) == 0);
+	CHECK(info_is("/new/dir", "/src ro tmpfs"));
+	CHECK(fails(mount("/src", "/new/one file", NULL, MS_BIND, NULL), ENOTDIR));
+	CHECK(fails(mount("/file", "/new/dir", NULL, MS_BIND, NULL), ENOTDIR));
+	CHECK(mount("/file", "/new/one file", NULL, MS_BIND, NULL) == 0);
+	CHECK(info_is("/new/one\\040file", "/file rw tmpfs"));
+	CHECK(holds("/new/one file", "two"));
+	CHECK(put("/new/one file", "three") == 0 && holds("/file", "three"));
+	CHECK(fails(unlink("/new/one file"), EBUSY));
+
+	/* Read-only through the mount alone. */
+	CHECK(holds("/new/dir/sub/f", "one"));
+	CHECK(fails(put("/new/dir/sub/f", "x"), EROFS));
+	CHECK(fails(put("/new/dir/sub/g", "x"), EROFS));
+	CHECK(fails(unlink("/new/dir/sub/f"), EROFS));
+	CHECK(fails(rename("/new/dir/sub/f", "/new/dir/sub/g"), EROFS));
+	CHECK(fails(chmod("/new/dir/sub/f", 0600), EROFS));
+	CHECK(fails(truncate("/new/dir/sub/f", 0), EROFS));
+	CHECK(put("/src/sub/f", "four") == 0 && holds("/new/dir/sub/f", "four"));
+
+	limits();
+
+	/* An open file by its descriptor alone. */
+	int f = open("/file", O_WRONLY);
+	struct stat st;
+	CHECK(syscall(452, f, "", 0640, 0x1000) == 0);
+	CHECK(fstat(f, &st) == 0 && (st.st_mode & 07777) == 0640 && close(f) == 0);
+
+	/* The old "/" goes, with all that is mounted in it. */
+	CHECK(mount("tmpfs", "/old/tmp", "tmpfs", 0, NULL) == 0);
+	CHECK(fails(umount("/old"), EBUSY));
+	CHECK(umount2("/old", MNT_DETACH) == 0);
+	CHECK(fails(access("/old/proc", F_OK), ENOENT) && !info_of("/old"));
+
+	/* And once more, onto itself. */
+	CHECK(mkdir("/new/proc", 0755) == 0);
+	CHECK(mount("/proc", "/new/proc", NULL, MS_BIND | MS_REC, NULL) == 0);
+	int before = open("/", O_DIRECTORY | O_RDONLY | O_CLOEXEC);
+	CHECK(before >= 0 && chdir("/new") == 0);
+	CHECK(pivot(".", ".") == 0);
+	CHECK(fchdir(before) == 0 && umount2(".", MNT_DETACH) == 0);
+	CHECK(chdir("/") == 0 && close(before) == 0);
+	CHECK(getcwd(at, sizeof at) && strcmp(at, "/") == 0);
+	CHECK(fails(access("/src", F_OK), ENOENT));
+	CHECK(fails(access("/../src", F_OK), ENOENT));
+	CHECK(holds("/dir/sub/f", "four") && holds("/one file", "three"));
+	CHECK(info_is("/", "/new rw tmpfs") && info_is("/dir", "/src ro tmpfs"));
+	CHECK(info_of("/proc") && !info_of("/new"));
+	CHECK(umount("/one file") == 0 && holds("/one file", ""));
+	CHECK(unlink("/one file") == 0);
+	CHECK(in_child(proc_seen) == 0);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -834,6 +1070,9 @@ int main(void)
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 	section("proc in a pid namespace");
 	status = in_child(proc_mount);
+	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
+	section("a sandbox");
+	status = in_child(sandbox);
 	CHECK(WIFEXITED(status) && WEXITSTATUS(status) == 0);
 	unlink(file);
 	rmdir(dir);
