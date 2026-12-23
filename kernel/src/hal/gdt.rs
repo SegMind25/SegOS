@@ -14,6 +14,13 @@ pub const KERNEL_DATA: u16 = 0x10;
 pub const USER_DATA: u16 = 0x18 | 3;
 pub const USER_CODE: u16 = 0x20 | 3;
 pub const TSS: u16 = 0x28;
+/// Code of 32-bit programs (their data segment is `USER_DATA`).
+pub const USER_CODE32: u16 = 0x38 | 3;
+/// Three descriptors each 32-bit thread fills in itself
+/// (`set_thread_area`), for its thread-local storage. Linux's numbers.
+pub const TLS_FIRST: usize = 12;
+pub const TLS_COUNT: usize = 3;
+const ENTRIES: usize = TLS_FIRST + TLS_COUNT;
 
 /// IST slot (1-based in the IDT, 0-based here) for the double-fault
 /// handler, so a kernel stack overflow still produces a readable report.
@@ -46,7 +53,7 @@ impl TaskStateSegment {
 }
 
 #[repr(C, align(16))]
-struct Gdt([u64; 7]);
+struct Gdt([u64; ENTRIES]);
 
 impl Gdt {
     fn new(tss: &'static TaskStateSegment) -> Self {
@@ -65,6 +72,14 @@ impl Gdt {
             0x00af_fa00_0000_ffff, // user code, ring 3, long mode
             tss_low,
             base >> 32,
+            0x00cf_fa00_0000_ffff, // user code, ring 3, 32-bit
+            0,
+            0,
+            0,
+            0,
+            0, // the threads' own, from here on
+            0,
+            0,
         ])
     }
 }
@@ -74,7 +89,7 @@ struct Stack([u8; IST_STACK_SIZE]);
 
 static mut BSP_DOUBLE_FAULT_STACK: Stack = Stack([0; IST_STACK_SIZE]);
 static mut BSP_TSS: TaskStateSegment = TaskStateSegment::new();
-static mut BSP_GDT: Gdt = Gdt([0; 7]);
+static mut BSP_GDT: Gdt = Gdt([0; ENTRIES]);
 
 /// Bootstrap CPU: static tables, usable before the heap exists.
 pub fn init_bsp() {
@@ -85,7 +100,7 @@ pub fn init_bsp() {
             (&raw const BSP_DOUBLE_FAULT_STACK) as u64 + IST_STACK_SIZE as u64;
         let gdt = &raw mut BSP_GDT;
         gdt.write(Gdt::new(&*tss));
-        load(&*gdt);
+        load(gdt);
     }
 }
 
@@ -104,18 +119,77 @@ pub fn init_ap() -> *mut TaskStateSegment {
     let ptr: *mut TaskStateSegment = tss;
     // SAFETY: the GDT only records the TSS address; the CPU and
     // PerCpu::set_kernel_stack access it through raw pointers.
-    load(Box::leak(Box::new(Gdt::new(unsafe { &*ptr }))));
+    load(Box::into_raw(Box::new(Gdt::new(unsafe { &*ptr }))));
     ptr
 }
 
-fn load(gdt: &'static Gdt) {
+fn load(gdt: *mut Gdt) {
     let ptr = DescriptorPointer {
         limit: (size_of::<Gdt>() - 1) as u16,
-        base: gdt as *const _ as u64,
+        base: gdt as u64,
     };
     unsafe {
         x86::lgdt(&ptr);
         x86::load_segments(KERNEL_CODE, KERNEL_DATA);
         x86::ltr(TSS);
+    }
+}
+
+/// The selectors a thread has loaded and its own descriptors.
+#[derive(Clone, Copy, Default)]
+pub struct Segments {
+    pub ds: u16,
+    pub es: u16,
+    pub fs: u16,
+    pub gs: u16,
+    pub tls: [u64; TLS_COUNT],
+}
+
+impl Segments {
+    /// A 32-bit program's, when it starts.
+    pub const START32: Self = Self {
+        ds: USER_DATA,
+        es: USER_DATA,
+        fs: 0,
+        gs: 0,
+        tls: [0; TLS_COUNT],
+    };
+
+    /// Takes over the selectors in the registers (the program may have
+    /// changed them at any time; the descriptors only the kernel does).
+    pub fn read_selectors(&mut self) {
+        (self.ds, self.es, self.fs, self.gs) = x86::data_selectors();
+    }
+
+    /// `selector` if loading it is sure to work, or 0.
+    fn valid(&self, selector: u16) -> u16 {
+        const PRESENT: u64 = 1 << 47;
+        let index = (selector >> 3) as usize;
+        let ok = selector & 7 == 3
+            && match index.checked_sub(TLS_FIRST) {
+                Some(i) => self.tls.get(i).is_some_and(|d| d & PRESENT != 0),
+                None => matches!(selector, USER_DATA | USER_CODE | USER_CODE32),
+            };
+        if ok { selector } else { 0 }
+    }
+
+    /// Puts the descriptors in this CPU's table and the selectors in the
+    /// registers. What FS and GS begin at comes from there, unless they
+    /// are 0: the caller sets it then. Interrupts are off.
+    /// Returns FS and GS as they are then.
+    pub fn load(&self) -> (u16, u16) {
+        let now = x86::data_selectors();
+        if now == (0, 0, 0, 0) && (self.ds, self.es, self.fs, self.gs) == now {
+            return (0, 0); // 64-bit programs
+        }
+        let table = x86::sgdt() as *mut u64;
+        for (i, &d) in self.tls.iter().enumerate() {
+            // SAFETY: this CPU's table, made by `load` with these entries.
+            unsafe { table.add(TLS_FIRST + i).write_volatile(d) };
+        }
+        let v = |s| self.valid(s);
+        // SAFETY: selectors of descriptors that are there, for ring 3.
+        unsafe { x86::load_data_selectors(v(self.ds), v(self.es), v(self.fs), v(self.gs)) };
+        (v(self.fs), v(self.gs))
     }
 }

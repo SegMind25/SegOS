@@ -16,8 +16,13 @@ const SCM_CREDENTIALS: u32 = 2;
 
 fn sock(ctx: &Ctx, fd: i32) -> KResult<(Arc<File>, Arc<dyn Socket>)> {
     let f = ctx.process().files.lock().get(fd)?;
-    let s = socket_of(&f.inode)?;
+    let s = socket_of(&*f.inode)?.sock.clone();
     Ok((f, s))
+}
+
+/// The descriptor's file, whose inode is a socket's.
+fn sock_file(ctx: &Ctx, fd: i32) -> KResult<Arc<File>> {
+    Ok(sock(ctx, fd)?.0)
 }
 
 fn read_addr(ctx: &Ctx, addr: u64, len: u64) -> KResult<Vec<u8>> {
@@ -113,16 +118,21 @@ pub fn accept4(ctx: &Ctx, fd: i32, addr: u64, len: u64, flags: u32) -> KResult<u
     if flags & !(SOCK_NONBLOCK | SOCK_CLOEXEC) != 0 {
         return Err(Errno::EINVAL);
     }
-    let (f, s) = sock(ctx, fd)?;
-    let (conn, peer) = s.accept(f.nonblock())?;
+    let f = sock_file(ctx, fd)?;
+    let (conn, peer) = socket_of(&*f.inode)?.receiving(|s| s.accept(f.nonblock()))?;
     write_addr(ctx, addr, len, &peer)?;
     new_fd(ctx, conn, flags)
 }
 
 pub fn connect(ctx: &Ctx, fd: i32, addr: u64, len: u64) -> KResult<u64> {
-    let (f, s) = sock(ctx, fd)?;
-    s.connect(&read_addr(ctx, addr, len)?, f.nonblock())?;
-    Ok(0)
+    let f = sock_file(ctx, fd)?;
+    let to = read_addr(ctx, addr, len)?;
+    match socket_of(&*f.inode)?.sending(|s| s.connect(&to, f.nonblock())) {
+        // The time limit: it goes on in the background. (AF_UNIX says
+        // EAGAIN itself, for a full queue.)
+        Err(Errno::EAGAIN) if to[0] as u16 != AF_UNIX => Err(Errno::EINPROGRESS),
+        r => r.map(|()| 0),
+    }
 }
 
 pub fn getsockname(ctx: &Ctx, fd: i32, addr: u64, len: u64) -> KResult<u64> {
@@ -143,13 +153,13 @@ pub fn shutdown(ctx: &Ctx, fd: i32, how: u32) -> KResult<u64> {
 }
 
 pub fn setsockopt(ctx: &Ctx, fd: i32, level: u32, name: u32, val: u64, len: u64) -> KResult<u64> {
-    let s = sock(ctx, fd)?.1;
+    let f = sock_file(ctx, fd)?;
     if len > 4096 {
         return Err(Errno::EINVAL);
     }
     let mut v = vec![0u8; len as usize];
     ctx.mm().copy_from(val, &mut v)?;
-    s.set_option(level, name, &v)?;
+    socket_of(&*f.inode)?.set_option(level, name, &v)?;
     Ok(0)
 }
 
@@ -161,8 +171,8 @@ pub fn getsockopt(
     val: u64,
     len_ptr: u64,
 ) -> KResult<u64> {
-    let s = sock(ctx, fd)?.1;
-    let v = s.get_option(level, name)?;
+    let f = sock_file(ctx, fd)?;
+    let v = socket_of(&*f.inode)?.get_option(level, name)?;
     let cap: u32 = ctx.mm().read(len_ptr)?;
     let n = v.len().min(cap as usize);
     ctx.mm().copy_to(val, &v[..n])?;
@@ -193,7 +203,7 @@ pub fn sendto(
     addr: u64,
     alen: u64,
 ) -> KResult<u64> {
-    let (f, s) = sock(ctx, fd)?;
+    let f = sock_file(ctx, fd)?;
     let mut data = vec![0u8; len.min(1 << 20) as usize];
     ctx.mm().copy_from(buf, &mut data)?;
     let to = if addr != 0 {
@@ -202,7 +212,8 @@ pub fn sendto(
         None
     };
     let nonblock = f.nonblock() || flags & MSG_DONTWAIT != 0;
-    let r = s.send(&data, to.as_deref(), flags, nonblock, Vec::new());
+    let r = socket_of(&*f.inode)?
+        .sending(|s| s.send(&data, to.as_deref(), flags, nonblock, Vec::new()));
     sigpipe(flags, r).map(|n| n as u64)
 }
 
@@ -215,10 +226,10 @@ pub fn recvfrom(
     addr: u64,
     alen: u64,
 ) -> KResult<u64> {
-    let (f, s) = sock(ctx, fd)?;
+    let f = sock_file(ctx, fd)?;
     let mut data = vec![0u8; len.min(1 << 20) as usize];
     let nonblock = f.nonblock() || flags & MSG_DONTWAIT != 0;
-    let r = s.recv(&mut data, flags, nonblock)?;
+    let r = socket_of(&*f.inode)?.receiving(|s| s.recv(&mut data, flags, nonblock))?;
     ctx.mm().copy_to(buf, &data[..r.len])?;
     if let Some(from) = &r.from {
         write_addr(ctx, addr, alen, from)?;
@@ -257,7 +268,7 @@ fn read_msghdr(ctx: &Ctx, msg: u64) -> KResult<MsgHdr> {
 }
 
 pub fn sendmsg(ctx: &Ctx, fd: i32, msg: u64, flags: u32) -> KResult<u64> {
-    let (f, s) = sock(ctx, fd)?;
+    let f = sock_file(ctx, fd)?;
     let h = read_msghdr(ctx, msg)?;
     let mut data = Vec::new();
     for v in super::fs::iovecs(ctx, h.iov, h.iovlen)? {
@@ -293,7 +304,8 @@ pub fn sendmsg(ctx: &Ctx, fd: i32, msg: u64, flags: u32) -> KResult<u64> {
         None
     };
     let nonblock = f.nonblock() || flags & MSG_DONTWAIT != 0;
-    let r = s.send(&data, to.as_deref(), flags, nonblock, rights);
+    let r =
+        socket_of(&*f.inode)?.sending(|s| s.send(&data, to.as_deref(), flags, nonblock, rights));
     sigpipe(flags, r).map(|n| n as u64)
 }
 
@@ -304,7 +316,7 @@ pub fn recvmsg(ctx: &Ctx, fd: i32, msg: u64, flags: u32) -> KResult<u64> {
     let total: u64 = iovs.iter().map(|v| v.len).sum();
     let mut data = vec![0u8; total.min(1 << 20) as usize];
     let nonblock = f.nonblock() || flags & MSG_DONTWAIT != 0;
-    let r = s.recv(&mut data, flags, nonblock)?;
+    let r = socket_of(&*f.inode)?.receiving(|s| s.recv(&mut data, flags, nonblock))?;
     let mut done = 0;
     for v in &iovs {
         if done >= r.len {

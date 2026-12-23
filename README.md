@@ -17,7 +17,7 @@ SegOS's own (no Wine).
 
 - **Linux programs**: bash, Python, gcc, Firefox and LibreOffice as Ubuntu
   and Mozilla build them, and [Artix Linux's packages](#install-programs-with-pacman):
-  `sudo pacman -S` in the Terminal.
+  `sudo pacman -S` in the Terminal, 32-bit ones too.
 - **Windows programs**: Notepad++, gVim and 7-Zip have been tried.
 - **A full desktop**: files, text editor, image viewer, calculator, system
   monitor, settings, terminal, seven themes, accounts and screen lock.

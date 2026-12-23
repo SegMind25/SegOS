@@ -1,0 +1,8 @@
+pointers of 32 bits
+files: ok
+memory: ok
+threads: ok
+signals: ok
+times: ok
+descriptors: ok
+processes: ok

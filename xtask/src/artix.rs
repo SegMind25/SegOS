@@ -22,7 +22,7 @@ const MIRRORS: [&str; 2] = [
     "https://mirrors.dotsrc.org/artix-linux/repos",
     "https://mirror1.artixlinux.org/repos",
 ];
-const REPOS: [&str; 3] = ["system", "world", "galaxy"];
+const REPOS: [&str; 4] = ["system", "world", "galaxy", "lib32"];
 /// The fingerprints of Artix's master keys: `artix-trusted` in
 /// artix-keyring. When Artix changes them the build stops here, for
 /// somebody to look at the new ones.
@@ -46,7 +46,7 @@ const BASE: &[&str] = &[
     "etmpfiles",
 ];
 /// What the tests install.
-pub const EXTRA: &[&str] = &["htop", "tree"];
+pub const EXTRA: &[&str] = &["htop", "tree", "lib32-glibc"];
 
 fn cache() -> PathBuf {
     root().join("target/cache/artix")

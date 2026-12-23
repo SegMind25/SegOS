@@ -29,6 +29,10 @@ use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 /// One past the highest user address (as Linux: 128 TiB minus a page).
 pub const USER_END: u64 = 0x0000_7fff_ffff_f000;
+/// The same of a 32-bit program, and where its mappings start (below its
+/// stack and room for the stack to be larger).
+pub const USER_END32: u64 = 0xffff_e000;
+const MMAP_END32: u64 = 0xf7f0_0000;
 /// The main thread's stack: the top 8 MiB below `USER_END`.
 pub const STACK_END: u64 = USER_END;
 pub const STACK_SIZE: u64 = 8 << 20;
@@ -134,6 +138,8 @@ pub struct AddressSpace {
     inner: Mutex<Regions>,
     /// Pages mapped since [`AddressSpace::take_new_pages`] was last asked.
     new_pages: AtomicU64,
+    /// Where the search for room for a mapping starts, downwards.
+    top: AtomicU64,
     /// Where `execve` put what `/proc/<pid>/environ` and `auxv` show.
     start: SpinLock<StartInfo>,
 }
@@ -241,6 +247,7 @@ impl AddressSpace {
         Ok(Arc::new(Self {
             pml4,
             new_pages: AtomicU64::new(0),
+            top: AtomicU64::new(MMAP_END),
             start: SpinLock::new(StartInfo::default()),
             inner: Mutex::new(Regions {
                 vmas: BTreeMap::new(),
@@ -351,9 +358,39 @@ impl AddressSpace {
     pub fn map_anywhere(&self, len: u64, prot: u32, kind: Kind) -> KResult<u64> {
         let len = page_up(len);
         let mut r = self.inner.lock();
-        let start = r.find_free(len, MMAP_END).ok_or(Errno::ENOMEM)?;
+        let start = r.find_free(len, self.mmap_top()).ok_or(Errno::ENOMEM)?;
         r.add(start, start + len, prot, kind);
         Ok(start)
+    }
+
+    /// The same where a 32-bit program cannot look.
+    pub fn map_hidden(&self, len: u64) -> KResult<u64> {
+        let mut r = self.inner.lock();
+        let start = r.find_free(len, MMAP_END).ok_or(Errno::ENOMEM)?;
+        r.add(start, start + len, PROT_READ | PROT_WRITE, Kind::Anon);
+        Ok(start)
+    }
+
+    /// The program is a 32-bit one: nothing above 4 GiB.
+    pub fn set_32bit(&self) {
+        self.top.store(MMAP_END32, Ordering::Relaxed);
+    }
+
+    pub fn is_32bit(&self) -> bool {
+        self.mmap_top() == MMAP_END32
+    }
+
+    fn mmap_top(&self) -> u64 {
+        self.top.load(Ordering::Relaxed)
+    }
+
+    /// The end of what the program may use.
+    pub fn user_end(&self) -> u64 {
+        if self.is_32bit() {
+            USER_END32
+        } else {
+            USER_END
+        }
     }
 
     /// A free range of `len` bytes, for a caller no other thread competes
@@ -361,7 +398,7 @@ impl AddressSpace {
     pub fn find_free(&self, len: u64) -> KResult<u64> {
         self.inner
             .lock()
-            .find_free(page_up(len), MMAP_END)
+            .find_free(page_up(len), self.mmap_top())
             .ok_or(Errno::ENOMEM)
     }
 
@@ -423,14 +460,14 @@ impl AddressSpace {
         };
         let new_end = old + new_len;
         // In place, when the region ends here and the pages after are free.
-        if vma.end == old_end && new_end <= USER_END && !r.overlaps(old_end, new_end) {
+        if vma.end == old_end && new_end <= self.user_end() && !r.overlaps(old_end, new_end) {
             r.vmas.get_mut(&vma.start).unwrap().end = new_end;
             return Ok((old, tail_file(old)));
         }
         if !may_move {
             return Err(Errno::ENOMEM);
         }
-        let new = r.find_free(new_len, MMAP_END).ok_or(Errno::ENOMEM)?;
+        let new = r.find_free(new_len, self.mmap_top()).ok_or(Errno::ENOMEM)?;
         let tail = tail_file(new);
         for s in r.isolate(old, old_end) {
             r.vmas.remove(&s);
@@ -594,7 +631,7 @@ impl AddressSpace {
     pub fn brk(&self, new: u64) -> u64 {
         let mut r = self.inner.lock();
         let (start, old) = (r.brk_start, r.brk);
-        if new < start || new > MMAP_END {
+        if new < start || new > self.mmap_top() {
             return old;
         }
         let (old_top, new_top) = (page_up(old), page_up(new));
@@ -731,6 +768,7 @@ impl AddressSpace {
         let child = Arc::new(Self {
             pml4,
             new_pages: AtomicU64::new(0),
+            top: AtomicU64::new(self.mmap_top()),
             start: SpinLock::new(self.start_info()),
             inner: Mutex::new(Regions {
                 vmas: r.vmas.clone(),

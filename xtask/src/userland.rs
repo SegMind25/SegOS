@@ -66,12 +66,21 @@ fn compile(c: &Path, out: &Path) -> Result<(), String> {
 /// ordinary Linux binary, as a Linux user's `rustc` would build it.
 fn compile_rust(rs: &Path, out: &Path) -> Result<(), String> {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
+    // The tests of 32-bit programs say so in their name.
+    let small = rs
+        .file_stem()
+        .is_some_and(|n| n.as_encoded_bytes().ends_with(b"32"));
+    let target = if small {
+        "i686-unknown-linux-musl"
+    } else {
+        "x86_64-unknown-linux-musl"
+    };
     let mut cmd = Command::new(&rustc);
     cmd.args([
         "--edition",
         "2024",
         "--target",
-        "x86_64-unknown-linux-musl",
+        target,
         "-C",
         "opt-level=2",
         "-C",

@@ -358,18 +358,29 @@ pub fn exit_robust_list(mm: &AddressSpace, head: u64, tid: u32) {
         return;
     }
     // struct robust_list_head { next; long futex_offset; list_op_pending; }
-    let Ok(mut entry) = mm.read::<u64>(head) else {
+    // A 32-bit program's has words of 32 bits.
+    let small = mm.is_32bit();
+    let size = if small { 4 } else { 8 };
+    let word = |at: u64| match small {
+        true => mm.read::<i32>(at).map(|v| v as i64),
+        false => mm.read::<i64>(at),
+    };
+    let link = |at: u64| match small {
+        true => mm.read::<u32>(at).map(u64::from),
+        false => mm.read::<u64>(at),
+    };
+    let Ok(mut entry) = link(head) else {
         return;
     };
-    let Ok(offset) = mm.read::<i64>(head + 8) else {
+    let Ok(offset) = word(head + size) else {
         return;
     };
-    let pending = mm.read::<u64>(head + 16).unwrap_or(0) & !1;
+    let pending = link(head + 2 * size).unwrap_or(0) & !1;
     let mut limit = 2048;
     while entry & !1 != head && entry != 0 && limit > 0 {
         let e = entry & !1;
         // Read the next pointer before the futex can be released.
-        let next = mm.read::<u64>(e);
+        let next = link(e);
         if e != pending {
             handle_death(mm, e.wrapping_add(offset as u64), tid, false);
         }

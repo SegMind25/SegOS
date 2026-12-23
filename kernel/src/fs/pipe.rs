@@ -141,6 +141,8 @@ impl PipeEnd {
     pub fn peek(&self, out: &mut [u8], nonblock: bool) -> KResult<usize> {
         let p = &self.pipe;
         loop {
+            // (As in `read_stream`.)
+            let ended = p.writers.load(Ordering::Acquire) == 0;
             {
                 let buf = p.buf.lock();
                 if !buf.is_empty() {
@@ -151,7 +153,7 @@ impl PipeEnd {
                     return Ok(n);
                 }
             }
-            if p.writers.load(Ordering::Acquire) == 0 {
+            if ended {
                 return Ok(0);
             }
             if nonblock {
@@ -282,6 +284,9 @@ impl Inode for PipeEnd {
         }
         let p = &self.pipe;
         loop {
+            // Before the look at the data: a writer may write its last
+            // bytes and close between the two, and they are not to be lost.
+            let ended = p.writers.load(Ordering::Acquire) == 0;
             {
                 let mut buf = p.buf.lock();
                 if !buf.is_empty() {
@@ -294,7 +299,7 @@ impl Inode for PipeEnd {
                     return Ok(n);
                 }
             }
-            if p.writers.load(Ordering::Acquire) == 0 {
+            if ended {
                 return Ok(0);
             }
             if nonblock {
@@ -372,10 +377,12 @@ impl Inode for PipeEnd {
             }
         }
         if self.read {
+            // (First, as in `read_stream`.)
+            let ended = p.writers.load(Ordering::Acquire) == 0;
             if !p.buf.lock().is_empty() {
                 r |= poll::POLLIN;
             }
-            if p.writers.load(Ordering::Acquire) == 0
+            if ended
                 && !(self.early.load(Ordering::Relaxed)
                     && p.writer_opens.load(Ordering::Acquire) == self.other_opens)
             {

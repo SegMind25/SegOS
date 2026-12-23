@@ -550,6 +550,9 @@ impl Socket for UnixSocket {
         })?;
         let peek = flags & MSG_PEEK != 0;
         loop {
+            // Before the look at the data: it may be written, and the other
+            // side closed, between the two, and is not to be lost.
+            let ended = q.eof.load(Ordering::Acquire) || self.shut_rd.load(Ordering::Acquire);
             {
                 let mut msgs = q.msgs.lock();
                 if !msgs.is_empty() {
@@ -615,7 +618,7 @@ impl Socket for UnixSocket {
                     return Ok(out);
                 }
             }
-            if q.eof.load(Ordering::Acquire) || self.shut_rd.load(Ordering::Acquire) {
+            if ended {
                 return Ok(Received::default()); // end of file
             }
             if nonblock {

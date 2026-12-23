@@ -42,6 +42,9 @@ pub struct Task {
     pub(crate) exited: WaitQueue,
     stack: Option<KernelStack>,
     user: Option<Box<UserThread>>,
+    /// When interruptible waits end with EAGAIN (monotonic ns; 0: never),
+    /// see [`wait::with_limit`].
+    pub(crate) wait_limit: AtomicU64,
 }
 
 unsafe impl Send for Task {}
@@ -109,6 +112,7 @@ impl Task {
             exited: WaitQueue::new(),
             stack,
             user,
+            wait_limit: AtomicU64::new(0),
         }
     }
 

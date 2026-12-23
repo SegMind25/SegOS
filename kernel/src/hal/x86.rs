@@ -67,6 +67,8 @@ pub mod msr {
     pub const STAR: u32 = 0xc000_0081;
     /// `syscall` entry point.
     pub const LSTAR: u32 = 0xc000_0082;
+    /// The same for a program in 32-bit mode (AMD only).
+    pub const CSTAR: u32 = 0xc000_0083;
     /// RFLAGS bits cleared on `syscall`.
     pub const FMASK: u32 = 0xc000_0084;
     pub const FS_BASE: u32 = 0xc000_0100;
@@ -293,4 +295,35 @@ pub unsafe fn load_segments(code: u16, data: u16) {
             options(preserves_flags),
         )
     }
+}
+
+/// DS, ES, FS and GS.
+pub fn data_selectors() -> (u16, u16, u16, u16) {
+    let (d, e, f, g): (u16, u16, u16, u16);
+    unsafe {
+        asm!("mov {d:x}, ds", "mov {e:x}, es", "mov {f:x}, fs", "mov {g:x}, gs",
+             d = out(reg) d, e = out(reg) e, f = out(reg) f, g = out(reg) g,
+             options(nomem, nostack, preserves_flags))
+    };
+    (d, e, f, g)
+}
+
+/// Loads them. GS is the user's: its base is the one `swapgs` brings.
+///
+/// # Safety
+/// The selectors must be loadable, and interrupts off.
+pub unsafe fn load_data_selectors(d: u16, e: u16, f: u16, g: u16) {
+    unsafe {
+        asm!("mov ds, {d:x}", "mov es, {e:x}", "mov fs, {f:x}",
+             "swapgs", "mov gs, {g:x}", "swapgs",
+             d = in(reg) d, e = in(reg) e, f = in(reg) f, g = in(reg) g,
+             options(nostack, preserves_flags))
+    }
+}
+
+/// Where this CPU's descriptor table is.
+pub fn sgdt() -> u64 {
+    let mut p = DescriptorPointer { limit: 0, base: 0 };
+    unsafe { asm!("sgdt [{}]", in(reg) &raw mut p, options(nostack, preserves_flags)) };
+    p.base
 }

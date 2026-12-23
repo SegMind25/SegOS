@@ -28,9 +28,11 @@ pub mod ns;
 pub mod ptrace;
 pub mod seccomp;
 pub mod signal;
+pub mod signal32;
 
 use crate::abi::{Errno, KResult};
 use crate::fs::{self, FdTable, File, Inode};
+use crate::hal::gdt::Segments;
 use crate::hal::idt::TrapFrame;
 use crate::hal::percpu::this_cpu;
 use crate::hal::tlb;
@@ -271,6 +273,12 @@ pub struct UserThread {
     pml4: AtomicU64,
     pub fs_base: AtomicU64,
     pub gs_base: AtomicU64,
+    /// The segments of a 32-bit program's thread (0 in 64-bit ones). Only
+    /// the CPU switching the thread, or the thread, touches them.
+    segments: UnsafeCell<Segments>,
+    /// Where its system calls' structures are put in 64-bit shape
+    /// (`syscall/compat.rs`); 0: nowhere yet.
+    pub scratch32: AtomicU64,
     pub clear_child_tid: AtomicU64,
     pub robust_list: AtomicU64,
     pub(crate) sig: signal::ThreadSignals,
@@ -437,9 +445,9 @@ pub fn console_stdio() -> KResult<[Arc<File>; 3]> {
 }
 
 /// A user-mode register frame starting at `rip` with stack `rsp`, every
-/// general register zero.
-pub fn initial_frame(rip: u64, rsp: u64) -> TrapFrame {
-    use crate::hal::gdt::{USER_CODE, USER_DATA};
+/// general register zero; of a 32-bit program if `small`.
+pub fn initial_frame(rip: u64, rsp: u64, small: bool) -> TrapFrame {
+    use crate::hal::gdt::{USER_CODE, USER_CODE32, USER_DATA};
     TrapFrame {
         r15: 0,
         r14: 0,
@@ -459,7 +467,7 @@ pub fn initial_frame(rip: u64, rsp: u64) -> TrapFrame {
         vector: 0,
         error_code: 0,
         rip,
-        cs: USER_CODE as u64,
+        cs: if small { USER_CODE32 } else { USER_CODE } as u64,
         rflags: 0x202,
         rsp,
         ss: USER_DATA as u64,
@@ -588,6 +596,8 @@ fn new_thread(process: Arc<Process>, mm: Arc<AddressSpace>) -> UserThread {
         mm: SpinLock::new(Some(mm)),
         fs_base: AtomicU64::new(0),
         gs_base: AtomicU64::new(0),
+        segments: UnsafeCell::new(Segments::default()),
+        scratch32: AtomicU64::new(0),
         clear_child_tid: AtomicU64::new(0),
         robust_list: AtomicU64::new(0),
         sig: signal::ThreadSignals::default(),
@@ -612,9 +622,32 @@ fn new_thread(process: Arc<Process>, mm: Arc<AddressSpace>) -> UserThread {
     }
 }
 
+impl UserThread {
+    /// The calling thread's segments.
+    pub fn segments_now(&self) -> Segments {
+        x86::without_interrupts(|| {
+            // SAFETY: the thread's own, and it is not switched meanwhile.
+            let s = unsafe { &mut *self.segments.get() };
+            s.read_selectors();
+            *s
+        })
+    }
+
+    /// Gives the calling thread others.
+    pub fn set_segments(&self, s: Segments) {
+        x86::without_interrupts(|| {
+            // SAFETY: as above.
+            unsafe { *self.segments.get() = s };
+            s.load();
+        });
+    }
+}
+
 /// What a new thread inherits from its creator `t`: seccomp filters,
-/// `no_new_privs` and credentials.
+/// `no_new_privs`, credentials, and a 32-bit program's segments.
 fn inherit_restrictions(thread: &UserThread, t: &UserThread) {
+    // SAFETY: `t` is the calling thread and `thread` not started.
+    unsafe { *thread.segments.get() = t.segments_now() };
     thread
         .seccomp_mode
         .store(t.seccomp_mode.load(Ordering::Relaxed), Ordering::Relaxed);
@@ -687,8 +720,11 @@ pub fn spawn(
         crate::tty::console().make_controlling(&process);
     }
     let mm = image.mm.clone();
-    let frame = initial_frame(image.entry, image.rsp);
-    let thread = new_thread(process.clone(), mm);
+    let frame = initial_frame(image.entry, image.rsp, mm.is_32bit());
+    let mut thread = new_thread(process.clone(), mm);
+    if frame.is_32bit() {
+        *thread.segments.get_mut() = Segments::START32;
+    }
     TABLE.lock().insert(pid, process.clone());
     start_thread(&process, thread, frame, |_| ())
 }
@@ -873,7 +909,7 @@ pub fn clone(
 
     let thread = new_thread(child.clone(), mm.clone());
     thread.fs_base.store(
-        if flags & CLONE_SETTLS != 0 {
+        if flags & CLONE_SETTLS != 0 && !frame.is_32bit() {
             tls
         } else {
             t.fs_base.load(Ordering::Relaxed)
@@ -886,6 +922,11 @@ pub fn clone(
     let own_stack = flags & (CLONE_VM | CLONE_VFORK) != CLONE_VM;
     thread.sig.inherit(&t.sig, own_stack);
     inherit_restrictions(&thread, t);
+    if flags & CLONE_SETTLS != 0 && frame.is_32bit() {
+        // SAFETY: the thread has not started.
+        let s = unsafe { &mut *thread.segments.get() };
+        crate::syscall::set_descriptor(&t.mm(), tls, &mut s.tls)?;
+    }
     if flags & CLONE_NEWUSER != 0 {
         // Every capability in the new user namespace.
         *thread.caps.lock() = cred::Caps::full();
@@ -955,7 +996,7 @@ fn clone_thread(
     thread.tid = tid;
     thread.ns_tid = ns_tid;
     thread.fs_base.store(
-        if flags & CLONE_SETTLS != 0 {
+        if flags & CLONE_SETTLS != 0 && !frame.is_32bit() {
             tls
         } else {
             t.fs_base.load(Ordering::Relaxed)
@@ -968,6 +1009,11 @@ fn clone_thread(
     // The signal mask is inherited; the alternate stack is not.
     thread.sig.set_mask(t.sig.mask.load(Ordering::Relaxed));
     inherit_restrictions(&thread, t);
+    if flags & CLONE_SETTLS != 0 && frame.is_32bit() {
+        // SAFETY: the thread has not started.
+        let s = unsafe { &mut *thread.segments.get() };
+        crate::syscall::set_descriptor(&t.mm(), tls, &mut s.tls)?;
+    }
     x86::fxsave(unsafe { &mut *thread.fpu.get() });
     if flags & CLONE_CHILD_CLEARTID != 0 {
         thread.clear_child_tid.store(ctid, Ordering::Relaxed);
@@ -1039,6 +1085,7 @@ fn kill_thread(t: &Arc<Task>) {
 pub fn switch_hook(prev: &Task, next: &Task) {
     if let Some(u) = prev.user() {
         x86::fxsave(unsafe { &mut *u.fpu.get() });
+        unsafe { (*u.segments.get()).read_selectors() };
     }
     let cr3 = x86::read_cr3() & !0xfff;
     match next.user() {
@@ -1049,9 +1096,14 @@ pub fn switch_hook(prev: &Task, next: &Task) {
                 tlb::load(pml4);
             }
             unsafe {
-                x86::wrmsr(x86::msr::FS_BASE, u.fs_base.load(Ordering::Relaxed));
-                // The user's GS base waits in KERNEL_GS_BASE until swapgs.
-                x86::wrmsr(x86::msr::KERNEL_GS_BASE, u.gs_base.load(Ordering::Relaxed));
+                let (fs, gs) = (*u.segments.get()).load();
+                if fs == 0 {
+                    x86::wrmsr(x86::msr::FS_BASE, u.fs_base.load(Ordering::Relaxed));
+                }
+                if gs == 0 {
+                    // The user's GS base waits in KERNEL_GS_BASE until swapgs.
+                    x86::wrmsr(x86::msr::KERNEL_GS_BASE, u.gs_base.load(Ordering::Relaxed));
+                }
             }
             x86::fxrstor(unsafe { &*u.fpu.get() });
         }
@@ -1113,6 +1165,9 @@ fn exit_thread(status: i32) -> ! {
             if ctid != 0 && mm.write(ctid, &0u32).is_ok() {
                 futex::wake_address(mm, ctid, 1);
             }
+        }
+        if let Some(mm) = &mm {
+            crate::syscall::free_scratch(u, mm);
         }
         drop(mm);
         u.release_vfork_parent();
@@ -1434,12 +1489,17 @@ pub fn setsid(me: &Arc<Process>) -> KResult<u32> {
 
 /// Reads a NULL-terminated array of string pointers (argv, envp).
 pub fn read_string_array(mm: &AddressSpace, mut addr: u64) -> KResult<Vec<String>> {
+    let small = mm.is_32bit();
     let mut out = Vec::new();
     if addr == 0 {
         return Ok(out);
     }
     loop {
-        let p: u64 = mm.read(addr)?;
+        let p = if small {
+            mm.read::<u32>(addr)? as u64
+        } else {
+            mm.read::<u64>(addr)?
+        };
         if p == 0 {
             return Ok(out);
         }
@@ -1447,6 +1507,6 @@ pub fn read_string_array(mm: &AddressSpace, mut addr: u64) -> KResult<Vec<String
         if out.len() > 4096 {
             return Err(Errno::E2BIG);
         }
-        addr += 8;
+        addr += if small { 4 } else { 8 };
     }
 }

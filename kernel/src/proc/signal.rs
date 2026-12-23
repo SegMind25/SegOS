@@ -221,14 +221,15 @@ impl SigInfo {
     /// SIGSYS from a seccomp filter's `SECCOMP_RET_TRAP`: the system call
     /// `nr` made at `ip` (the address after the instruction), `data`
     /// from the filter.
-    pub fn seccomp(ip: u64, nr: u64, data: i32) -> Self {
+    pub fn seccomp(ip: u64, nr: u64, data: i32, is_32bit: bool) -> Self {
         const SYS_SECCOMP: i32 = 1;
-        const AUDIT_ARCH_X86_64: u64 = 0xc000_003e;
+        // AUDIT_ARCH_I386 and AUDIT_ARCH_X86_64.
+        let arch: u64 = if is_32bit { 0x4000_0003 } else { 0xc000_003e };
         Self {
             errno: data,
             code: SYS_SECCOMP,
             a: ip,
-            b: (nr & 0xffff_ffff) | AUDIT_ARCH_X86_64 << 32,
+            b: (nr & 0xffff_ffff) | arch << 32,
         }
     }
 
@@ -341,13 +342,13 @@ impl AltStack {
     }
 
     /// As `stack_t`, with the flags a program running at `rsp` sees.
-    fn to_words(self, rsp: u64) -> [u64; 3] {
+    pub(super) fn to_words(self, rsp: u64) -> [u64; 3] {
         let on = if self.holds(rsp) { SS_ONSTACK } else { 0 };
         [self.sp, (self.flags | on) as u64, self.size]
     }
 
     /// Sets it from a `stack_t`, as `sigaltstack` at `rsp`.
-    fn set(&mut self, [sp, flags, size]: [u64; 3], rsp: u64) -> KResult<()> {
+    pub(super) fn set(&mut self, [sp, flags, size]: [u64; 3], rsp: u64) -> KResult<()> {
         if self.holds(rsp) {
             return Err(Errno::EPERM);
         }
@@ -575,7 +576,7 @@ const EFLAGS_DF: u64 = 1 << 10;
 const EFLAGS_TF: u64 = 1 << 8;
 /// RFLAGS bits a program may change through its signal frame (Linux's
 /// FIX_EFLAGS: CF PF AF ZF SF TF DF OF AC RF).
-const FIX_EFLAGS: u64 = 0x50dd5;
+pub(super) const FIX_EFLAGS: u64 = 0x50dd5;
 const SS_ONSTACK: u32 = 1;
 const SS_DISABLE: u32 = 2;
 const SS_AUTODISARM: u32 = 1 << 31;
@@ -626,9 +627,24 @@ fn setup_frame(
     let mut sp =
         if act.flags & SA_ONSTACK != 0 && alt.flags & SS_DISABLE == 0 && !alt.holds(frame.rsp) {
             alt.sp + alt.size
+        } else if frame.is_32bit() {
+            frame.rsp
         } else {
             frame.rsp - 128 // the red zone below rsp belongs to the interrupted code
         };
+    let old_mask = if u.sig.has_saved.swap(false, Ordering::Relaxed) {
+        u.sig.saved_mask.load(Ordering::Relaxed)
+    } else {
+        u.sig.mask.load(Ordering::Relaxed)
+    };
+    if frame.is_32bit() {
+        super::signal32::setup(u, frame, sig, info, act, &alt, old_mask, sp)?;
+        if alt.flags & SS_AUTODISARM != 0 {
+            *u.sig.altstack.lock() = AltStack::NONE;
+        }
+        entered(u, frame, sig, act);
+        return Ok(());
+    }
     // FPU state (the thread's registers are live in the CPU).
     let mut fx = FxArea::initial();
     x86::fxsave(&mut fx);
@@ -638,11 +654,6 @@ fn setup_frame(
     // The frame: at handler entry, rsp + 8 is 16-byte aligned, as if the
     // handler had been called.
     sp = ((sp - FRAME_SIZE) & !15) - 8;
-    let old_mask = if u.sig.has_saved.swap(false, Ordering::Relaxed) {
-        u.sig.saved_mask.load(Ordering::Relaxed)
-    } else {
-        u.sig.mask.load(Ordering::Relaxed)
-    };
     let mut bytes = Vec::with_capacity(FRAME_SIZE as usize);
     bytes.extend_from_slice(&act.restorer.to_le_bytes());
     bytes.extend_from_slice(&0u64.to_le_bytes()); // uc_flags
@@ -665,6 +676,12 @@ fn setup_frame(
     frame.rsi = sp + 8 + UC_SIZE;
     frame.rdx = sp + 8;
     frame.rax = 0;
+    entered(u, frame, sig, act);
+    Ok(())
+}
+
+/// The rest of what changes when a handler starts.
+fn entered(u: &UserThread, frame: &mut TrapFrame, sig: i32, act: &SigAction) {
     frame.rflags &= !(EFLAGS_DF | EFLAGS_TF);
     let mut mask = u.sig.mask.load(Ordering::Relaxed) | act.mask;
     if act.flags & SA_NODEFER == 0 {
@@ -674,7 +691,21 @@ fn setup_frame(
     if act.flags & SA_RESETHAND != 0 {
         u.process.sigactions.lock()[sig as usize - 1].handler = SIG_DFL;
     }
-    Ok(())
+}
+
+/// `rt_sigreturn` and the older `sigreturn` of a 32-bit program.
+pub fn sigreturn32(u: &UserThread, frame: &mut TrapFrame, rt: bool) -> KResult<u64> {
+    let mask = super::signal32::restore(u, frame, rt)?;
+    u.sig.set_mask(mask);
+    Ok(frame.rax)
+}
+
+/// Loads FPU state that a program could have changed.
+pub(super) fn load_fpu(fx: &mut FxArea) {
+    // A reserved MXCSR bit would make fxrstor fault in the kernel.
+    let mxcsr = u32::from_le_bytes(fx.0[24..28].try_into().unwrap()) & x86::mxcsr_mask();
+    fx.0[24..28].copy_from_slice(&mxcsr.to_le_bytes());
+    x86::fxrstor(fx);
 }
 
 /// `rt_sigreturn`: restores what `setup_frame` saved. Returns the restored
@@ -717,10 +748,7 @@ pub fn sigreturn(u: &UserThread, frame: &mut TrapFrame) -> KResult<u64> {
     if fpstate != 0 {
         let mut fx = FxArea::initial();
         mm.copy_from(fpstate, &mut fx.0)?;
-        // A reserved MXCSR bit would make fxrstor fault in the kernel.
-        let mxcsr = u32::from_le_bytes(fx.0[24..28].try_into().unwrap()) & x86::mxcsr_mask();
-        fx.0[24..28].copy_from_slice(&mxcsr.to_le_bytes());
-        x86::fxrstor(&fx);
+        load_fpu(&mut fx);
     }
     Ok(frame.rax)
 }

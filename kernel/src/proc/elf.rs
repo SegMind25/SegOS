@@ -24,10 +24,13 @@ const PF_W: u32 = 2;
 const PF_R: u32 = 4;
 const ET_EXEC: u16 = 2;
 const ET_DYN: u16 = 3;
+const EM_386: u16 = 3;
 const EM_X86_64: u16 = 62;
 /// Where Linux puts a position-independent executable (2/3 of the
 /// 47-bit user space, page aligned).
 const PIE_BASE: u64 = 0x5555_5555_4000;
+/// The same for a 32-bit one.
+const PIE_BASE32: u64 = 0x5655_5000;
 
 /// What the loader learned, for the auxiliary vector and `brk`.
 pub struct Image {
@@ -102,7 +105,7 @@ fn map_segments(
         }
         let start = p.vaddr.checked_add(bias).ok_or(Errno::ENOEXEC)?;
         let seg_end = start.checked_add(p.memsz).ok_or(Errno::ENOEXEC)?;
-        if seg_end > vm::MMAP_END || start < PAGE_SIZE {
+        if seg_end > vm::MMAP_END.min(mm.user_end()) || start < PAGE_SIZE {
             return Err(Errno::ENOEXEC);
         }
         let mut ps = page_down(start);
@@ -164,7 +167,7 @@ fn map_segments(
 /// returns its load address and entry point.
 pub fn load_interp(mm: &AddressSpace, file: &Arc<dyn Inode>, path: &str) -> KResult<(u64, u64)> {
     let parsed = parse(file)?;
-    if parsed.ty != ET_DYN {
+    if parsed.ty != ET_DYN || parsed.is_32bit != mm.is_32bit() {
         return Err(Errno::ELIBBAD);
     }
     let span = parsed
@@ -183,12 +186,20 @@ pub fn load_interp(mm: &AddressSpace, file: &Arc<dyn Inode>, path: &str) -> KRes
 /// The ELF header fields and program headers of `file`.
 fn parse(inode: &Arc<dyn Inode>) -> KResult<Parsed> {
     let file = &read_some(inode, 0, 64)?[..];
-    if file.len() < 64 || &file[..4] != b"\x7fELF" {
+    if file.len() < 52 || &file[..4] != b"\x7fELF" {
         return Err(Errno::ENOEXEC);
     }
-    // 64-bit, little-endian, version 1, x86-64.
-    if file[4] != 2 || file[5] != 1 || file[6] != 1 || u16_at(file, 18)? != EM_X86_64 {
+    // Little-endian, version 1; 64-bit x86-64 or 32-bit x86.
+    let is_32bit = match (file[4], u16_at(file, 18)?) {
+        (2, EM_X86_64) => false,
+        (1, EM_386) => true,
+        _ => return Err(Errno::ENOEXEC),
+    };
+    if file[5] != 1 || file[6] != 1 {
         return Err(Errno::ENOEXEC);
+    }
+    if is_32bit {
+        return parse32(inode, file);
     }
     let ty = u16_at(file, 16)?;
     let entry = u64_at(file, 24)?;
@@ -218,10 +229,46 @@ fn parse(inode: &Arc<dyn Inode>) -> KResult<Parsed> {
         phentsize,
         phnum,
         phdrs,
+        is_32bit,
+    })
+}
+
+/// The rest of [`parse`] for a 32-bit file.
+fn parse32(inode: &Arc<dyn Inode>, file: &[u8]) -> KResult<Parsed> {
+    let word = |b: &[u8], o| u32_at(b, o).map(u64::from);
+    let phoff = word(file, 28)?;
+    let phentsize = u16_at(file, 42)? as usize;
+    let phnum = u16_at(file, 44)? as usize;
+    if phentsize < 32 || phnum == 0 || phnum > 128 {
+        return Err(Errno::ENOEXEC);
+    }
+    let table = &read_some(inode, phoff, phnum * phentsize)?[..];
+    let phdrs = (0..phnum)
+        .map(|i| {
+            let o = i * phentsize;
+            Ok(Phdr {
+                ty: u32_at(table, o)?,
+                offset: word(table, o + 4)?,
+                vaddr: word(table, o + 8)?,
+                filesz: word(table, o + 16)?,
+                memsz: word(table, o + 20)?,
+                flags: u32_at(table, o + 24)?,
+            })
+        })
+        .collect::<KResult<Vec<_>>>()?;
+    Ok(Parsed {
+        ty: u16_at(file, 16)?,
+        entry: word(file, 24)?,
+        phoff,
+        phentsize,
+        phnum,
+        phdrs,
+        is_32bit: true,
     })
 }
 
 struct Parsed {
+    is_32bit: bool,
     ty: u16,
     entry: u64,
     phoff: u64,
@@ -240,9 +287,14 @@ pub fn load(mm: &AddressSpace, file: &Arc<dyn Inode>, path: &str) -> KResult<Ima
         phentsize,
         phnum,
         phdrs,
+        is_32bit,
     } = parse(file)?;
+    if is_32bit {
+        mm.set_32bit();
+    }
     let bias = match ty {
         ET_EXEC => 0,
+        ET_DYN if is_32bit => PIE_BASE32,
         ET_DYN => PIE_BASE,
         _ => return Err(Errno::ENOEXEC),
     };
@@ -320,7 +372,7 @@ pub fn build_stack(
     ids: [u32; 4],
     secure: bool,
 ) -> KResult<u64> {
-    let bottom = vm::STACK_END - vm::STACK_SIZE;
+    let bottom = mm.user_end() - vm::STACK_SIZE;
     mm.map(
         bottom,
         vm::STACK_SIZE,
@@ -329,7 +381,7 @@ pub fn build_stack(
         false,
     )?;
 
-    let mut sp = vm::STACK_END;
+    let mut sp = mm.user_end();
     let push_bytes = |bytes: &[u8], sp: &mut u64| -> KResult<u64> {
         *sp -= bytes.len() as u64;
         mm.copy_to(*sp, bytes)?;
@@ -355,7 +407,8 @@ pub fn build_stack(
         arg_ptrs.push(cstr(a, &mut sp)?);
     }
     arg_ptrs.reverse();
-    let platform = cstr("x86_64", &mut sp)?;
+    let small = mm.is_32bit();
+    let platform = cstr(if small { "i686" } else { "x86_64" }, &mut sp)?;
     let mut random = [0u8; 16];
     crate::random::fill(&mut random);
     sp &= !15;
@@ -365,7 +418,11 @@ pub fn build_stack(
 
     let hwcap = crate::hal::x86::cpuid(1, 0).3 as u64;
     // (Without one, 0: libraries then make system calls.)
-    let vdso = crate::vdso::map(mm).unwrap_or(0);
+    let vdso = if small {
+        0
+    } else {
+        crate::vdso::map(mm).unwrap_or(0)
+    };
     let auxv: [(u64, u64); 20] = [
         (AT_SYSINFO_EHDR, vdso),
         (AT_PHDR, image.phdr),
@@ -394,22 +451,28 @@ pub fn build_stack(
     words.push(0);
     words.extend(&env_ptrs);
     words.push(0);
-    for (k, v) in auxv {
+    // A 32-bit C library takes one at 0 for one.
+    let auxv = &auxv[(vdso == 0) as usize..];
+    for &(k, v) in auxv {
         words.push(k);
         words.push(v);
     }
     // rsp must be 16-byte aligned with argc at [rsp].
-    sp &= !15;
-    if words.len() % 2 == 1 {
-        sp -= 8;
-    }
-    sp -= words.len() as u64 * 8;
-    let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+    let size = if small { 4 } else { 8 };
+    sp = (sp - words.len() as u64 * size) & !15;
+    let bytes: Vec<u8> = if small {
+        words
+            .iter()
+            .flat_map(|&w| (w as u32).to_le_bytes())
+            .collect()
+    } else {
+        words.iter().flat_map(|w| w.to_le_bytes()).collect()
+    };
     mm.copy_to(sp, &bytes)?;
     let end = sp + bytes.len() as u64;
     mm.set_start_info(vm::StartInfo {
         environ: env_ptrs.first().copied().unwrap_or(execfn)..execfn,
-        auxv: end - auxv.len() as u64 * 16..end,
+        auxv: end - auxv.len() as u64 * 2 * size..end,
     });
     if sp < bottom + PAGE_SIZE {
         return Err(Errno::E2BIG);

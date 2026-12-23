@@ -104,6 +104,8 @@ pub mod vector {
     pub const DOUBLE_FAULT: u64 = 8;
     pub const GENERAL_PROTECTION: u64 = 13;
     pub const PAGE_FAULT: u64 = 14;
+    /// `int 0x80`: 32-bit programs' system calls.
+    pub const SYSCALL32: u64 = 0x80;
 }
 
 const EXCEPTION_NAMES: [&str; 32] = [
@@ -196,8 +198,9 @@ pub fn init() {
             } else {
                 0
             };
-            // int3 and into may be used by programs (debuggers, asserts).
-            let user = vector == 3 || vector == 4;
+            // int3 and into may be used by programs (debuggers, asserts),
+            // and `int 0x80` is a system call.
+            let user = vector == 3 || vector == 4 || vector as u64 == vector::SYSCALL32;
             idt.0[vector] = Gate::interrupt(handler, ist, user);
         }
         idt
@@ -210,6 +213,10 @@ pub fn init() {
 }
 
 impl TrapFrame {
+    /// Whether a 32-bit program was running.
+    pub fn is_32bit(&self) -> bool {
+        self.cs == super::gdt::USER_CODE32 as u64
+    }
     /// Whether the trap came from user mode.
     pub fn came_from_user(&self) -> bool {
         self.cs & 3 == 3
@@ -222,6 +229,13 @@ pub fn exception_name(vector: u64) -> &'static str {
 
 #[unsafe(no_mangle)]
 extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
+    if frame.vector == vector::SYSCALL32 && frame.came_from_user() {
+        if frame.is_32bit() {
+            return crate::syscall::from_32bit(frame);
+        }
+        // Not for 64-bit code: its pointers would be cut in half.
+        frame.vector = vector::GENERAL_PROTECTION;
+    }
     if frame.came_from_user() && frame.vector < 32 {
         // A user program's fault: its business, not a kernel bug.
         crate::proc::faults::user_exception(frame);

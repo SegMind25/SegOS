@@ -80,7 +80,7 @@ pub fn mmap(
         // A hint is used if that range is free.
         let hint = addr & !(PAGE_SIZE - 1);
         if hint >= MMAP_MIN
-            && hint.checked_add(len).is_some_and(|e| e <= USER_END)
+            && hint.checked_add(len).is_some_and(|e| e <= mm.user_end())
             && mm.map(hint, len, prot, Kind::Anon, false).is_ok()
         {
             return fill(ctx, hint, len, file.as_deref(), off);

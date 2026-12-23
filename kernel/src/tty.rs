@@ -486,6 +486,7 @@ impl Tty {
             .then(|| crate::time::monotonic_ns() + vtime as u64 * 100_000_000);
         let _timer = deadline.map(crate::time::wake_at);
         loop {
+            let hung_up = self.hung_up(); // (first, as in `master_read`)
             {
                 let mut i = self.input.lock();
                 if let Some(line) = i.lines.front_mut() {
@@ -509,7 +510,7 @@ impl Tty {
                     return Ok(n);
                 }
             }
-            if self.hung_up() {
+            if hung_up {
                 return Ok(0);
             }
             if nonblock {
@@ -583,6 +584,9 @@ impl Tty {
     pub fn master_read(&self, buf: &mut [u8], nonblock: bool) -> KResult<usize> {
         let p = self.pty.as_ref().ok_or(Errno::EIO)?;
         loop {
+            // Before the look at the data: it may be written, and the other
+            // side closed, between the two, and is not to be lost.
+            let ended = p.slaves_gone();
             {
                 let mut out = p.out.lock();
                 if !out.is_empty() {
@@ -596,7 +600,7 @@ impl Tty {
                     return Ok(n);
                 }
             }
-            if p.slaves_gone() {
+            if ended {
                 return Err(Errno::EIO);
             }
             if nonblock {
@@ -616,10 +620,11 @@ impl Tty {
     pub fn master_poll(&self) -> u16 {
         let Some(p) = &self.pty else { return 0 };
         let mut ev = poll::POLLOUT;
+        let ended = p.slaves_gone(); // (first, as in `master_read`)
         if !p.out.lock().is_empty() {
             ev |= poll::POLLIN;
         }
-        if p.slaves_gone() {
+        if ended {
             ev |= poll::POLLHUP;
         }
         ev

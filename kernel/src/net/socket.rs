@@ -18,8 +18,10 @@
 use crate::abi::{Errno, KResult};
 use crate::fs::{File, FileType, Inode};
 use crate::sync::SpinLock;
+use crate::task::wait::with_limit;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
+use core::sync::atomic::{AtomicU64, Ordering};
 
 /// Address families (`sys/socket.h`).
 pub const AF_UNIX: u16 = 1;
@@ -129,6 +131,8 @@ pub struct SocketFile {
     pub sock: Arc<dyn Socket>,
     ino: u64,
     owner: SpinLock<(u32, u32)>,
+    /// SO_RCVTIMEO and SO_SNDTIMEO in ns, 0 for none.
+    limits: [AtomicU64; 2],
 }
 
 impl SocketFile {
@@ -137,7 +141,59 @@ impl SocketFile {
             sock,
             ino: crate::fs::new_ino(),
             owner: SpinLock::new(crate::fs::perm::fs_ids()),
+            limits: [const { AtomicU64::new(0) }; 2],
         })
+    }
+
+    /// Which of the time limits an option names.
+    fn limit(&self, level: u32, name: u32) -> Option<&AtomicU64> {
+        match (level, name) {
+            // The second names are those with 64-bit times everywhere.
+            (SOL_SOCKET, 20 | 66) => Some(&self.limits[0]),
+            (SOL_SOCKET, 21 | 67) => Some(&self.limits[1]),
+            _ => None,
+        }
+    }
+
+    pub fn set_option(&self, level: u32, name: u32, value: &[u8]) -> KResult<()> {
+        let Some(limit) = self.limit(level, name) else {
+            return self.sock.set_option(level, name, value);
+        };
+        let long = |i: usize| {
+            let b = value.get(i..i + 8).ok_or(Errno::EINVAL)?;
+            Ok(i64::from_le_bytes(b.try_into().unwrap()))
+        };
+        let (secs, micros) = (long(0)?, long(8)?);
+        if !(0..1_000_000).contains(&micros) {
+            return Err(Errno::EDOM);
+        }
+        let ns = (secs.max(0) as u64)
+            .saturating_mul(1_000_000_000)
+            .saturating_add(micros as u64 * 1000);
+        // (A negative time passes at once.)
+        limit.store(if secs < 0 { 1 } else { ns }, Ordering::Relaxed);
+        Ok(())
+    }
+
+    pub fn get_option(&self, level: u32, name: u32) -> KResult<Vec<u8>> {
+        let Some(limit) = self.limit(level, name) else {
+            return self.sock.get_option(level, name);
+        };
+        let ns = limit.load(Ordering::Relaxed);
+        let time = [ns / 1_000_000_000, ns % 1_000_000_000 / 1000];
+        Ok(time.iter().flat_map(|v| v.to_le_bytes()).collect())
+    }
+
+    /// Runs what may wait for data (or a connection) within SO_RCVTIMEO.
+    pub fn receiving<T>(&self, f: impl FnOnce(&dyn Socket) -> KResult<T>) -> KResult<T> {
+        let limit = self.limits[0].load(Ordering::Relaxed);
+        with_limit(limit, || f(&*self.sock))
+    }
+
+    /// Runs what may wait for room (or to connect) within SO_SNDTIMEO.
+    pub fn sending<T>(&self, f: impl FnOnce(&dyn Socket) -> KResult<T>) -> KResult<T> {
+        let limit = self.limits[1].load(Ordering::Relaxed);
+        with_limit(limit, || f(&*self.sock))
     }
 }
 
@@ -171,10 +227,10 @@ impl Inode for SocketFile {
         false
     }
     fn read_stream(&self, buf: &mut [u8], nonblock: bool) -> KResult<usize> {
-        self.sock.recv(buf, 0, nonblock).map(|r| r.len)
+        self.receiving(|s| s.recv(buf, 0, nonblock)).map(|r| r.len)
     }
     fn write_stream(&self, data: &[u8], nonblock: bool) -> KResult<usize> {
-        self.sock.send(data, None, 0, nonblock, Vec::new())
+        self.sending(|s| s.send(data, None, 0, nonblock, Vec::new()))
     }
     fn poll(&self) -> u16 {
         self.sock.poll()
@@ -207,11 +263,10 @@ impl Inode for SocketFile {
 }
 
 /// The socket behind a descriptor's inode (ENOTSOCK otherwise).
-pub fn socket_of(inode: &Arc<dyn Inode>) -> KResult<Arc<dyn Socket>> {
+pub fn socket_of(inode: &dyn Inode) -> KResult<&SocketFile> {
     inode
         .as_any()
         .and_then(|a| a.downcast_ref::<SocketFile>())
-        .map(|s| s.sock.clone())
         .ok_or(Errno::ENOTSOCK)
 }
 

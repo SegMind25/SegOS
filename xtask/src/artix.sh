@@ -27,7 +27,7 @@ Architecture = x86_64
 SigLevel = Required DatabaseOptional
 DisableSandbox
 NoExtract = $skip
-$(for r in system world galaxy; do printf '[%s]\nServer = file:///repo/%s/os/x86_64\n' $r $r; done)
+$(for r in system world galaxy lib32; do printf '[%s]\nServer = file:///repo/%s/os/x86_64\n' $r $r; done)
 END
 mkdir -p "$boot/new/var/lib/pacman" "$boot/packages"
 in_boot pacman -r /new --config /etc/segos-build.conf --gpgdir /etc/pacman.d/gnupg \
@@ -38,6 +38,9 @@ in_boot pacman -r /new --config /etc/segos-build.conf -Qq > "$new/usr/share/sego
 sed -i "s|^#NoExtract.*|# No manuals and translations, to stay small: delete this for them.\nNoExtract = $skip|" \
 	"$new/etc/pacman.conf"
 grep -q '^NoExtract' "$new/etc/pacman.conf"
+# 32-bit programs too.
+sed -i '/^#\[lib32\]$/,/^#Include/s/^#//' "$new/etc/pacman.conf"
+grep -q '^\[lib32\]' "$new/etc/pacman.conf"
 umount "$new/proc" "$new/tmp"
 umount -l "$new/dev"
 rm -rf "$new/var/lib/pacman/sync" "$new/etc/pacman.d/gnupg" "$new/var/log/pacman.log" \

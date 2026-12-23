@@ -5,7 +5,7 @@
 //! console, and on the login screen, which starts their desktop. Then the
 //! same next to another system (`next_to_windows`).
 
-use crate::{Opts, gpt, nettest, qemu_base, qemu_with, release, root, status};
+use crate::{Opts, artix, gpt, nettest, qemu_base, qemu_with, release, root, status};
 use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::Path;
@@ -286,18 +286,23 @@ fn packages(m: &mut Machine, sudo: &str) -> Result<(), String> {
         60,
     )?;
     m.run(
-        &format!("{sudo} pacman -S --noconfirm htop tree; echo PACMAN-$?"),
+        &format!(
+            "{sudo} pacman -S --noconfirm {}; echo PACMAN-$?",
+            artix::EXTRA.join(" ")
+        ),
         "PACMAN-0",
         900,
     )?;
     m.run(
-        "htop --version | sed 's/ .*/-IS-THERE/'; tree --noreport ~ | head -n 1; pacman -Q tree | wc -l; grep ^Htop /usr/local/artix/apps; echo RAN-$?",
+        "htop --version | sed 's/ .*/-IS-THERE/'; tree --noreport ~ | head -n 1; artix /usr/lib32/libc.so.6 | head -n 1; pacman -Q tree | wc -l; grep ^Htop /usr/local/artix/apps; echo RAN-$?",
         "\nRAN-0",
         60,
     )
     .and_then(|said| {
         let home = said.contains("/root") || said.contains("/home/user");
-        match home && said.contains("htop-IS-THERE") {
+        // (Run as a program, the 32-bit C library says its version.)
+        let small = said.contains("GNU C Library");
+        match home && small && said.contains("htop-IS-THERE") {
             true => Ok(()),
             false => Err(format!("the installed programs do not run:\n{said}")),
         }

@@ -8,6 +8,7 @@
 use super::{Process, UserThread, cred, elf, initial_frame, signal};
 use crate::abi::{Errno, KResult};
 use crate::fs::{self, FileType, Inode};
+use crate::hal::gdt::Segments;
 use crate::hal::idt::TrapFrame;
 use crate::hal::x86;
 use crate::mm::vm::AddressSpace;
@@ -282,10 +283,18 @@ pub fn execve(
         x86::wrmsr(x86::msr::KERNEL_GS_BASE, 0);
     });
     t.reset_fpu();
+    let small = img.mm.is_32bit();
+    t.set_segments(if small {
+        Segments::START32
+    } else {
+        Segments::default()
+    });
+    t.scratch32.store(0, Ordering::Relaxed);
+    t.robust_list.store(0, Ordering::Relaxed);
     *t.caps.lock() = img.caps;
     *t.creds.lock() = img.creds.clone();
     set_identity(&t.process, &img);
     t.release_vfork_parent();
-    *frame = initial_frame(img.entry, img.rsp);
+    *frame = initial_frame(img.entry, img.rsp, small);
     Ok(())
 }

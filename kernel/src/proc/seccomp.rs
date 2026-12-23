@@ -52,6 +52,7 @@ const MAX_INSNS_PER_PATH: usize = 32768;
 /// `sizeof(struct seccomp_data)`.
 const DATA_SIZE: u32 = 64;
 const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
+const AUDIT_ARCH_I386: u32 = 0x4000_0003;
 
 /// One installed program, and the filters installed before it.
 pub struct Filter {
@@ -248,10 +249,20 @@ pub enum Verdict {
 
 /// Runs `filter` (and those before it) for system call `nr` with `args`,
 /// made at `ip`.
-pub fn evaluate(filter: &Arc<Filter>, nr: u64, args: &[u64; 6], ip: u64) -> Verdict {
+pub fn evaluate(
+    filter: &Arc<Filter>,
+    nr: u64,
+    args: &[u64; 6],
+    ip: u64,
+    is_32bit: bool,
+) -> Verdict {
     let mut data = [0u32; 16];
     data[0] = nr as u32;
-    data[1] = AUDIT_ARCH_X86_64;
+    data[1] = if is_32bit {
+        AUDIT_ARCH_I386
+    } else {
+        AUDIT_ARCH_X86_64
+    };
     data[2] = ip as u32;
     data[3] = (ip >> 32) as u32;
     for (n, &arg) in args.iter().enumerate() {
@@ -289,7 +300,10 @@ pub fn evaluate(filter: &Arc<Filter>, nr: u64, args: &[u64; 6], ip: u64) -> Verd
 }
 
 /// Strict mode: read, write, exit, rt_sigreturn.
-pub fn strict_allows(nr: u64) -> bool {
+pub fn strict_allows(nr: u64, is_32bit: bool) -> bool {
+    if is_32bit {
+        return matches!(nr, 1 | 3 | 4 | 119 | 173);
+    }
     matches!(nr, 0 | 1 | 15 | 60)
 }
 

@@ -5,6 +5,7 @@
 //! in RAX, exactly as on Linux. An unknown call returns `ENOSYS` and is
 //! logged once per number: that log is the to-do list.
 
+mod compat;
 mod event;
 mod fs;
 mod info;
@@ -14,6 +15,8 @@ mod net;
 mod process;
 mod timer;
 pub(crate) mod uring;
+
+pub use compat::{free_scratch, set_descriptor};
 
 use crate::abi::{AT_FDCWD, AT_REMOVEDIR, AT_SYMLINK_NOFOLLOW, Errno, KResult};
 use crate::hal::idt::TrapFrame;
@@ -49,6 +52,27 @@ const SYS_RT_SIGRETURN: u64 = 15;
 /// Called by the `syscall` entry (hal::syscall) with interrupts off.
 #[unsafe(no_mangle)]
 extern "C" fn syscall_dispatch(frame: &mut TrapFrame) {
+    enter(frame, false);
+}
+
+/// `int 0x80`: a 32-bit program's system call, by i386's numbers
+/// (`compat.rs`). Interrupts are off.
+pub fn from_32bit(frame: &mut TrapFrame) {
+    for r in [
+        &mut frame.rax,
+        &mut frame.rbx,
+        &mut frame.rcx,
+        &mut frame.rdx,
+        &mut frame.rsi,
+        &mut frame.rdi,
+        &mut frame.rbp,
+    ] {
+        *r &= 0xffff_ffff;
+    }
+    enter(frame, true);
+}
+
+fn enter(frame: &mut TrapFrame, small: bool) {
     x86::enable_interrupts();
     let mut nr = frame.rax;
     let traced = {
@@ -65,9 +89,15 @@ extern "C" fn syscall_dispatch(frame: &mut TrapFrame) {
         }
         traced
     };
-    let a = [
-        frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9,
-    ];
+    let a = if small {
+        [
+            frame.rbx, frame.rcx, frame.rdx, frame.rsi, frame.rdi, frame.rbp,
+        ]
+    } else {
+        [
+            frame.rdi, frame.rsi, frame.rdx, frame.r10, frame.r8, frame.r9,
+        ]
+    };
     let result = if traced && nr == u64::MAX {
         Ok(frame.rax)
     } else {
@@ -75,21 +105,24 @@ extern "C" fn syscall_dispatch(frame: &mut TrapFrame) {
         let mm = task.user().unwrap().mm();
         let ctx = Ctx { task, mm };
         let r = match filter(&ctx, frame, nr, a) {
+            None if small => compat::dispatch(&ctx, frame, nr, a),
             None => dispatch(&ctx, frame, nr, a),
             Some(r) => r,
         };
-        trace(&ctx, nr, a, &r);
-        crate::gaps::check(nr, a, &r, || {
-            let p = ctx.process();
-            alloc::format!("{}[{}]", p.name.lock().as_str(), p.pid)
-        });
+        trace(&ctx, nr, a, &r, small);
+        if !small {
+            crate::gaps::check(nr, a, &r, || {
+                let p = ctx.process();
+                alloc::format!("{}[{}]", p.name.lock().as_str(), p.pid)
+            });
+        }
         r
     };
     frame.rax = match result {
         Ok(v) => v,
         Err(e) => (-(e.0 as i64)) as u64,
     };
-    if traced || nr == 59 {
+    if traced || nr == if small { compat::EXECVE } else { 59 } {
         // Syscall-exit stop (also after an execve that PTRACE_SYSCALL
         // asked for before it).
         let task = crate::task::current();
@@ -108,7 +141,11 @@ extern "C" fn syscall_dispatch(frame: &mut TrapFrame) {
     }
     crate::power::on_return_to_user();
     crate::fs::cgroup::on_return_to_user();
-    let restartable = (nr != SYS_RT_SIGRETURN).then_some(nr);
+    let returns = match small {
+        true => compat::is_sigreturn(nr),
+        false => nr == SYS_RT_SIGRETURN,
+    };
+    let restartable = (!returns).then_some(nr);
     crate::proc::signal::on_return_to_user(frame, restartable);
     x86::disable_interrupts();
 }
@@ -120,14 +157,14 @@ fn filter(ctx: &Ctx, frame: &TrapFrame, nr: u64, a: [u64; 6]) -> Option<KResult<
     let t = ctx.thread();
     let verdict = match t.seccomp_mode.load(Ordering::Relaxed) {
         seccomp::MODE_DISABLED => return None,
-        seccomp::MODE_STRICT if seccomp::strict_allows(nr) => return None,
+        seccomp::MODE_STRICT if seccomp::strict_allows(nr, frame.is_32bit()) => return None,
         seccomp::MODE_STRICT => {
             t.request_exit(crate::proc::signo::SIGKILL);
             return Some(Err(Errno::EPERM));
         }
         _ => {
             let f = t.seccomp.lock().clone()?;
-            seccomp::evaluate(&f, nr, &a, frame.rip)
+            seccomp::evaluate(&f, nr, &a, frame.rip, frame.is_32bit())
         }
     };
     match verdict {
@@ -138,7 +175,7 @@ fn filter(ctx: &Ctx, frame: &TrapFrame, nr: u64, a: [u64; 6]) -> Option<KResult<
             crate::proc::signal::force(
                 t,
                 crate::proc::signo::SIGSYS,
-                crate::proc::signal::SigInfo::seccomp(frame.rip, nr, data as i32),
+                crate::proc::signal::SigInfo::seccomp(frame.rip, nr, data as i32, frame.is_32bit()),
             );
             Some(Ok(nr))
         }
@@ -155,9 +192,9 @@ fn filter(ctx: &Ctx, frame: &TrapFrame, nr: u64, a: [u64; 6]) -> Option<KResult<
 }
 
 /// `SEGOS_STRACE`: logs the call if the process asked for it.
-fn trace(ctx: &Ctx, nr: u64, a: [u64; 6], r: &KResult<u64>) {
+fn trace(ctx: &Ctx, nr: u64, a: [u64; 6], r: &KResult<u64>, small: bool) {
     let level = ctx.process().trace.load(Ordering::Relaxed);
-    if level == 0 || (level == 1 && r.is_ok()) || nr == SYS_RT_SIGRETURN {
+    if level == 0 || (level == 1 && r.is_ok()) || (nr == SYS_RT_SIGRETURN && !small) {
         return;
     }
     let p = ctx.process();
@@ -166,6 +203,9 @@ fn trace(ctx: &Ctx, nr: u64, a: [u64; 6], r: &KResult<u64>) {
         Err(e) => alloc::format!("-{}", e.0),
     };
     let path_at = match nr {
+        5 | 10 | 11 | 33 | 85 | 195 | 196 if small => Some(a[0]),
+        295 | 300 | 305 | 307 | 383 if small => Some(a[1]),
+        _ if small => None,
         2 | 4 | 6 | 21 | 59 | 80 | 83 | 84 | 87 | 89 | 137 => Some(a[0]),
         257 | 258 | 262 | 263 | 267 | 269 | 332 | 439 => Some(a[1]),
         _ => None,
@@ -177,10 +217,11 @@ fn trace(ctx: &Ctx, nr: u64, a: [u64; 6], r: &KResult<u64>) {
     let comm = ctx.thread().comm.lock().clone();
     let name = comm.unwrap_or_else(|| p.name.lock().clone());
     crate::debug!(
-        "strace {}[{}/{}]: {nr}({:#x}, {:#x}, {:#x}, {:#x}, {:#x}){path} = {res}",
+        "strace {}[{}/{}]: {}{nr}({:#x}, {:#x}, {:#x}, {:#x}, {:#x}){path} = {res}",
         name,
         p.pid,
         ctx.thread().tid,
+        if small { "i386 " } else { "" },
         a[0],
         a[1],
         a[2],

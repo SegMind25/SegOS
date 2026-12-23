@@ -63,6 +63,8 @@ impl WaitQueue {
                 Some(Ok(()))
             } else if interruptible && crate::proc::signal::pending() {
                 Some(Err(Errno::ERESTARTSYS))
+            } else if interruptible && limit_passed(&me) {
+                Some(Err(Errno::EAGAIN))
             } else {
                 None
             };
@@ -120,6 +122,31 @@ fn wake(t: Arc<Task>) -> bool {
         true
     } else {
         false
+    }
+}
+
+fn limit_passed(me: &Task) -> bool {
+    let limit = me.wait_limit.load(Ordering::Relaxed);
+    limit != 0 && crate::time::monotonic_ns() >= limit
+}
+
+/// Runs `f`, whose interruptible waits end with EAGAIN `ns` from now
+/// (0: they have no limit). As on Linux, a signal then gives EINTR and
+/// the call is not restarted, or the time would start anew.
+pub fn with_limit<T>(ns: u64, f: impl FnOnce() -> KResult<T>) -> KResult<T> {
+    if ns == 0 {
+        return f();
+    }
+    let me = sched::current();
+    let limit = crate::time::monotonic_ns().saturating_add(ns);
+    me.wait_limit.store(limit, Ordering::Relaxed);
+    let timer = crate::time::wake_at(limit);
+    let r = f();
+    drop(timer);
+    me.wait_limit.store(0, Ordering::Relaxed);
+    match r {
+        Err(Errno::ERESTARTSYS) => Err(Errno::EINTR),
+        r => r,
     }
 }
 
