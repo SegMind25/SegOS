@@ -65,6 +65,11 @@ ok   p != MAP_FAILED
 ok   q != MAP_FAILED
 ok   q[100] == 42 && q[(1 << 20) - 1] == 0
 ok   munmap(q, 1 << 20) == 0
+# mincore
+ok   mincore(p, 4097, v) == 0 && (v[0] & 1) && (v[1] & 1)
+ok   mincore(p + 1, 1, v) == -1 && errno == EINVAL
+ok   mincore(p, 4096, (void *)8) == -1 && errno == EFAULT
+ok   mincore(p, 2 * 4096, v) == -1 && errno == ENOMEM
 # flock
 ok   flock(a, LOCK_EX | LOCK_NB) == 0
 ok   flock(b, LOCK_EX | LOCK_NB) == -1 && errno == EWOULDBLOCK

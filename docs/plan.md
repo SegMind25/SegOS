@@ -419,7 +419,7 @@ reaching the client, and the console back after weston exits.
   `mremap` (grow, shrink, move; wl_shm pools), `flock`, `fallocate`,
   `O_PATH` on symbolic links, `statx` mount ids, SYSFS_MAGIC.
 
-Not yet: GPU acceleration beyond virtio-gpu 2D (virgl/3D, AMD/Intel).
+Not yet: drivers for AMD's and Intel's graphics cards.
 
 ## 14. Next concrete steps (Phase 8: desktop applications)
 
@@ -442,7 +442,12 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    shows a picture. `cargo xtask test` boots SegOS once with
    `-vga none -device virtio-gpu-pci`, checks drmtest's frame with a
    screendump and the cursor with QEMU's `virtio_gpu_update_cursor` trace.
-   Not yet: 3D (virgl) and real AMD/Intel GPUs.
+   With a virtio-gpu that draws in 3D (`virtio-vga-gl`) the driver also
+   speaks virgl: contexts, 3D resources, command submission and fences
+   behind the DRM render node `/dev/dri/renderD128`, with dma-bufs, so
+   Ubuntu's Mesa runs OpenGL ES 3.2 on the host's card. A second boot
+   checks that an OpenGL program's drawing reaches the card. Not yet:
+   real AMD/Intel GPUs.
 2. **What browsers need**: seccomp-BPF, `inotify`, user, PID, network,
    mount, UTS and IPC namespaces, `/dev/shm` and System V shared memory,
    fontconfig, a D-Bus session bus, `chroot` and CLONE_FS (all done,
@@ -669,6 +674,17 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    `TIOCGPTPEER` opens the slave from the master (with its open flags
    and `O_CLOEXEC`), still refusing it until `unlockpt`, as on Linux.
    `userland/tests/pty.c` checks all of this against Linux.
+
+   Its programs are the same binary under other names, drawn with one
+   small toolkit (`ui.rs`): `segfiles` (folders, a trash), `segedit`
+   (undo, find), `segview` (PNG, JPEG, BMP, PPM), `segcalc`,
+   `segmonitor` (programs, processor, memory, network) and `segsettings`
+   (look, sound, network, users, power, time zone, about). Copy and paste
+   work between them, segterm and every Wayland program (`wl_data_device`);
+   programs that draw with OpenGL hand their pictures over as dma-bufs
+   (`zwp_linux_dmabuf_v1`). Windows are resized at their edges and tiled
+   with Super and the arrow keys; Print takes a screenshot. The launcher
+   finds a program by what is typed.
 
 ## 15. Phase 9, as begun
 

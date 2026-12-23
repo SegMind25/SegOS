@@ -310,8 +310,9 @@ pub fn lseek(ctx: &Ctx, fd: i32, off: i64, whence: u32) -> KResult<u64> {
     let f = file(ctx, fd)?;
     match f.inode.file_type() {
         FileType::Fifo => return Err(Errno::ESPIPE),
-        // Character devices: seeking succeeds and means nothing.
-        FileType::CharDevice => return Ok(0),
+        // Character devices: seeking succeeds and means nothing (but a
+        // dma-buf's end is its size, as compositors ask).
+        FileType::CharDevice if f.inode.size() == 0 => return Ok(0),
         _ => {}
     }
     let mut pos = f.offset.lock();

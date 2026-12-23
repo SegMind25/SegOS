@@ -376,6 +376,46 @@ static void part_attach(void)
 	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 5);
 }
 
+/* The child of a seized process starts in PTRACE_EVENT_STOP, not in a
+ * group-stop. */
+static void part_seize_fork(void)
+{
+	int pipefd[2];
+	pipe(pipefd);
+	pid_t pid = fork();
+	if (pid == 0) {
+		char c;
+		read(pipefd[0], &c, 1);
+		pid_t child = fork();
+		if (child == 0)
+			_exit(6);
+		int st;
+		waitpid(child, &st, 0);
+		_exit(WEXITSTATUS(st));
+	}
+	CHECK(pt(PTRACE_SEIZE, pid, 0, PTRACE_O_TRACEFORK) == 0);
+	write(pipefd[1], "x", 1);
+	int st = wait_for(pid);
+	CHECK(WIFSTOPPED(st) && st >> 8 == (SIGTRAP | PTRACE_EVENT_FORK << 8));
+	unsigned long child = 0;
+	CHECK(pt(PTRACE_GETEVENTMSG, pid, 0, (unsigned long)&child) == 0);
+	st = wait_for(child);
+	CHECK(WIFSTOPPED(st) && st >> 8 == (SIGTRAP | PTRACE_EVENT_STOP << 8));
+	CHECK(pt(PTRACE_CONT, child, 0, 0) == 0);
+	st = wait_for(child);
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 6);
+	CHECK(pt(PTRACE_CONT, pid, 0, 0) == 0);
+	do {
+		st = wait_for(pid);
+		if (WIFSTOPPED(st))
+			CHECK(WSTOPSIG(st) == SIGCHLD &&
+			      pt(PTRACE_CONT, pid, 0, SIGCHLD) == 0);
+	} while (WIFSTOPPED(st));
+	CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 6);
+	close(pipefd[0]);
+	close(pipefd[1]);
+}
+
 int main(int argc, char **argv)
 {
 	(void)argc;
@@ -387,6 +427,7 @@ int main(int argc, char **argv)
 	part_fork_exec();
 	part_fork_race();
 	part_attach();
+	part_seize_fork();
 	CHECK(pt(PTRACE_GETREGS, 999999, 0, 0) == -1 && errno == ESRCH);
 	printf("%s\n", failures ? "FAILED" : "PASSED");
 	return failures != 0;

@@ -54,7 +54,7 @@ pub fn populate(dir: &Arc<dyn Inode>) {
     if crate::drm::present()
         && let Ok(dri) = dir.create("dri", FileType::Directory, 0o755)
     {
-        let _ = dri.insert("card0", crate::drm::node());
+        crate::drm::add_nodes(&dri);
     }
     // POSIX shared memory (`shm_open`) and browsers' shared buffers.
     let _ = dir.create("shm", FileType::Directory, 0o1777);

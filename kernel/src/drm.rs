@@ -12,9 +12,13 @@
 //! Atomic modesetting (properties, blobs and the ATOMIC ioctl) is offered
 //! alongside the legacy ioctls, and dumb buffers can be shared as dma-buf
 //! fds through DRM PRIME. Presentation uses virtio-gpu when the device is
-//! present, otherwise the firmware framebuffer; there is no 3D rendering.
+//! present, otherwise the firmware framebuffer. Where that offers virgl,
+//! the card is Linux's virtio_gpu to programs: Mesa's virgl driver draws
+//! with the host's GPU through the virtgpu ioctls (`virtgpu` below), also
+//! on the render node `/dev/dri/renderD128`, which cannot set modes.
 
 use crate::abi::{Errno, KResult};
+use crate::drivers::virtio_gpu::{Gpu, Transfer};
 use crate::fs::{FileType, Inode, new_ino, poll};
 use crate::mm::vm::AddressSpace;
 use crate::mm::{PAGE_SIZE, frame, phys_to_virt};
@@ -82,18 +86,71 @@ static NEXT_ID: AtomicU32 = AtomicU32::new(0x100);
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
 static GENERATION: AtomicU64 = AtomicU64::new(0);
 
-/// A dumb buffer: pages the program draws into.
+/// A dumb buffer: pages the program draws into. Or the pages of a 3D
+/// resource, whose picture is on the host.
 struct Buffer {
     width: u32,
     height: u32,
     pitch: u32,
     frames: Vec<u64>,
+    /// Made with the virtgpu ioctls.
+    on_host: bool,
+    /// Its virtio-gpu resource, 0 before it has one.
+    resource: Mutex<u32>,
+}
+
+impl Buffer {
+    /// Zeroed memory of at least `size` bytes.
+    fn new(width: u32, height: u32, pitch: u32, size: u64) -> KResult<Buffer> {
+        // Dropping it gives back what it got so far.
+        let mut b = Buffer {
+            width,
+            height,
+            pitch,
+            frames: Vec::new(),
+            on_host: false,
+            resource: Mutex::new(0),
+        };
+        let pages = size.div_ceil(PAGE_SIZE) as usize;
+        b.frames
+            .try_reserve_exact(pages)
+            .map_err(|_| Errno::ENOMEM)?;
+        for _ in 0..pages {
+            b.frames.push(frame::alloc_zeroed().ok_or(Errno::ENOMEM)?);
+        }
+        Ok(b)
+    }
+
+    fn resource(&self, gpu: &Gpu) -> KResult<u32> {
+        let mut id = self.resource.lock();
+        if *id == 0 {
+            *id = gpu.create_2d(self.pitch / 4, self.height, &self.frames)?;
+        }
+        Ok(*id)
+    }
+
+    /// Copies the picture from the host to the pages, for programs that
+    /// read them.
+    fn fetch(&self) -> KResult<()> {
+        let Some(gpu) = GPU.get().filter(|_| self.on_host) else {
+            return Ok(());
+        };
+        let t = Transfer {
+            area: [0, 0, 0, self.width, self.height, 1],
+            stride: self.pitch,
+            ..Default::default()
+        };
+        // In no context: the kernel's own.
+        gpu.transfer(0, self.resource(gpu)?, false, &t)
+    }
 }
 
 impl Drop for Buffer {
     fn drop(&mut self) {
-        for &f in &self.frames {
-            frame::free(f);
+        let frames = core::mem::take(&mut self.frames);
+        match (*self.resource.get_mut(), GPU.get()) {
+            (id @ 1.., Some(gpu)) => gpu.retire(id, frames),
+            _ => frames.into_iter().for_each(frame::free),
         }
     }
 }
@@ -128,9 +185,16 @@ impl Inode for DmaBufFile {
     fn as_any(&self) -> Option<&dyn core::any::Any> {
         Some(self)
     }
-    fn ioctl(&self, req: u32, _arg: u64, _mm: &AddressSpace) -> KResult<u64> {
-        // DMA_BUF_IOCTL_SYNC: nothing to flush on coherent x86.
+    fn ioctl(&self, req: u32, arg: u64, mm: &AddressSpace) -> KResult<u64> {
+        // DMA_BUF_IOCTL_SYNC: nothing to flush on coherent x86, but a
+        // picture on the host comes over before it is read (SYNC_READ
+        // without SYNC_END).
         if req == 0x4008_6200 {
+            let mut flags = [0u8; 8];
+            mm.copy_from(arg, &mut flags)?;
+            if flags[0] & 0b101 == 1 {
+                self.buf.fetch()?;
+            }
             Ok(0)
         } else {
             Err(Errno::ENOTTY)
@@ -208,13 +272,18 @@ pub fn present() -> bool {
 
 /// The virtio-gpu device, registered after PCI discovery. When present it
 /// replaces the firmware framebuffer as the scanout backend.
-static GPU: Once<crate::drivers::virtio_gpu::Gpu> = Once::new();
+static GPU: Once<Gpu> = Once::new();
 
-pub fn register_gpu(gpu: crate::drivers::virtio_gpu::Gpu) {
+pub fn register_gpu(gpu: Gpu) {
     let gpu = GPU.call_once(|| gpu);
     // No linear framebuffer from the firmware (OVMF's virtio-gpu driver
     // only offers Blt): the screen is the GPU's mode, and `/dev/dri/card0`
     // appears now rather than when /dev was filled.
+    let dri = || {
+        let dev = crate::fs::dev_dir();
+        dev.lookup("dri")
+            .or_else(|_| dev.create("dri", crate::fs::FileType::Directory, 0o755))
+    };
     if SCREEN.get().is_none() {
         let (width, height) = (gpu.width(), gpu.height());
         if width == 0 || height == 0 {
@@ -227,15 +296,15 @@ pub fn register_gpu(gpu: crate::drivers::virtio_gpu::Gpu) {
             pitch: width * 4,
             rgb: false,
         });
-        let dev = crate::fs::dev_dir();
-        let dri = dev
-            .lookup("dri")
-            .or_else(|_| dev.create("dri", crate::fs::FileType::Directory, 0o755));
-        if let Ok(dri) = dri {
-            let _ = dri.insert("card0", node());
+        if let Ok(dri) = dri() {
+            add_nodes(&dri);
         }
         crate::info!("drm: card0, {width}x{height} on virtio-gpu");
         return;
+    }
+    // (card0 is there: this adds the render node.)
+    if let Ok(dri) = dri() {
+        add_nodes(&dri);
     }
     // The console keeps drawing into the firmware framebuffer: it becomes
     // a resource, sent to the screen ten times a second while no DRM
@@ -248,6 +317,9 @@ pub fn register_gpu(gpu: crate::drivers::virtio_gpu::Gpu) {
     crate::task::spawn_named("gpuconsole", || {
         loop {
             crate::time::sleep_ms(100);
+            if let Some(gpu) = GPU.get() {
+                gpu.reap();
+            }
             if SCANOUT.lock().is_none()
                 && let Some(gpu) = GPU.get()
             {
@@ -261,8 +333,9 @@ pub fn register_gpu(gpu: crate::drivers::virtio_gpu::Gpu) {
 /// the firmware framebuffer).
 fn show(fb: &Fb) {
     if let Some(gpu) = GPU.get() {
-        let key = fb.buffer.frames.first().copied().unwrap_or(0);
-        let _ = gpu.present(key, fb.width, fb.height, &fb.buffer.frames);
+        if let Ok(id) = fb.buffer.resource(gpu) {
+            let _ = gpu.present(id, fb.width, fb.height, !fb.buffer.on_host);
+        }
         return;
     }
     let Some(s) = SCREEN.get() else { return };
@@ -416,7 +489,7 @@ fn set_cursor_state(
 /// The cursor on virtio-gpu's cursor plane: a new image (cut to the
 /// device's 64x64), a move, or hidden.
 fn cursor_to_gpu(
-    gpu: &crate::drivers::virtio_gpu::Gpu,
+    gpu: &Gpu,
     image: Option<&Buffer>,
     width: u32,
     height: u32,
@@ -504,13 +577,34 @@ fn set_scanout(file: u64, fb: Option<Arc<Fb>>) {
     }
 }
 
-/// `/dev/dri/card0`.
+/// `/dev/dri/card0`, or `/dev/dri/renderD128`: minor 0 or 128.
 pub struct CardNode {
     ino: u64,
+    minor: u32,
 }
 
-pub fn node() -> Arc<dyn Inode> {
-    Arc::new(CardNode { ino: new_ino() })
+/// Whether programs can draw with the GPU.
+pub fn has_3d() -> bool {
+    GPU.get().is_some_and(|g| g.has_3d())
+}
+
+/// The PCI device of the GPU that programs can draw with.
+pub fn device_3d() -> Option<crate::drivers::pci::Device> {
+    Some(GPU.get().filter(|g| g.has_3d())?.device.clone())
+}
+
+/// Puts the device nodes into `/dev/dri`.
+pub fn add_nodes(dri: &Arc<dyn Inode>) {
+    let node = |minor| {
+        Arc::new(CardNode {
+            ino: new_ino(),
+            minor,
+        })
+    };
+    let _ = dri.insert("card0", node(0));
+    if has_3d() {
+        let _ = dri.insert("renderD128", node(128));
+    }
 }
 
 impl Inode for CardNode {
@@ -524,7 +618,7 @@ impl Inode for CardNode {
         0o666
     }
     fn rdev(&self) -> u64 {
-        crate::fs::dev::makedev(226, 0)
+        crate::fs::dev::makedev(226, self.minor)
     }
     fn seekable(&self) -> bool {
         false
@@ -533,6 +627,8 @@ impl Inode for CardNode {
         Some(Arc::new(DrmFile {
             id: NEXT_FILE.fetch_add(1, Ordering::Relaxed),
             ino: self.ino,
+            minor: self.minor,
+            context: Mutex::new(false),
             st: SpinLock::new(State::default()),
             events: SpinLock::new(VecDeque::new()),
             wait: WaitQueue::new(),
@@ -562,6 +658,9 @@ struct State {
 pub struct DrmFile {
     id: u64,
     ino: u64,
+    minor: u32,
+    /// Whether it has a context on the host, `id`.
+    context: Mutex<bool>,
     st: SpinLock<State>,
     events: SpinLock<VecDeque<[u8; 32]>>,
     wait: WaitQueue,
@@ -575,6 +674,9 @@ impl Drop for DrmFile {
         }
         if CURSOR.lock().file == self.id {
             set_cursor_state(self.id, None, 0, 0, 0, 0, 0, 0);
+        }
+        if let Some(gpu) = GPU.get().filter(|_| *self.context.get_mut()) {
+            gpu.destroy_context(self.id as u32);
         }
     }
 }
@@ -821,6 +923,130 @@ impl DrmFile {
         Ok(id)
     }
 
+    fn buffer(&self, handle: u32) -> KResult<Arc<Buffer>> {
+        let b = self.st.lock().buffers.get(&handle).cloned();
+        b.ok_or(Errno::ENOENT)
+    }
+
+    /// A handle for `b`, which the file's context may use too.
+    fn add_buffer(&self, b: Arc<Buffer>) -> KResult<u32> {
+        if let Some(gpu) = GPU.get().filter(|_| *self.context.lock()) {
+            gpu.attach_context(self.id as u32, b.resource(gpu)?, true)?;
+        }
+        let mut st = self.st.lock();
+        st.next_handle += 1;
+        let handle = st.next_handle;
+        st.buffers.insert(handle, b);
+        Ok(handle)
+    }
+
+    fn close(&self, handle: u32) -> Option<()> {
+        let b = self.st.lock().buffers.remove(&handle)?;
+        if let Some(gpu) = GPU.get().filter(|_| *self.context.lock())
+            && let Ok(id) = b.resource(gpu)
+        {
+            let _ = gpu.attach_context(self.id as u32, id, false);
+        }
+        Some(())
+    }
+
+    /// The file's context on the host, made when it is first needed.
+    fn context(&self, gpu: &Gpu) -> KResult<u32> {
+        let mut made = self.context.lock();
+        let ctx = self.id as u32;
+        if !*made {
+            gpu.create_context(ctx)?;
+            let old: Vec<_> = self.st.lock().buffers.values().cloned().collect();
+            for b in old {
+                gpu.attach_context(ctx, b.resource(gpu)?, true)?;
+            }
+            *made = true;
+        }
+        Ok(ctx)
+    }
+
+    /// Linux's virtio_gpu ioctls (`virtgpu_drm.h`), as Mesa's virgl driver
+    /// uses them. A command is done when its ioctl returns, so nothing is
+    /// ever busy and there are no fences.
+    fn virtgpu(&self, nr: u32, b: &mut [u8], mm: &AddressSpace) -> KResult<()> {
+        let gpu = GPU.get().filter(|g| g.has_3d()).ok_or(Errno::EINVAL)?;
+        match nr {
+            0x01 => {
+                // MAP
+                let h = r32(b, 8);
+                self.buffer(h)?;
+                w64(b, 0, (h as u64) << 32);
+            }
+            0x02 => {
+                // EXECBUFFER
+                let (flags, size) = (r32(b, 0), r32(b, 4) as usize);
+                if flags != 0 || size == 0 || !size.is_multiple_of(4) {
+                    return Err(Errno::EINVAL);
+                }
+                let command = r64(b, 8);
+                let ctx = self.context(gpu)?;
+                gpu.run(ctx, size, |at, page| {
+                    mm.copy_from(command + at as u64, page)
+                })?;
+            }
+            0x03 => {
+                // GETPARAM
+                let v: i32 = match r64(b, 0) {
+                    1 | 2 => 1,     // 3D_FEATURES, CAPSET_QUERY_FIX
+                    3..=6 | 8 => 0, // blobs, CONTEXT_INIT, debug names
+                    7 => 0b110,     // SUPPORTED_CAPSET_IDs
+                    _ => return Err(Errno::EINVAL),
+                };
+                mm.copy_to(r64(b, 8), &v.to_le_bytes())?;
+            }
+            0x04 => {
+                // RESOURCE_CREATE
+                let what: [u32; 10] = core::array::from_fn(|i| r32(b, i * 4));
+                let size = r32(b, 48).max(1) as u64;
+                let ctx = self.context(gpu)?;
+                let mut buf = Buffer::new(what[3], what[4], what[3].saturating_mul(4), size)?;
+                let id = gpu.create_3d(ctx, &what, &buf.frames)?;
+                buf.on_host = true;
+                *buf.resource.get_mut() = id;
+                let handle = self.add_buffer(Arc::new(buf))?;
+                w32(b, 40, handle);
+                w32(b, 44, id);
+            }
+            0x05 => {
+                // RESOURCE_INFO
+                let buf = self.buffer(r32(b, 0))?;
+                self.context(gpu)?;
+                w32(b, 4, buf.resource(gpu)?);
+                w32(b, 8, (buf.frames.len() as u64 * PAGE_SIZE) as u32);
+                w32(b, 12, 0);
+            }
+            0x06 | 0x07 => {
+                // TRANSFER_FROM_HOST, TRANSFER_TO_HOST
+                let buf = self.buffer(r32(b, 0))?;
+                let ctx = self.context(gpu)?;
+                let t = Transfer {
+                    area: core::array::from_fn(|i| r32(b, 4 + i * 4)),
+                    level: r32(b, 28),
+                    offset: r32(b, 32) as u64,
+                    stride: r32(b, 36),
+                    layer_stride: r32(b, 40),
+                };
+                gpu.transfer(ctx, buf.resource(gpu)?, nr == 0x07, &t)?;
+            }
+            0x08 => {
+                self.buffer(r32(b, 0))?; // WAIT
+            }
+            0x09 => {
+                // GET_CAPS
+                let caps = gpu.capset(r32(b, 0), r32(b, 4))?;
+                let n = caps.len().min(r32(b, 16) as usize);
+                mm.copy_to(r64(b, 8), &caps[..n])?;
+            }
+            _ => return Err(Errno::EINVAL),
+        }
+        Ok(())
+    }
+
     /// Handles MODE_CURSOR (0xa3) and MODE_CURSOR2 (0xbb). CURSOR_BO sets
     /// the image (a dumb-buffer handle) and position; CURSOR_MOVE only
     /// moves it; a zero handle hides it.
@@ -1058,20 +1284,34 @@ impl DrmFile {
 
     fn handle(&self, nr: u32, b: &mut [u8], mm: &AddressSpace) -> KResult<()> {
         let s = SCREEN.get().ok_or(Errno::ENODEV)?;
+        if (0x40..0xa0).contains(&nr) {
+            return self.virtgpu(nr - 0x40, b, mm);
+        }
+        // A render node draws, and shares buffers, and nothing else.
+        if self.minor == 128 && !matches!(nr, 0x00 | 0x09 | 0x0c | 0x2d | 0x2e) {
+            return Err(Errno::EACCES);
+        }
         match nr {
             0x00 => {
                 // VERSION
-                w32(b, 0, 1);
+                // Linux's virtio_gpu is 0.1.0; with 0.0 Mesa knows not to
+                // ask for fence files, which are not there.
+                let (major, texts) = if has_3d() {
+                    (0, [&b"virtio_gpu"[..], b"0", b"virtio GPU"])
+                } else {
+                    (
+                        1,
+                        [
+                            &b"simpledrm"[..],
+                            b"20200625",
+                            b"DRM over the firmware framebuffer",
+                        ],
+                    )
+                };
+                w32(b, 0, major);
                 w32(b, 4, 0);
-                w32(b, 8, 0);
-                for (i, text) in [
-                    &b"simpledrm"[..],
-                    b"20200625",
-                    b"DRM over the firmware framebuffer",
-                ]
-                .iter()
-                .enumerate()
-                {
+                w32(b, 8, 1 - major);
+                for (i, text) in texts.iter().enumerate() {
                     let o = 16 + i * 16;
                     let cap = r64(b, o) as usize;
                     let ptr = r64(b, o + 8);
@@ -1091,20 +1331,17 @@ impl DrmFile {
             }
             0x09 => {
                 // GEM_CLOSE
-                self.st
-                    .lock()
-                    .buffers
-                    .remove(&r32(b, 0))
-                    .ok_or(Errno::EINVAL)?;
+                self.close(r32(b, 0)).ok_or(Errno::EINVAL)?;
             }
             0x0c => {
                 let v = match r64(b, 0) {
                     0x1 => 1,        // DUMB_BUFFER
                     0x3 => 24,       // DUMB_PREFERRED_DEPTH
+                    0x5 => 3,        // PRIME: import and export
                     0x6 => 1,        // TIMESTAMP_MONOTONIC
                     0x8 | 0x9 => 64, // CURSOR_WIDTH/HEIGHT
                     0x12 => 1,       // CRTC_IN_VBLANK_EVENT
-                    0x2 | 0x4 | 0x5 | 0x7 | 0x10 | 0x11 | 0x13 | 0x14 | 0x15 => 0,
+                    0x2 | 0x4 | 0x7 | 0x10 | 0x11 | 0x13 | 0x14 | 0x15 => 0,
                     _ => return Err(Errno::EINVAL),
                 };
                 w64(b, 8, v);
@@ -1124,7 +1361,8 @@ impl DrmFile {
             0x2d => {
                 // PRIME_HANDLE_TO_FD: export a dumb buffer as a dma-buf fd.
                 let handle = r32(b, 0);
-                if r32(b, 4) != 0 {
+                let flags = r32(b, 4); // DRM_CLOEXEC, DRM_RDWR
+                if flags & !(0o2000000 | 0o2) != 0 {
                     return Err(Errno::EINVAL);
                 }
                 let buf = self
@@ -1142,7 +1380,7 @@ impl DrmFile {
                 let task = crate::task::current();
                 let process = task.user().ok_or(Errno::EPERM)?.process.clone();
                 let mut files = process.files.lock();
-                let fd = files.alloc(3, file, false)?;
+                let fd = files.alloc(3, file, flags & 0o2000000 != 0)?;
                 w32(b, 8, fd as u32);
             }
             0x2e => {
@@ -1156,10 +1394,18 @@ impl DrmFile {
                     .as_any()
                     .and_then(|a| a.downcast_ref::<DmaBufFile>())
                     .ok_or(Errno::EINVAL)?;
-                let mut st = self.st.lock();
-                st.next_handle += 1;
-                let handle = st.next_handle;
-                st.buffers.insert(handle, dma.buf.clone());
+                // The same buffer has the same handle.
+                let handle = {
+                    let st = self.st.lock();
+                    let old = st.buffers.iter();
+                    old.filter(|(_, x)| Arc::ptr_eq(x, &dma.buf))
+                        .map(|(h, _)| *h)
+                        .next()
+                };
+                let handle = match handle {
+                    Some(h) => h,
+                    None => self.add_buffer(dma.buf.clone())?,
+                };
                 w32(b, 0, handle);
             }
             0x3a => {
@@ -1402,28 +1648,7 @@ impl DrmFile {
                 }
                 let pitch = (w * bpp.div_ceil(8)).next_multiple_of(64);
                 let size = (pitch as u64 * h as u64).next_multiple_of(PAGE_SIZE);
-                let mut frames = Vec::with_capacity((size / PAGE_SIZE) as usize);
-                for _ in 0..size / PAGE_SIZE {
-                    match frame::alloc_zeroed() {
-                        Some(f) => frames.push(f),
-                        None => {
-                            frames.into_iter().for_each(frame::free);
-                            return Err(Errno::ENOMEM);
-                        }
-                    }
-                }
-                let mut st = self.st.lock();
-                st.next_handle += 1;
-                let handle = st.next_handle;
-                st.buffers.insert(
-                    handle,
-                    Arc::new(Buffer {
-                        width: w,
-                        height: h,
-                        pitch,
-                        frames,
-                    }),
-                );
+                let handle = self.add_buffer(Arc::new(Buffer::new(w, h, pitch, size)?))?;
                 w32(b, 16, handle);
                 w32(b, 20, pitch);
                 w64(b, 24, size);
@@ -1437,11 +1662,7 @@ impl DrmFile {
                 w64(b, 8, (h as u64) << 32);
             }
             0xb4 => {
-                self.st
-                    .lock()
-                    .buffers
-                    .remove(&r32(b, 0))
-                    .ok_or(Errno::ENOENT)?;
+                self.close(r32(b, 0)).ok_or(Errno::ENOENT)?;
             }
             0xb5 => {
                 // GETPLANERESOURCES
@@ -1567,7 +1788,6 @@ impl DrmFile {
         if end > buf.frames.len() {
             return Err(Errno::EINVAL);
         }
-        let _ = (buf.width, buf.height, buf.pitch);
         Ok(buf.frames[first..end].to_vec())
     }
 }
@@ -1583,7 +1803,7 @@ impl Inode for DrmFile {
         0o666
     }
     fn rdev(&self) -> u64 {
-        crate::fs::dev::makedev(226, 0)
+        crate::fs::dev::makedev(226, self.minor)
     }
     fn seekable(&self) -> bool {
         false

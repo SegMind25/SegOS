@@ -207,6 +207,21 @@ static void remap(void)
 	CHECK(munmap(q, 1 << 20) == 0);
 }
 
+static void in_core(void)
+{
+	printf("# mincore\n");
+	unsigned char v[2] = { 0, 0 };
+	char *p = mmap(NULL, 3 * 4096, PROT_READ | PROT_WRITE,
+		       MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	memset(p, 1, 3 * 4096);
+	CHECK(mincore(p, 4097, v) == 0 && (v[0] & 1) && (v[1] & 1));
+	CHECK(mincore(p + 1, 1, v) == -1 && errno == EINVAL);
+	CHECK(mincore(p, 4096, (void *)8) == -1 && errno == EFAULT);
+	munmap(p + 4096, 4096);
+	CHECK(mincore(p, 2 * 4096, v) == -1 && errno == ENOMEM);
+	munmap(p, 3 * 4096);
+}
+
 static void locks(void)
 {
 	printf("# flock\n");
@@ -320,6 +335,7 @@ int main(void)
 	large();
 	shared_fork();
 	remap();
+	in_core();
 	locks();
 	advice();
 	errors();

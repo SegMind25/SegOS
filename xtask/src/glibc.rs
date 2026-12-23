@@ -95,6 +95,15 @@ const PACKAGES: &[&str] = &[
     "liblangtag-common",
     // NSS's crypto modules, which PDF export dlopens.
     "libnss3",
+    // Phase 9: OpenGL (Mesa): with a virtual GPU (virgl) or on the CPU
+    // (llvmpipe). Its drivers are found by name, not by `ldd`.
+    "libgl1-mesa-dri",
+    "mesa-libgallium",
+    "libegl-mesa0",
+    "libegl1",
+    "libgles2",
+    "libgl1",
+    "libgbm1",
     // Phase 9: a debugging tool on ptrace.
     "strace",
     // Phase 10: resize2fs, for the installer.

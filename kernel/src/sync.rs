@@ -179,6 +179,11 @@ impl<T> Mutex<T> {
         }
     }
 
+    /// No lock needed: nobody else has it.
+    pub fn get_mut(&mut self) -> &mut T {
+        self.data.get_mut()
+    }
+
     pub fn lock(&self) -> MutexGuard<'_, T> {
         loop {
             if self

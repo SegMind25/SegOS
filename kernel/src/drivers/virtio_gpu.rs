@@ -1,4 +1,5 @@
-//! virtio-gpu: 2D scanout on QEMU's virtio-gpu PCI device.
+//! virtio-gpu: the screen of a virtual machine, and 3D (virgl) where the
+//! device offers it.
 //!
 //! Virtio 1.x over PCI (the modern interface), with split virtqueues:
 //! control (0) for resource commands and cursor (1) for the hardware
@@ -11,14 +12,19 @@
 //!
 //! This complements `drm.rs`: when a virtio-gpu device is present its
 //! scanout replaces the firmware framebuffer; otherwise the firmware path
-//! is used. No 3D (virgl) yet.
+//! is used.
+//!
+//! With virgl (QEMU's `virtio-vga-gl`) programs send the host's GPU
+//! commands that Mesa's virgl driver made, through `drm.rs`'s virtgpu
+//! ioctls: each open file has a context on the host, which can only use
+//! the resources attached to it. Resources are textures and buffers on
+//! the host, with pages here that transfers copy to and from.
 
 use super::pci;
 use super::virtio_blk::{self, Mmio, common};
 use crate::abi::{Errno, KResult};
 use crate::mm::{PAGE_SIZE, frame, phys_to_virt};
-use crate::sync::Mutex;
-use alloc::collections::{BTreeMap, BTreeSet};
+use crate::sync::{Mutex, SpinLock};
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 use core::sync::atomic::{AtomicU32, Ordering, fence};
@@ -28,7 +34,7 @@ use core::sync::atomic::{AtomicU32, Ordering, fence};
 const VENDOR: u16 = 0x1af4;
 const DEVICE_IDS: [u16; 2] = [0x1050, 0x1001];
 const SUBSYSTEM_GPU: u16 = 16;
-const QUEUE_SIZE: u16 = 64;
+const QUEUE_SIZE: u16 = 256;
 const CONTROL_QUEUE: u16 = 0;
 const CURSOR_QUEUE: u16 = 1;
 /// The cursor's size (what QEMU and Linux's virtio-gpu use).
@@ -39,6 +45,7 @@ const CURSOR_RESOURCE: u32 = 0x7fff_0000;
 const CONSOLE_RESOURCE: u32 = 0x7fff_0001;
 
 // Feature bits.
+const F_VIRGL: u64 = 1 << 0;
 const F_VERSION_1: u64 = 1 << 32;
 
 // Control commands (`enum virtio_gpu_ctrl_type`).
@@ -48,12 +55,24 @@ const CMD_SET_SCANOUT: u32 = 0x0103;
 const CMD_RESOURCE_FLUSH: u32 = 0x0104;
 const CMD_TRANSFER_TO_HOST_2D: u32 = 0x0105;
 const CMD_RESOURCE_ATTACH_BACKING: u32 = 0x0106;
+const CMD_GET_CAPSET_INFO: u32 = 0x0108;
+const CMD_GET_CAPSET: u32 = 0x0109;
+const CMD_CTX_CREATE: u32 = 0x0200;
+const CMD_CTX_DESTROY: u32 = 0x0201;
+const CMD_CTX_ATTACH_RESOURCE: u32 = 0x0202;
+const CMD_CTX_DETACH_RESOURCE: u32 = 0x0203;
+const CMD_RESOURCE_CREATE_3D: u32 = 0x0204;
+const CMD_TRANSFER_TO_HOST_3D: u32 = 0x0205;
+const CMD_TRANSFER_FROM_HOST_3D: u32 = 0x0206;
+const CMD_SUBMIT_3D: u32 = 0x0207;
 const CMD_UPDATE_CURSOR: u32 = 0x0300;
 const CMD_MOVE_CURSOR: u32 = 0x0301;
 
 // Responses (`enum virtio_gpu_ctrl_type`).
 const RESP_OK_NODATA: u32 = 0x1100;
 const RESP_OK_DISPLAY_INFO: u32 = 0x1101;
+const RESP_OK_CAPSET_INFO: u32 = 0x1102;
+const RESP_OK_CAPSET: u32 = 0x1103;
 
 /// `VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM`: XRGB8888 dumb buffers in memory.
 const FORMAT_XRGB8888: u32 = 2;
@@ -64,8 +83,8 @@ const FORMAT_ARGB8888: u32 = 1;
 const D_NEXT: u16 = 1;
 const D_WRITE: u16 = 2;
 
-// Maximum frames we can attach in one command: 8 pages of 256 entries.
-const MAX_FRAMES: usize = 8 * 256;
+/// The most pieces of memory QEMU takes as one resource's backing.
+const MAX_ENTRIES: usize = 16384;
 
 // ---- Command encoding (kept separate so it can be unit-tested) ----------
 
@@ -162,6 +181,61 @@ fn cursor_cmd(ty: u32, x: u32, y: u32, id: u32, hot_x: u32, hot_y: u32) -> [u8; 
     b
 }
 
+/// A 3D command: its header names the context.
+fn in_context<const N: usize>(ty: u32, ctx: u32) -> [u8; N] {
+    let mut b = command_of(ty);
+    put_u32(&mut b, 16, ctx);
+    b
+}
+
+/// What RESOURCE_CREATE of the virtgpu ioctls gives, in its order: target,
+/// format, bind, width, height, depth, array_size, last_level, nr_samples
+/// and flags. `struct virtio_gpu_resource_create_3d`.
+fn create_3d(ctx: u32, id: u32, what: &[u32; 10]) -> [u8; 72] {
+    let mut b = in_context(CMD_RESOURCE_CREATE_3D, ctx);
+    put_u32(&mut b, HDR, id);
+    for (i, v) in what.iter().enumerate() {
+        put_u32(&mut b, HDR + 4 + i * 4, *v);
+    }
+    b
+}
+
+/// A part of a resource and where it is in the backing.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Transfer {
+    /// x, y, z, w, h, d.
+    pub(crate) area: [u32; 6],
+    pub(crate) level: u32,
+    pub(crate) offset: u64,
+    pub(crate) stride: u32,
+    pub(crate) layer_stride: u32,
+}
+
+/// `struct virtio_gpu_transfer_host_3d`.
+fn transfer_3d(ty: u32, ctx: u32, id: u32, t: &Transfer) -> [u8; 72] {
+    let mut b = in_context(ty, ctx);
+    for (i, v) in t.area.iter().enumerate() {
+        put_u32(&mut b, HDR + i * 4, *v);
+    }
+    put_u64(&mut b, HDR + 24, t.offset);
+    for (i, v) in [id, t.level, t.stride, t.layer_stride].iter().enumerate() {
+        put_u32(&mut b, HDR + 32 + i * 4, *v);
+    }
+    b
+}
+
+/// `frames` as runs of contiguous memory: (address, length).
+fn runs(frames: &[u64]) -> Vec<(u64, u32)> {
+    let mut out: Vec<(u64, u32)> = Vec::new();
+    for &f in frames {
+        match out.last_mut() {
+            Some((a, n)) if *a + *n as u64 == f && *n < 1 << 30 => *n += PAGE_SIZE as u32,
+            _ => out.push((f, PAGE_SIZE as u32)),
+        }
+    }
+    out
+}
+
 /// Writes one `struct virtio_gpu_mem_entry` at `off`.
 fn mem_entry(b: &mut [u8], off: usize, addr: u64, len: u32) {
     put_u64(b, off, addr);
@@ -171,12 +245,14 @@ fn mem_entry(b: &mut [u8], off: usize, addr: u64, len: u32) {
 // ---- The control virtqueue ---------------------------------------------
 
 struct Queue {
-    /// One page: descriptors at 0, available ring at 1024, used at 2048.
+    /// The descriptors, and the available and used rings.
     ring: u64,
+    avail: u64,
+    used: u64,
     /// A page for the command and one for the response header.
     cmd: u64,
     resp: u64,
-    /// Eight pages of `struct virtio_gpu_mem_entry` (2048 entries).
+    /// Pages for what follows a command, as many as it needed so far.
     data: Vec<u64>,
     notify: Mmio,
     index: u16,
@@ -205,8 +281,8 @@ impl Queue {
         if n == 0 || n > self.size as usize {
             return Err(Errno::EINVAL);
         }
-        let avail = phys_to_virt(self.ring + 1024);
-        let used = phys_to_virt(self.ring + 2048);
+        let avail = phys_to_virt(self.avail);
+        let used = phys_to_virt(self.used);
         unsafe {
             let idx = read_volatile(avail.add(2).cast::<u16>());
             write_volatile(
@@ -241,17 +317,24 @@ impl Queue {
 
     fn response(&mut self, n: usize) -> KResult<()> {
         match self.submit(n)? {
-            RESP_OK_NODATA | RESP_OK_DISPLAY_INFO => Ok(()),
+            RESP_OK_NODATA..=RESP_OK_CAPSET => Ok(()),
             _ => Err(Errno::EIO),
         }
     }
 
     /// Runs a header-only command, reusing the response page.
     fn command(&mut self, cmd: &[u8]) -> KResult<()> {
+        match self.submit_command(cmd)? {
+            RESP_OK_NODATA..=RESP_OK_CAPSET => Ok(()),
+            _ => Err(Errno::EIO),
+        }
+    }
+
+    fn submit_command(&mut self, cmd: &[u8]) -> KResult<u32> {
         unsafe { core::ptr::copy_nonoverlapping(cmd.as_ptr(), phys_to_virt(self.cmd), cmd.len()) };
         self.desc(0, self.cmd, cmd.len() as u32, D_NEXT, 1);
         self.desc(1, self.resp, PAGE_SIZE as u32, D_WRITE, 0);
-        self.response(2)
+        self.submit(2)
     }
 
     /// A command that has no response (the cursor queue's).
@@ -261,87 +344,204 @@ impl Queue {
         self.submit(1).map(|_| ())
     }
 
-    /// Creates a 2D resource and attaches `frames` as its backing pages.
-    fn create_resource(&mut self, id: u32, width: u32, height: u32, frames: &[u64]) -> KResult<()> {
-        self.create_resource_format(id, FORMAT_XRGB8888, width, height, frames)
-    }
-
-    fn create_resource_format(
+    /// Runs a command followed by `len` bytes, which `fill` writes page by
+    /// page (given each page's place in them).
+    fn command_with(
         &mut self,
-        id: u32,
-        format: u32,
-        width: u32,
-        height: u32,
-        frames: &[u64],
+        cmd: &[u8],
+        len: usize,
+        mut fill: impl FnMut(usize, &mut [u8]) -> KResult<()>,
     ) -> KResult<()> {
-        if frames.is_empty() || frames.len() > MAX_FRAMES {
+        const PAGE: usize = PAGE_SIZE as usize;
+        let pages = len.div_ceil(PAGE);
+        if pages + 2 > self.size as usize {
             return Err(Errno::EINVAL);
         }
-        // 1. RESOURCE_CREATE_2D.
-        let create = create_2d_format(id, format, width, height);
-        self.command(&create)?;
-
-        // 2. RESOURCE_ATTACH_BACKING with one descriptor per data page.
-        let attach = attach_backing(id, frames.len() as u32);
-        unsafe {
-            core::ptr::copy_nonoverlapping(attach.as_ptr(), phys_to_virt(self.cmd), attach.len())
-        };
-        self.desc(0, self.cmd, attach.len() as u32, D_NEXT, 1);
-
-        let pages = frames.len().div_ceil(256);
-        for (p, &page) in self.data.iter().enumerate().take(pages) {
-            let entries = unsafe { core::slice::from_raw_parts_mut(phys_to_virt(page), 4096) };
-            for (i, &f) in frames.iter().skip(p * 256).take(256).enumerate() {
-                mem_entry(entries, i * 16, f, PAGE_SIZE as u32);
-            }
-            let len = (frames.len() - p * 256).min(256) * 16;
-            let next = (p + 2) as u16;
-            self.desc(p + 1, page, len as u32, D_NEXT, next);
+        while self.data.len() < pages {
+            self.data.push(frame::alloc_zeroed().ok_or(Errno::ENOMEM)?);
+        }
+        unsafe { core::ptr::copy_nonoverlapping(cmd.as_ptr(), phys_to_virt(self.cmd), cmd.len()) };
+        self.desc(0, self.cmd, cmd.len() as u32, D_NEXT, 1);
+        for i in 0..pages {
+            let n = (len - i * PAGE).min(PAGE);
+            let page = self.data[i];
+            fill(i * PAGE, unsafe {
+                core::slice::from_raw_parts_mut(phys_to_virt(page), n)
+            })?;
+            self.desc(i + 1, page, n as u32, D_NEXT, i as u16 + 2);
         }
         self.desc(pages + 1, self.resp, PAGE_SIZE as u32, D_WRITE, 0);
         self.response(pages + 2)
     }
+
+    /// Makes `frames` the memory of resource `id`.
+    fn attach(&mut self, id: u32, frames: &[u64]) -> KResult<()> {
+        let runs = runs(frames);
+        if runs.is_empty() || runs.len() > MAX_ENTRIES {
+            return Err(Errno::ENOMEM);
+        }
+        let cmd = attach_backing(id, runs.len() as u32);
+        self.command_with(&cmd, runs.len() * 16, |at, page| {
+            for (i, e) in page.chunks_exact_mut(16).enumerate() {
+                let (addr, len) = runs[at / 16 + i];
+                e.fill(0);
+                mem_entry(e, 0, addr, len);
+            }
+            Ok(())
+        })
+    }
+
+    /// Creates a resource with `create` and gives it its memory.
+    fn create(&mut self, id: u32, create: &[u8], frames: &[u64]) -> KResult<()> {
+        self.command(create)?;
+        self.attach(id, frames).inspect_err(|_| {
+            let _ = self.unref(id);
+        })
+    }
+
+    fn unref(&mut self, id: u32) -> KResult<()> {
+        let mut b: [u8; 32] = command_of(CMD_RESOURCE_UNREF);
+        put_u32(&mut b, HDR, id);
+        self.command(&b)
+    }
+
+    /// `N` bytes of the response, from `off`.
+    fn answer<const N: usize>(&self, off: usize) -> [u8; N] {
+        unsafe { read_volatile(phys_to_virt(self.resp).add(off).cast()) }
+    }
 }
 
-/// The GPU device, shared through `drm.rs`. `resources` maps the first
-/// physical frame of a buffer to its resource id; `created` tracks which
-/// ids already exist in the device.
+/// The GPU device, shared through `drm.rs`.
 pub(crate) struct Gpu {
     ctrl: Mutex<Queue>,
     cursor: Mutex<Cursor>,
     /// The firmware framebuffer as a resource: (id, width, height).
     console: Mutex<Option<(u32, u32, u32)>>,
-    resources: Mutex<BTreeMap<u64, u32>>,
-    created: Mutex<BTreeSet<u32>>,
     next_id: AtomicU32,
+    /// Resources nobody uses any more, and their memory, which the device
+    /// has to let go of before it is free. Buffers can go away where the
+    /// device cannot be waited for.
+    dead: SpinLock<Vec<(u32, Vec<u64>)>>,
+    pub(crate) device: pci::Device,
+    /// What virgl can do, by capability set: (id, newest version, bytes).
+    capsets: Vec<(u32, u32, u32)>,
 }
 
 impl Gpu {
-    /// Shows a dumb buffer on scanout 0. `key` identifies the buffer and
-    /// `frames` are its physical pages, attached once as the resource's
-    /// backing memory.
-    pub(crate) fn present(&self, key: u64, width: u32, height: u32, frames: &[u64]) -> KResult<()> {
-        let id = {
-            let mut r = self.resources.lock();
-            match r.get(&key) {
-                Some(&id) => id,
-                None => {
-                    let id = self.next_id.fetch_add(1, Ordering::Relaxed);
-                    r.insert(key, id);
-                    id
-                }
-            }
-        };
+    /// A resource of a dumb buffer's `frames`.
+    pub(crate) fn create_2d(&self, width: u32, height: u32, frames: &[u64]) -> KResult<u32> {
+        self.reap();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut q = self.ctrl.lock();
-        let fresh = !self.created.lock().contains(&id);
-        if fresh {
-            q.create_resource(id, width, height, frames)?;
-            self.created.lock().insert(id);
+        q.create(id, &create_2d(id, width, height), frames)?;
+        Ok(id)
+    }
+
+    /// Leaves resource `id` and its `frames` to be freed.
+    pub(crate) fn retire(&self, id: u32, frames: Vec<u64>) {
+        self.dead.lock().push((id, frames));
+    }
+
+    /// Frees what was retired.
+    pub(crate) fn reap(&self) {
+        loop {
+            let Some((id, frames)) = self.dead.lock().pop() else {
+                return;
+            };
+            if self.ctrl.lock().unref(id).is_ok() {
+                frames.into_iter().for_each(frame::free);
+            }
         }
+    }
+
+    /// Shows resource `id` on scanout 0. The pixels of a dumb buffer are in
+    /// its own memory and go over first (`upload`).
+    pub(crate) fn present(&self, id: u32, width: u32, height: u32, upload: bool) -> KResult<()> {
+        self.reap();
+        let mut q = self.ctrl.lock();
         q.command(&set_scanout(id, width, height))?;
-        // QEMU shows what it was given last: the pixels go over first.
-        q.command(&transfer_2d(id, width, height))?;
+        if upload {
+            // QEMU shows what it was given last.
+            q.command(&transfer_2d(id, width, height))?;
+        }
         q.command(&flush(id, width, height))
+    }
+
+    // ---- 3D
+
+    pub(crate) fn has_3d(&self) -> bool {
+        !self.capsets.is_empty()
+    }
+
+    /// Capability set `id`'s data (version `version`, or the newest).
+    pub(crate) fn capset(&self, id: u32, version: u32) -> KResult<Vec<u8>> {
+        let &(_, newest, size) = self
+            .capsets
+            .iter()
+            .find(|c| c.0 == id)
+            .ok_or(Errno::EINVAL)?;
+        let mut b: [u8; 32] = command_of(CMD_GET_CAPSET);
+        put_u32(&mut b, HDR, id);
+        put_u32(&mut b, HDR + 4, version.min(newest));
+        let mut q = self.ctrl.lock();
+        q.command(&b)?;
+        let from = phys_to_virt(q.resp);
+        let mut out = alloc::vec![0; size as usize];
+        unsafe { core::ptr::copy_nonoverlapping(from.add(HDR), out.as_mut_ptr(), out.len()) };
+        Ok(out)
+    }
+
+    pub(crate) fn create_context(&self, ctx: u32) -> KResult<()> {
+        // nlen, context_init, debug_name[64]
+        let mut b: [u8; 96] = in_context(CMD_CTX_CREATE, ctx);
+        put_u32(&mut b, HDR, 5);
+        b[HDR + 8..HDR + 13].copy_from_slice(b"segos");
+        self.ctrl.lock().command(&b)
+    }
+
+    pub(crate) fn destroy_context(&self, ctx: u32) {
+        let b: [u8; HDR] = in_context(CMD_CTX_DESTROY, ctx);
+        let _ = self.ctrl.lock().command(&b);
+    }
+
+    /// Lets context `ctx` use resource `id`, or not any more.
+    pub(crate) fn attach_context(&self, ctx: u32, id: u32, on: bool) -> KResult<()> {
+        let ty = match on {
+            true => CMD_CTX_ATTACH_RESOURCE,
+            false => CMD_CTX_DETACH_RESOURCE,
+        };
+        let mut b: [u8; 32] = in_context(ty, ctx);
+        put_u32(&mut b, HDR, id);
+        self.ctrl.lock().command(&b)
+    }
+
+    pub(crate) fn create_3d(&self, ctx: u32, what: &[u32; 10], frames: &[u64]) -> KResult<u32> {
+        self.reap();
+        let id = self.next_id.fetch_add(1, Ordering::Relaxed);
+        self.ctrl
+            .lock()
+            .create(id, &create_3d(ctx, id, what), frames)?;
+        Ok(id)
+    }
+
+    pub(crate) fn transfer(&self, ctx: u32, id: u32, to_host: bool, t: &Transfer) -> KResult<()> {
+        let ty = match to_host {
+            true => CMD_TRANSFER_TO_HOST_3D,
+            false => CMD_TRANSFER_FROM_HOST_3D,
+        };
+        self.ctrl.lock().command(&transfer_3d(ty, ctx, id, t))
+    }
+
+    /// Runs `len` bytes of virgl commands, which `fill` provides.
+    pub(crate) fn run(
+        &self,
+        ctx: u32,
+        len: usize,
+        fill: impl FnMut(usize, &mut [u8]) -> KResult<()>,
+    ) -> KResult<()> {
+        let mut b: [u8; 32] = in_context(CMD_SUBMIT_3D, ctx);
+        put_u32(&mut b, HDR, len as u32);
+        self.ctrl.lock().command_with(&b, len, fill)
     }
 
     /// Makes the firmware framebuffer (which the device stopped showing
@@ -353,7 +553,7 @@ impl Gpu {
         let id = CONSOLE_RESOURCE;
         self.ctrl
             .lock()
-            .create_resource(id, width, height, &frames)?;
+            .create(id, &create_2d(id, width, height), &frames)?;
         *self.console.lock() = Some((id, width, height));
         self.show_console()
     }
@@ -413,13 +613,9 @@ impl Gpu {
         {
             let mut q = self.ctrl.lock();
             if !c.created {
-                q.create_resource_format(
-                    CURSOR_RESOURCE,
-                    FORMAT_ARGB8888,
-                    CURSOR_SIZE,
-                    CURSOR_SIZE,
-                    &c.frames,
-                )?;
+                let (id, side) = (CURSOR_RESOURCE, CURSOR_SIZE);
+                let create = create_2d_format(id, FORMAT_ARGB8888, side, side);
+                q.create(id, &create, &c.frames)?;
                 c.created = true;
             }
             q.command(&transfer_2d(CURSOR_RESOURCE, CURSOR_SIZE, CURSOR_SIZE))?;
@@ -534,10 +730,10 @@ fn setup(d: &pci::Device) -> Result<Gpu, &'static str> {
         common.w8(common::DEVICE_STATUS, virtio_blk::FAILED);
         return Err("device does not offer VIRTIO_F_VERSION_1");
     }
-    // No VIRGL: 2D scanout only, so the only driver feature is VERSION_1.
+    let wanted = F_VERSION_1 | offered & F_VIRGL;
     for sel in 0..2 {
         common.w32(common::DRIVER_FEATURE_SELECT, sel);
-        common.w32(common::DRIVER_FEATURE, (F_VERSION_1 >> (32 * sel)) as u32);
+        common.w32(common::DRIVER_FEATURE, (wanted >> (32 * sel)) as u32);
     }
     common.w8(
         common::DEVICE_STATUS,
@@ -551,7 +747,7 @@ fn setup(d: &pci::Device) -> Result<Gpu, &'static str> {
     // Queue 1, the cursor queue: no responses, so a ring and a command
     // page.
     common.w16(common::QUEUE_SELECT, CURSOR_QUEUE);
-    let csize = common.r16(common::QUEUE_SIZE).min(QUEUE_SIZE);
+    let csize = common.r16(common::QUEUE_SIZE).min(64);
     if csize == 0 {
         common.w8(common::DEVICE_STATUS, virtio_blk::FAILED);
         return Err("no cursor queue");
@@ -568,22 +764,20 @@ fn setup(d: &pci::Device) -> Result<Gpu, &'static str> {
 
     // Queue 0, the control queue.
     common.w16(common::QUEUE_SELECT, CONTROL_QUEUE);
-    if common.r16(common::QUEUE_SIZE) < QUEUE_SIZE {
+    let size = common.r16(common::QUEUE_SIZE).min(QUEUE_SIZE);
+    if size < 16 {
         common.w8(common::DEVICE_STATUS, virtio_blk::FAILED);
         return Err("control queue too small");
     }
     let ring = frame::alloc_zeroed().ok_or("out of memory")?;
     let cmd = frame::alloc_zeroed().ok_or("out of memory")?;
     let resp = frame::alloc_zeroed().ok_or("out of memory")?;
-    let mut data = Vec::with_capacity(8);
-    for _ in 0..8 {
-        data.push(frame::alloc_zeroed().ok_or("out of memory")?);
-    }
-    common.w16(common::QUEUE_SIZE, QUEUE_SIZE);
+    let rings = frame::alloc_zeroed().ok_or("out of memory")?;
+    common.w16(common::QUEUE_SIZE, size);
     common.w16(common::QUEUE_MSIX_VECTOR, 0xffff); // poll
     common.w64(common::QUEUE_DESC, ring);
-    common.w64(common::QUEUE_DRIVER, ring + 1024);
-    common.w64(common::QUEUE_DEVICE, ring + 2048);
+    common.w64(common::QUEUE_DRIVER, rings);
+    common.w64(common::QUEUE_DEVICE, rings + 1024);
     let notify_off = common.r16(common::QUEUE_NOTIFY_OFF) as u64;
     common.w16(common::QUEUE_ENABLE, 1);
     common.w8(
@@ -597,12 +791,14 @@ fn setup(d: &pci::Device) -> Result<Gpu, &'static str> {
     // GET_DISPLAY_INFO on the control queue to learn the mode.
     let mut queue = Queue {
         ring,
+        avail: rings,
+        used: rings + 1024,
         cmd,
         resp,
-        data,
+        data: Vec::new(),
         notify: Mmio(notify_base + notify_off * caps.notify.2 as u64),
         index: CONTROL_QUEUE,
-        size: QUEUE_SIZE,
+        size,
         last_used: 0,
         width: 0,
         height: 0,
@@ -610,6 +806,8 @@ fn setup(d: &pci::Device) -> Result<Gpu, &'static str> {
     let cursor = Cursor {
         queue: Queue {
             ring: cring,
+            avail: cring + 1024,
+            used: cring + 2048,
             cmd: ccmd,
             resp: ccmd,
             data: Vec::new(),
@@ -638,13 +836,36 @@ fn setup(d: &pci::Device) -> Result<Gpu, &'static str> {
     queue.width = width;
     queue.height = height;
 
+    // The device's own registers: events_read, events_clear, num_scanouts
+    // and num_capsets.
+    let mut capsets = Vec::new();
+    if offered & F_VIRGL != 0 {
+        let config = virtio_blk::map_bar(d, caps.device.0, &mut bars).ok_or("bad BAR")?;
+        let n = Mmio(config + caps.device.1 as u64).r32(12);
+        for i in 0..n.min(16) {
+            let mut b: [u8; 32] = command_of(CMD_GET_CAPSET_INFO);
+            put_u32(&mut b, HDR, i);
+            if queue.submit_command(&b) != Ok(RESP_OK_CAPSET_INFO) {
+                continue;
+            }
+            let word = |i: usize| u32::from_le_bytes(queue.answer(HDR + i * 4));
+            let (id, version, bytes) = (word(0), word(1), word(2));
+            // virgl's two, for Mesa's virgl driver.
+            if matches!(id, 1 | 2) && bytes as usize <= PAGE_SIZE as usize - HDR {
+                capsets.push((id, version, bytes));
+            }
+        }
+        crate::info!("virtio-gpu: 3D (virgl), capability sets {capsets:x?}");
+    }
+
     Ok(Gpu {
         ctrl: Mutex::new(queue),
         cursor: Mutex::new(cursor),
         console: Mutex::new(None),
-        resources: Mutex::new(BTreeMap::new()),
-        created: Mutex::new(BTreeSet::new()),
         next_id: AtomicU32::new(1),
+        dead: SpinLock::new(Vec::new()),
+        device: d.clone(),
+        capsets,
     })
 }
 
@@ -685,6 +906,28 @@ pub(crate) mod tests {
     pub(crate) fn transfer_and_cursor_layout() {
         let t = transfer_2d(5, 64, 32);
         assert_eq!(&t[..4], &0x0105u32.to_le_bytes());
+        let part = Transfer {
+            area: [1, 2, 3, 4, 5, 6],
+            level: 7,
+            offset: 8,
+            stride: 9,
+            layer_stride: 10,
+        };
+        let t3 = transfer_3d(CMD_TRANSFER_TO_HOST_3D, 11, 12, &part);
+        let words: Vec<u32> = t3
+            .chunks(4)
+            .map(|c| u32::from_le_bytes(c.try_into().unwrap()))
+            .collect();
+        assert_eq!(words[..6], [0x0205, 0, 0, 0, 11, 0]);
+        assert_eq!(words[6..], [1, 2, 3, 4, 5, 6, 8, 0, 12, 7, 9, 10]);
+        let c3 = create_3d(1, 2, &[3, 4, 5, 6, 7, 8, 9, 10, 11, 12]);
+        assert_eq!(&c3[..4], &0x0204u32.to_le_bytes());
+        assert_eq!(c3[24], 2);
+        assert_eq!((c3[28], c3[64]), (3, 12));
+        assert_eq!(
+            runs(&[0x1000, 0x2000, 0x5000, 0x6000, 0x4000]),
+            [(0x1000, 0x2000), (0x5000, 0x2000), (0x4000, 0x1000)]
+        );
         assert_eq!(&t[32..36], &64u32.to_le_bytes());
         assert_eq!(&t[36..40], &32u32.to_le_bytes());
         assert_eq!(&t[48..52], &5u32.to_le_bytes());

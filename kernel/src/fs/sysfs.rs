@@ -192,7 +192,48 @@ fn device(
 }
 
 fn devices(root: &Arc<dyn Inode>) {
-    if crate::drm::present() {
+    if let Some(d) = crate::drm::device_3d() {
+        // libdrm finds a card's nodes and Mesa its driver through the PCI
+        // device.
+        let a = d.addr;
+        let slot = format!("0000:{:02x}:{:02x}.{}", a.bus, a.dev, a.func);
+        let pci = format!("pci0000:00/{slot}");
+        let class = (d.class as u32) << 16 | (d.subclass as u32) << 8 | d.prog_if as u32;
+        let (sub_vendor, sub_device) = (a.read16(0x2c), a.read16(0x2e));
+        for (file, value) in [
+            ("vendor", format!("{:#06x}\n", d.vendor)),
+            ("device", format!("{:#06x}\n", d.device)),
+            ("subsystem_vendor", format!("{sub_vendor:#06x}\n")),
+            ("subsystem_device", format!("{sub_device:#06x}\n")),
+            ("revision", format!("{:#04x}\n", a.read8(8))),
+            ("class", format!("{class:#08x}\n")),
+            (
+                "uevent",
+                format!(
+                    "DRIVER=virtio-pci\nPCI_CLASS={class:X}\nPCI_ID={:04X}:{:04X}\nPCI_SUBSYS_ID={sub_vendor:04X}:{sub_device:04X}\nPCI_SLOT_NAME={slot}\n",
+                    d.vendor, d.device
+                ),
+            ),
+        ] {
+            put(root, &format!("devices/{pci}/{file}"), &value);
+        }
+        link(
+            root,
+            &format!("devices/{pci}/subsystem"),
+            "../../../bus/pci",
+        );
+        link(
+            root,
+            &format!("bus/pci/devices/{slot}"),
+            &format!("../../../devices/{pci}"),
+        );
+        for (name, minor) in [("card0", 0), ("renderD128", 128)] {
+            let dev = format!("{pci}/drm/{name}");
+            link(root, &format!("devices/{dev}/device"), "../..");
+            let node = Some((226, minor, &*format!("dri/{name}")));
+            device(root, &dev, "drm", node, "DEVTYPE=drm_minor\n");
+        }
+    } else if crate::drm::present() {
         put(
             root,
             "devices/platform/simple-framebuffer.0/uevent",

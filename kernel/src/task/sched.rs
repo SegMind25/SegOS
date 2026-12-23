@@ -267,6 +267,12 @@ pub fn schedule() {
     // The slice the running user thread just finished belongs to it and
     // to its process.
     let now = crate::time::monotonic_ns();
+    let ran = now.saturating_sub(cpu.slice_ns.swap(now, Ordering::Relaxed));
+    if cur.user().is_some() {
+        cpu.user_ns.fetch_add(ran, Ordering::Relaxed);
+    } else if !cur_is_idle {
+        cpu.kernel_ns.fetch_add(ran, Ordering::Relaxed);
+    }
     if let Some(u) = cur.user() {
         let start = u.run_start_ns.swap(0, Ordering::Relaxed);
         if start != 0 {

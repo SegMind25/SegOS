@@ -24,6 +24,11 @@ pub struct PerCpu {
     pub index: u32,
     pub lapic_id: u32,
     pub ticks: AtomicU64,
+    /// Time spent running programs and kernel threads, for /proc/stat.
+    pub user_ns: AtomicU64,
+    pub kernel_ns: AtomicU64,
+    /// When the running task got the CPU.
+    pub(crate) slice_ns: AtomicU64,
     /// Touched only by this CPU, with interrupts disabled.
     pub(crate) current: UnsafeCell<Option<Arc<Task>>>,
     pub(crate) idle: Once<Arc<Task>>,
@@ -53,6 +58,9 @@ pub fn init(index: u32, lapic_id: u32, tss: *mut TaskStateSegment) {
         index,
         lapic_id,
         ticks: AtomicU64::new(0),
+        user_ns: AtomicU64::new(0),
+        kernel_ns: AtomicU64::new(0),
+        slice_ns: AtomicU64::new(0),
         current: UnsafeCell::new(None),
         idle: Once::new(),
         user_table: AtomicU64::new(0),
@@ -93,6 +101,13 @@ pub fn this_cpu() -> &'static PerCpu {
 /// Calls `f` with each CPU's block, interrupts off.
 pub fn for_each(f: impl FnMut(&'static PerCpu)) {
     CPUS.lock().iter().copied().for_each(f);
+}
+
+/// Every CPU's block, in index order.
+pub fn all() -> Vec<&'static PerCpu> {
+    let mut v = CPUS.lock().clone();
+    v.sort_unstable_by_key(|c| c.index);
+    v
 }
 
 pub fn count() -> usize {

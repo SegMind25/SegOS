@@ -247,6 +247,7 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
             // (`mlock` with nothing asked checks the range.)
             mem::mlock(ctx, a[0], a[1], 0)
         }
+        27 => mem::mincore(ctx, a[0], a[1], a[2]),
         28 => mem::madvise(ctx, a[0], a[1], a[2] as u32),
         149 | 150 => mem::mlock(ctx, a[0], a[1], 0),
         325 => mem::mlock(ctx, a[0], a[1], a[2]),

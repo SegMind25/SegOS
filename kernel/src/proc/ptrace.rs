@@ -460,7 +460,11 @@ pub fn trace_child(
         return None;
     }
     let nl = Link::new(&tracer, child, l.seized, l.options.load(Ordering::Relaxed));
-    nl.start_sig.store(signo::SIGSTOP as u32, Ordering::Relaxed);
+    // Seized, the stop is PTRACE_EVENT_STOP's, with SIGTRAP: strace takes
+    // SIGSTOP for a group-stop, and leaves the child in it.
+    if !l.seized {
+        nl.start_sig.store(signo::SIGSTOP as u32, Ordering::Relaxed);
+    }
     nl.interrupt.store(true, Ordering::Relaxed);
     attach(&tracer, child, nl);
     let msg = child.user().map_or(0, |c| tracer.pid_ns.nr(c.tid));

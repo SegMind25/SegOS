@@ -211,6 +211,26 @@ pub fn mlock(ctx: &Ctx, addr: u64, len: u64, flags: u64) -> KResult<u64> {
     Ok(0)
 }
 
+/// `mincore`: every page a program mapped counts as in memory. (Mesa asks
+/// whether an address is mapped at all with it: ENOMEM if not.)
+pub fn mincore(ctx: &Ctx, addr: u64, len: u64, vec: u64) -> KResult<u64> {
+    if !addr.is_multiple_of(PAGE_SIZE) {
+        return Err(Errno::EINVAL);
+    }
+    if len != 0 && !ctx.mm().covers(addr, len) {
+        return Err(Errno::ENOMEM);
+    }
+    let ones = [1u8; 256];
+    let mut left = len.div_ceil(PAGE_SIZE);
+    let mut to = vec;
+    while left > 0 {
+        let n = left.min(ones.len() as u64);
+        ctx.mm().copy_to(to, &ones[..n as usize])?;
+        (to, left) = (to + n, left - n);
+    }
+    Ok(0)
+}
+
 /// `madvise`. Advice about speed changes nothing here; what changes the
 /// memory a program sees is done.
 pub fn madvise(ctx: &Ctx, addr: u64, len: u64, advice: u32) -> KResult<u64> {

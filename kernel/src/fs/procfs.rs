@@ -791,9 +791,19 @@ fn cpuinfo() -> String {
 fn stat() -> String {
     let jiffies = crate::time::monotonic_ns() / 10_000_000;
     let boot = (crate::time::realtime_ns() - crate::time::boot_ns()) / crate::time::NS_PER_SEC;
-    let mut s = format!("cpu  0 0 0 {jiffies} 0 0 0 0 0 0\n");
-    for cpu in 0..crate::hal::percpu::count() {
-        let _ = writeln!(s, "cpu{cpu} 0 0 0 {jiffies} 0 0 0 0 0 0");
+    // User, system and idle time, of all processors and of each.
+    let cpus: Vec<[u64; 3]> = crate::hal::percpu::all()
+        .iter()
+        .map(|c| {
+            let user = c.user_ns.load(Ordering::Relaxed) / 10_000_000;
+            let system = c.kernel_ns.load(Ordering::Relaxed) / 10_000_000;
+            [user, system, jiffies.saturating_sub(user + system)]
+        })
+        .collect();
+    let sum = |i: usize| cpus.iter().map(|c| c[i]).sum::<u64>();
+    let mut s = format!("cpu  {} 0 {} {} 0 0 0 0 0 0\n", sum(0), sum(1), sum(2));
+    for (i, [user, system, idle]) in cpus.iter().enumerate() {
+        let _ = writeln!(s, "cpu{i} {user} 0 {system} {idle} 0 0 0 0 0 0");
     }
     let _ = write!(
         s,
@@ -828,8 +838,9 @@ fn pid_stat(p: &Process, t: Option<Arc<Task>>, ns: &PidNs) -> String {
         .thread()
         .and_then(|t| t.user().map(|u| u.mm()))
         .map_or(0, |mm| mm.regions().iter().map(|v| v.end - v.start).sum());
+    let rss = resident(p);
     format!(
-        "{} ({}) {} {} {} {} {tty} -1 4194304 0 0 0 0 {utime} 0 0 0 20 0 {threads} 0 {start} {vsize} 0 \
+        "{} ({}) {} {} {} {} {tty} -1 4194304 0 0 0 0 {utime} 0 0 0 20 0 {threads} 0 {start} {vsize} {rss} \
          18446744073709551615 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
         ns.nr(p.pid),
         p.name.lock().as_str(),
@@ -839,6 +850,12 @@ fn pid_stat(p: &Process, t: Option<Arc<Task>>, ns: &PidNs) -> String {
         ns.nr(p.sid()),
         threads = p.thread_count().max(1),
     )
+}
+
+/// Pages of `p` that are in memory.
+fn resident(p: &Process) -> u64 {
+    let mm = p.threads().iter().find_map(|t| t.user().map(|u| u.mm()));
+    mm.map_or(0, |mm| mm.resident_pages())
 }
 
 fn pid_status(p: &Process, t: Option<Arc<Task>>, ns: &PidNs) -> String {
@@ -879,7 +896,7 @@ fn pid_status(p: &Process, t: Option<Arc<Task>>, ns: &PidNs) -> String {
         .collect();
     format!(
         "Name:\t{}\nUmask:\t{:04o}\nState:\t{state}\nTgid:\t{pid}\nPid:\t{pid}\nPPid:\t{}\nTracerPid:\t{}\n\
-         Uid:\t{}\nGid:\t{}\nGroups:\t{groups}\nThreads:\t{}\n\
+         Uid:\t{}\nGid:\t{}\nGroups:\t{groups}\nVmRSS:\t{} kB\nThreads:\t{}\n\
          CapInh:\t{:016x}\nCapPrm:\t{:016x}\nCapEff:\t{:016x}\nCapBnd:\t{:016x}\n\
          CapAmb:\t{:016x}\nNoNewPrivs:\t{nnp}\nSeccomp:\t{seccomp}\n",
         p.name.lock().as_str(),
@@ -890,6 +907,7 @@ fn pid_status(p: &Process, t: Option<Arc<Task>>, ns: &PidNs) -> String {
             .map_or(0, |t| if t == 0 { 0 } else { ns.nr(t) }),
         ids(Ids::Uid, [c.uid, c.euid, c.suid, c.fsuid]),
         ids(Ids::Gid, [c.gid, c.egid, c.sgid, c.fsgid]),
+        resident(p) * 4,
         p.thread_count().max(1),
         caps.inheritable,
         caps.permitted,

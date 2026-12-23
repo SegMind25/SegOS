@@ -78,5 +78,14 @@ ok   pt(PTRACE_CONT, pid, 0, 0) == 0
 ok   WIFSTOPPED(st) && st >> 8 == (SIGTRAP | PTRACE_EVENT_EXIT << 8)
 ok   pt(PTRACE_CONT, pid, 0, 0) == 0
 ok   WIFEXITED(st) && WEXITSTATUS(st) == 5
+ok   pt(PTRACE_SEIZE, pid, 0, PTRACE_O_TRACEFORK) == 0
+ok   WIFSTOPPED(st) && st >> 8 == (SIGTRAP | PTRACE_EVENT_FORK << 8)
+ok   pt(PTRACE_GETEVENTMSG, pid, 0, (unsigned long)&child) == 0
+ok   WIFSTOPPED(st) && st >> 8 == (SIGTRAP | PTRACE_EVENT_STOP << 8)
+ok   pt(PTRACE_CONT, child, 0, 0) == 0
+ok   WIFEXITED(st) && WEXITSTATUS(st) == 6
+ok   pt(PTRACE_CONT, pid, 0, 0) == 0
+ok   WSTOPSIG(st) == SIGCHLD && pt(PTRACE_CONT, pid, 0, SIGCHLD) == 0
+ok   WIFEXITED(st) && WEXITSTATUS(st) == 6
 ok   pt(PTRACE_GETREGS, 999999, 0, 0) == -1 && errno == ESRCH
 PASSED
