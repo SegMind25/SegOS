@@ -707,6 +707,23 @@ fn screendump(file: &Path) -> Result<(), String> {
     ))
 }
 
+/// Puts the last screendump in the log, as a PNG in base64: a failure on
+/// a machine nobody can look at explains itself.
+fn show_screen() {
+    const TO_PNG: &str = "import base64,struct,sys,zlib
+d=open(sys.argv[1],'rb').read()
+p=d.split(None,4)[:4]; w,h=int(p[1]),int(p[2]); b=d[-w*h*3:]
+r=b''.join(b'\\0'+b''.join(b[(y*w+x)*3:(y*w+x)*3+3] for x in range(0,w,2)) for y in range(0,h,2))
+c=lambda t,v: struct.pack('>I',len(v))+t+v+struct.pack('>I',zlib.crc32(t+v))
+i=struct.pack('>IIBBBBB',(w+1)//2,(h+1)//2,8,2,0,0,0)
+print(base64.b64encode(b'\\x89PNG\\r\\n\\x1a\\n'+c(b'IHDR',i)+c(b'IDAT',zlib.compress(r,9))+c(b'IEND',b'')).decode())";
+    println!("xtask: the screen, a PNG in base64:");
+    let _ = Command::new("python3")
+        .args(["-c", TO_PNG])
+        .arg(root().join("target/screen.ppm"))
+        .status();
+}
+
 /// A binary PPM (P6, maxval 255): (width, height, RGB bytes).
 fn parse_ppm(data: &[u8]) -> Result<(usize, usize, &[u8]), String> {
     let mut at = 0;
@@ -1482,7 +1499,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
     if firefox {
         slow.push((
             leak(format!(
-                "HOME=/root MOZ_CRASHREPORTER_DISABLE=1 firefox --headless --screenshot /tmp/ff.png file://{dir}/page.html > /tmp/ff.log 2>&1; python3 {dir}/pngcheck.py /tmp/ff.png 2>/dev/null || tail -c 4000 /tmp/ff.log",
+                "HOME=/root MOZ_CRASHREPORTER_DISABLE=1 MOZ_DISABLE_AUTO_SAFE_MODE=1 firefox --headless --screenshot /tmp/ff.png file://{dir}/page.html > /tmp/ff.log 2>&1; python3 {dir}/pngcheck.py /tmp/ff.png 2>/dev/null || tail -c 4000 /tmp/ff.log",
                 dir = firefox::TEST_DIR
             )),
             "top=red middle=red bottom=blue",
@@ -1748,7 +1765,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         if firefox {
             at = step(
                 &format!(
-                    "XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=$W MOZ_ENABLE_WAYLAND=1 HOME=/root MOZ_CRASHREPORTER_DISABLE=1 {}firefox --kiosk file://{}/page.html > /tmp/ffw.log 2>&1 & FF=$!; echo FIREFOX-$((2+2))",
+                    "XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=$W MOZ_ENABLE_WAYLAND=1 HOME=/root MOZ_CRASHREPORTER_DISABLE=1 MOZ_DISABLE_AUTO_SAFE_MODE=1 {}firefox --kiosk file://{}/page.html > /tmp/ffw.log 2>&1 & FF=$!; echo FIREFOX-$((2+2))",
                     // XTASK_FF_ENV: more variables for Firefox (debugging).
                     std::env::var("XTASK_FF_ENV")
                         .map(|v| v + " ")
@@ -1934,7 +1951,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         // the test page: red on top, blue below.
         if firefox {
             send(&format!(
-                "XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-1 MOZ_ENABLE_WAYLAND=1 HOME=/root MOZ_CRASHREPORTER_DISABLE=1 firefox --kiosk file://{}/page.html > /tmp/ffsd.log 2>&1 & FF=$!; echo SDFIREFOX-$((4*4))",
+                "XDG_RUNTIME_DIR=/run/user/0 WAYLAND_DISPLAY=wayland-1 MOZ_ENABLE_WAYLAND=1 HOME=/root MOZ_CRASHREPORTER_DISABLE=1 MOZ_DISABLE_AUTO_SAFE_MODE=1 firefox --kiosk file://{}/page.html > /tmp/ffsd.log 2>&1 & FF=$!; echo SDFIREFOX-$((4*4))",
                 firefox::TEST_DIR
             ));
             let Some(end) = wait_for("SDFIREFOX-16", at, 30) else {
@@ -1956,6 +1973,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
                             "tail -20 /tmp/ffsd.log; tail -20 /tmp/segdesk.log; echo FFLOG-$((6+6))",
                         );
                         wait_for("FFLOG-12", at, 20);
+                        show_screen();
                         return fail(
                             format!(
                                 "segdesk: the {w}x{h} screen is {got:?} (top, bottom), not Firefox's page"
