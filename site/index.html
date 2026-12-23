@@ -218,17 +218,21 @@
     </div>
   </footer>
   <script>
-    // The newest release's version, date and size. Until the first one is
+    // The newest release's version, date, time and size. Until the first one is
     // out, the buttons say so.
     fetch("https://api.github.com/repos/SegMind25/SegOS/releases/latest").then(async r => {
       if (r.ok) {
         const release = await r.json();
-        const day = new Date(release.published_at).toLocaleDateString("en-GB",
+        // (In the visitor's own time zone.)
+        const at = new Date(release.published_at);
+        const day = at.toLocaleDateString("en-GB",
           { day: "numeric", month: "long", year: "numeric" });
+        const time = at.toLocaleTimeString("en-GB",
+          { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
         const iso = release.assets.find(a => a.name === "segos.iso");
         const size = iso ? `, ${(iso.size / 1e9).toFixed(1)} GB` : "";
         for (const p of document.querySelectorAll("[data-release]")) {
-          p.textContent = `Version ${release.tag_name.replace(/^v/, "")}, updated ${day}${size}`;
+          p.textContent = `Version ${release.tag_name.replace(/^v/, "")}, updated ${day} at ${time}${size}`;
           p.hidden = false;
         }
         return;
