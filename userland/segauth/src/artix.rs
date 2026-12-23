@@ -36,6 +36,7 @@ const BASE: &str = "/artix/usr/share/segos/base";
 const PATH: &str = "/usr/local/sbin:/usr/local/bin:/usr/bin";
 /// SegOS's directories that are in `/artix` too.
 const SHARED: [&str; 7] = ["proc", "sys", "dev", "run", "tmp", "home", "mnt"];
+const FONTS: &str = "/usr/share/fonts/truetype";
 /// Never links: SegOS's own, which know its accounts.
 const OURS: [&str; 11] = [
     "segauth",
@@ -213,12 +214,17 @@ fn prepare(uid: u32) -> io::Result<()> {
             bind(ROOT, ROOT)?;
         }
     }
-    for d in SHARED {
-        let (from, to) = (format!("/{d}"), format!("{ROOT}/{d}"));
+    let shared = SHARED
+        .iter()
+        .map(|d| (format!("/{d}"), format!("{ROOT}/{d}")))
+        // SegOS's fonts, where fontconfig looks too: packages do not ask
+        // for any, and there are programs that crash without.
+        .chain([(FONTS.into(), format!("{ROOT}/usr/local/share/fonts/segos"))]);
+    for (from, to) in shared {
         let Ok(a) = std::fs::metadata(&from) else {
             continue;
         };
-        let _ = std::fs::create_dir(&to);
+        let _ = std::fs::create_dir_all(&to);
         let b = std::fs::metadata(&to)?;
         if (a.dev(), a.ino()) == (b.dev(), b.ino()) {
             continue;

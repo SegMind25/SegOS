@@ -210,6 +210,14 @@ impl Desk {
         let area_h = self.h - PANEL;
         let x = ((self.w - g.w) / 2 + (n % 6) * 28 - 70).clamp(0, (self.w - g.w).max(0));
         let y = ((area_h - g.h) / 2 + (n % 6) * 28 - 40).clamp(deco, (area_h - g.h).max(deco));
+        // The installer cannot be made smaller, and what it needs on a
+        // small screen (800x600) is its buttons, bottom right.
+        let installer = self.surface(k).is_some_and(|s| s.app_id == "seginstall");
+        let (x, y) = if installer && (self.w < g.w || area_h - deco < g.h) {
+            (x.min(self.w - g.w), y.min(area_h - g.h))
+        } else {
+            (x, y)
+        };
         let opened = self.wins.iter().map(|w| w.opened + 1).max().unwrap_or(0);
         // One that starts maximized has most of the screen when restored.
         let saved = self.surface(k).is_some_and(|s| s.start_max).then_some((

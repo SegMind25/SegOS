@@ -10,8 +10,10 @@ machine, and choose *Install SegOS* in the launcher to put it on a disk.
 - On the disc: SegOS's desktop and its programs, Firefox, LibreOffice,
   bash, Python and gcc.
 - More programs from Artix Linux in the Terminal: `sudo pacman -S NAME`.
-  Programs with windows work if they can use Wayland; those that need X11
-  do not start.
+  Programs with windows work if they can use Wayland (tried: GNOME's
+  Mines and Chess, KDE's KPatience and KMines, the space shooter
+  `chromium-bsu`); those that need X11 do not start, nor do 32-bit ones
+  such as Steam.
 - It installs next to Windows or another Linux, into free space on the
   disk, and asks at each start which one you want. To make space in Windows:
   Disk Management, right-click `C:`, *Shrink Volume*. Or it takes a whole

@@ -2155,6 +2155,20 @@ fn shell_session(img: &Path) -> Result<(), String> {
             );
         }
         println!("xtask: shell session: segdesk: typed in segterm -> TERM-42");
+        // The desktop's programs have a session bus.
+        if rootfs.join("dbus-daemon").exists() {
+            if let Err(e) = type_usb("env > /tmp/env.txt\n") {
+                return fail(format!("segdesk: send-key: {e}"), &mut child);
+            }
+            send(
+                "for i in $(seq 20); do [ -s /tmp/env.txt ] && break; sleep 0.5; done; sleep 1; (export $(grep ^DBUS_SESSION /tmp/env.txt); dbus-send --session --print-reply --dest=org.freedesktop.DBus / org.freedesktop.DBus.GetId > /dev/null; echo SDBUS-$(($?+5))-${DBUS_SESSION_BUS_ADDRESS##*/})",
+            );
+            let Some(end) = wait_for("SDBUS-5-bus", at, 40) else {
+                return fail("segdesk: its programs have no bus".into(), &mut child);
+            };
+            at = end;
+            println!("xtask: shell session: segdesk: its programs' bus answers");
+        }
         // A Windows program's window, next to the terminal's: green, and
         // it writes what is typed there up to a full stop.
         if windows.exists() {

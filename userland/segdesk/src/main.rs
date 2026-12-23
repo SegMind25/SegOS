@@ -159,6 +159,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
     d.socket = socket.clone();
     d.runtime_dir = runtime.clone();
     d.log = args.iter().any(|a| a == "--log");
+    d.start_bus();
     let _ = screen.set_cursor(&shell::cursor_image(d.theme.pixel));
     screen.move_cursor(d.px as i32, d.py as i32);
     for (i, a) in args.iter().enumerate() {
@@ -171,6 +172,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
     println!("segdesk: {}x{} on {path}", screen.w, screen.h);
 
     let r = serve(&mut d, &mut screen, &mut devices, Some(&listener));
+    d.stop_bus();
     let _ = std::fs::remove_file(&path);
     r
 }

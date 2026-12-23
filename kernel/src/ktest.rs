@@ -72,6 +72,7 @@ const TESTS: &[(&str, fn())] = &[
         "user: raw exit_group(42) from a hand-made ELF",
         user_exit_code,
     ),
+    ("tmpfs: files in pages", crate::fs::tmpfs::file_pages),
     (
         "usb: network descriptors and frames",
         crate::drivers::usb_net::self_test,

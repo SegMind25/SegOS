@@ -370,6 +370,8 @@ pub struct Desk {
     pub start: Instant,
     pub keymap: Option<(RawFd, u32)>,
     pub children: Vec<Child>,
+    /// The programs' session bus (D-Bus) and its address.
+    bus: Option<(Child, String)>,
     pub socket: String,
     pub runtime_dir: String,
     /// Whose desktop it is, for the launcher.
@@ -442,6 +444,7 @@ impl Desk {
             start: Instant::now(),
             keymap: None,
             children: Vec::new(),
+            bus: None,
             socket: String::new(),
             runtime_dir: String::new(),
             user: segauth::by_uid("", segauth::caller())
@@ -552,6 +555,38 @@ impl Desk {
         }
     }
 
+    /// Starts the session's bus, unless there is one already. KDE's
+    /// programs, for one, end at once without it.
+    pub fn start_bus(&mut self) {
+        const DAEMON: &str = "/usr/bin/dbus-daemon";
+        if std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_some()
+            || !std::path::Path::new(DAEMON).exists()
+        {
+            return;
+        }
+        let path = format!("{}/bus", self.runtime_dir);
+        let _ = std::fs::remove_file(&path);
+        let address = format!("unix:path={path}");
+        let bus = std::process::Command::new(DAEMON)
+            .args(["--session", "--nofork", "--nopidfile", "--address"])
+            .arg(&address)
+            .env("WAYLAND_DISPLAY", &self.socket)
+            .env("XDG_RUNTIME_DIR", &self.runtime_dir)
+            .stdin(std::process::Stdio::null())
+            .spawn();
+        match bus {
+            Ok(child) => self.bus = Some((child, address)),
+            Err(e) => eprintln!("segdesk: {DAEMON}: {e}"),
+        }
+    }
+
+    pub fn stop_bus(&mut self) {
+        if let Some((mut child, _)) = self.bus.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+
     pub fn spawn(&mut self, cmd: &str) {
         let mut c = std::process::Command::new("/bin/sh");
         c.arg("-c")
@@ -565,6 +600,9 @@ impl Desk {
             .env_remove("DISPLAY");
         if std::env::var_os("HOME").is_none() {
             c.env("HOME", "/root");
+        }
+        if let Some((_, address)) = &self.bus {
+            c.env("DBUS_SESSION_BUS_ADDRESS", address);
         }
         match c.spawn() {
             Ok(child) => self.children.push(child),
