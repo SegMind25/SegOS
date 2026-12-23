@@ -43,5 +43,6 @@ pub fn netlink_socket(ty: u32, protocol: u32) -> KResult<Arc<dyn Socket>> {
 pub fn init() {
     crate::drivers::virtio_net::init();
     crate::drivers::e1000::init();
+    crate::drivers::realtek::init();
     iface::init();
 }

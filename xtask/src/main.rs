@@ -1332,6 +1332,9 @@ fn shell_session(img: &Path) -> Result<(), String> {
         .args(["-device", "e1000e,netdev=net1,romfile="])
         .args(["-netdev", "user,id=net2,net=10.0.4.0/24"])
         .args(["-device", "igb,netdev=net2,romfile="])
+        // And a Realtek one.
+        .args(["-netdev", "user,id=net5,net=10.0.7.0/24"])
+        .args(["-device", "rtl8139,netdev=net5,romfile="])
         .args(["-display", "none"])
         .stdin(std::process::Stdio::piped())
         .stdout(std::process::Stdio::piped())
@@ -1494,8 +1497,19 @@ fn shell_session(img: &Path) -> Result<(), String> {
             "RNDIS) RNDIS)",
         ));
         steps.push((
+            "ping -c 1 -W 5 10.0.7.2 | grep -c 'bytes from' | sed 's/^/REALTEK=/'",
+            "REALTEK=1",
+        ));
+        steps.push((
             leak(format!(
                 "curl -sS --resolve segos-host:{0}:10.0.5.2 --cacert /etc/segos-test/ca.pem https://segos-host:{0}/big.bin | md5sum",
+                nettest::HTTPS_PORT
+            )),
+            leak(s.big_md5.clone()),
+        ));
+        steps.push((
+            leak(format!(
+                "curl -sS --resolve segos-host:{0}:10.0.7.2 --cacert /etc/segos-test/ca.pem https://segos-host:{0}/big.bin | md5sum",
                 nettest::HTTPS_PORT
             )),
             leak(s.big_md5.clone()),
@@ -1760,13 +1774,13 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ),
         (
             format!("{{\"execute\":\"device_del\",{id}\"unet2\"}}}}"),
-            wait_until(cards, "CARDS=4"),
-            "CARDS=4",
+            wait_until(cards, "CARDS=5"),
+            "CARDS=5",
         ),
         (
             format!("{add}\"2\",\"driver\":\"usb-net\",\"netdev\":\"net4\",\"id\":\"unet5\"}}}}"),
-            wait_until(cards, "CARDS=5"),
-            "CARDS=5",
+            wait_until(cards, "CARDS=6"),
+            "CARDS=6",
         ),
     ] {
         if let Err(e) = qmp(&command) {

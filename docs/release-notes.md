@@ -19,7 +19,8 @@ machine, and choose *Install SegOS* in the launcher to put it on a disk.
   disk, and asks at each start which one you want. To make space in Windows:
   Disk Management, right-click `C:`, *Shrink Volume*. Or it takes a whole
   disk and erases it.
-- Network through a cable (Intel's cards), a USB network adapter, or an
+- Network through a cable (Intel's and Realtek's cards; most Realtek
+  ones not yet tried on a real PC), a USB network adapter, or an
   Android phone with USB tethering.
 - Tested in virtual machines, **not yet on real PCs**: try it from the USB
   stick first, and make a backup before you install it.

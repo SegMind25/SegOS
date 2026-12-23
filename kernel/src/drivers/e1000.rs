@@ -286,7 +286,7 @@ impl NetDevice for E1000 {
 }
 
 /// Waits up to `ms` for `done`.
-fn wait(ms: u64, mut done: impl FnMut() -> bool) -> bool {
+pub(super) fn wait(ms: u64, mut done: impl FnMut() -> bool) -> bool {
     let until = crate::time::monotonic_ns() + ms * 1_000_000;
     while crate::time::monotonic_ns() < until {
         if done() {
@@ -297,7 +297,7 @@ fn wait(ms: u64, mut done: impl FnMut() -> bool) -> bool {
     done()
 }
 
-fn pause(ms: u64) {
+pub(super) fn pause(ms: u64) {
     wait(ms, || false);
 }
 

@@ -351,6 +351,10 @@ user network (10.0.2.2, `segos-host` in `/etc/hosts`).
 
 - **virtio-net** (`drivers/virtio_net.rs`): receive and transmit
   virtqueues, a page per frame, no offloads; received frames raise MSI-X.
+- **Realtek's wired cards** (`drivers/realtek.rs`): RTL8168, 8111, 8101
+  to 8107, 8169 and the 8139C+, which share their rings of descriptors.
+  Tested on QEMU's 8139C+ only. Not there: the 2.5-gigabit 8125, and
+  Realtek's corrections for the PHYs.
 - **Intel's gigabit cards** (`drivers/e1000.rs`): 8254x, 8257x, the I217
   to I219 in Intel's chipsets, 82576, I350, I210 and I211; MSI
   (`drivers/msi.rs`). Tested on the three QEMU emulates (82540EM, 82574L,

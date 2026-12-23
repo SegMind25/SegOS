@@ -370,7 +370,7 @@ disk, erases it, and asks you to confirm that first.
 Before installing next to something you need, make a backup, and try SegOS
 from the USB stick: that changes nothing on the computer.
 
-For the network, plug in a cable (Intel's cards) or a USB network adapter,
+For the network, plug in a cable (Intel's or Realtek's cards) or a USB network adapter,
 or connect a phone with its USB cable and turn on USB tethering. The adapter
 or phone has to speak CDC-ECM, CDC-NCM or RNDIS, as Android phones and many
 adapters do; iPhones do not.

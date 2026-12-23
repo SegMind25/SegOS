@@ -9,6 +9,7 @@ pub mod msi;
 pub mod nvme;
 pub mod pci;
 pub mod ps2kbd;
+pub mod realtek;
 pub mod usb_net;
 pub mod usb_storage;
 pub mod virtio_blk;
