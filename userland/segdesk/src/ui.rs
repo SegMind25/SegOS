@@ -664,7 +664,7 @@ pub fn home() -> std::path::PathBuf {
 }
 
 /// Starts a program of the desktop without waiting for it.
-pub fn start(program: &str, args: &[&std::ffi::OsStr]) -> io::Result<()> {
+pub fn start(program: impl AsRef<std::ffi::OsStr>, args: &[&std::ffi::OsStr]) -> io::Result<()> {
     let mut child = std::process::Command::new(program).args(args).spawn()?;
     std::thread::spawn(move || child.wait());
     Ok(())

@@ -44,6 +44,7 @@ mod ui;
 mod view;
 mod win;
 mod wire;
+mod x;
 
 use desk::{Client, Desk};
 use std::os::fd::AsRawFd;
@@ -88,6 +89,10 @@ fn main() {
     }
     if name == "segterm" || args.get(1).is_some_and(|a| a == "--term") {
         segterm::main(&args);
+        return;
+    }
+    if name == "segx" || args.get(1).is_some_and(|a| a == "--segx") {
+        x::main(&args);
         return;
     }
     if let Some(i) = args.iter().position(|a| a == "--snapshot") {
@@ -160,8 +165,11 @@ fn run(args: &[String]) -> std::io::Result<()> {
     d.runtime_dir = runtime.clone();
     d.log = args.iter().any(|a| a == "--log");
     d.start_bus();
-    let _ = screen.set_cursor(&shell::cursor_image(d.theme.pixel));
-    screen.move_cursor(d.px as i32, d.py as i32);
+    d.cursor_changed = true;
+    match x::Door::open() {
+        Ok(door) => d.x11 = Some(door),
+        Err(e) => eprintln!("segdesk: X11 programs cannot run: {e}"),
+    }
     for (i, a) in args.iter().enumerate() {
         if a == "--run"
             && let Some(cmd) = args.get(i + 1)
@@ -201,9 +209,12 @@ fn serve(
             d.dirty = true;
         }
         d.check_theme();
+        d.check_constraints();
         if d.cursor_changed {
             d.cursor_changed = false;
-            let _ = screen.set_cursor(&shell::cursor_image(d.theme.pixel));
+            let (image, at) = d.pointer_image();
+            let _ = screen.set_cursor(&image, at);
+            screen.move_cursor(d.px as i32, d.py as i32);
         }
         let since = last_frame.elapsed();
         if (d.dirty || d.damage.is_some()) && since >= FRAME {
@@ -258,7 +269,21 @@ fn serve(
                 revents: 0,
             });
         }
+        let x11 = fds.len();
+        for fd in d.x11.iter().flat_map(|x| x.fds()) {
+            fds.push(PollFd {
+                fd,
+                events: POLLIN,
+                revents: 0,
+            });
+        }
         sys::wait(&mut fds, timeout)?;
+        if fds[x11..].iter().any(|f| f.revents & POLLIN != 0)
+            && let Some(x) = &mut d.x11
+            && let Err(e) = x.start(&d.socket, &d.runtime_dir)
+        {
+            eprintln!("segdesk: segx: {e}");
+        }
 
         if fds[0].revents & POLLIN != 0
             && let Some(listener) = listener

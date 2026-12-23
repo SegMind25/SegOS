@@ -191,6 +191,23 @@ static void files(void)
 
 	char cwd[256];
 	CHECK(getcwd(cwd, sizeof cwd) != NULL && cwd[0] == '/');
+	/* The old creat, and the ways to have a file written out. */
+	fd = (int)syscall(SYS_creat, name, 0640);
+	CHECK(fd >= 0 && (fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY);
+	CHECK(write(fd, "abc", 3) == 3 && fstat(fd, &st) == 0 && st.st_size == 3);
+	CHECK((st.st_mode & 07777) == 0640);
+	CHECK(sync_file_range(fd, 0, 3, SYNC_FILE_RANGE_WRITE) == 0 && syncfs(fd) == 0);
+	CHECK(close(fd) == 0 && syncfs(fd) == -1 && errno == EBADF);
+	fd = (int)syscall(SYS_creat, name, 0600);
+	CHECK(fstat(fd, &st) == 0 && st.st_size == 0 && close(fd) == 0 && unlink(name) == 0);
+
+	/* O_PATH: the other ways to open mean nothing with it. */
+	fd = open(".", O_PATH | O_RDWR | O_CLOEXEC);
+	CHECK(fd >= 0 && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode));
+	CHECK((fcntl(fd, F_GETFL) & (O_PATH | O_ACCMODE)) == O_PATH);
+	close(fd);
+	CHECK(open("segos-none", O_PATH | O_CREAT | O_RDWR, 0644) == -1 && errno == ENOENT);
+
 	fd = open("/dev/null", O_RDWR);
 	CHECK(fd >= 0);
 	CHECK(write(fd, "gone", 4) == 4 && read(fd, buf, 4) == 0);

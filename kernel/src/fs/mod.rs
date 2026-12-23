@@ -368,7 +368,7 @@ pub fn root() -> Arc<dyn Inode> {
     system_root()
 }
 
-fn system_root() -> Arc<dyn Inode> {
+pub(crate) fn system_root() -> Arc<dyn Inode> {
     mount::cross_down(base_root())
 }
 

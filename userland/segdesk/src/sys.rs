@@ -57,6 +57,13 @@ unsafe extern "C" {
     fn recvmsg(fd: c_int, msg: *mut MsgHdr, flags: c_int) -> isize;
     fn memfd_create(name: *const u8, flags: u32) -> c_int;
     fn close(fd: c_int) -> c_int;
+    fn getuid() -> u32;
+    fn getsockopt(fd: c_int, level: c_int, name: c_int, value: *mut c_void, len: *mut u32)
+    -> c_int;
+    fn ftruncate(fd: c_int, len: i64) -> c_int;
+    fn shmat(id: c_int, addr: *const c_void, flags: c_int) -> *mut c_void;
+    fn shmdt(addr: *const c_void) -> c_int;
+    fn shmctl(id: c_int, cmd: c_int, buf: *mut c_void) -> c_int;
     fn fcntl(fd: c_int, cmd: c_int, arg: c_int) -> c_int;
     fn setsid() -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
@@ -116,6 +123,9 @@ impl Map {
     }
     pub fn bytes(&self) -> &[u8] {
         unsafe { std::slice::from_raw_parts(self.ptr, self.len) }
+    }
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.ptr, self.len) }
     }
     pub fn words_mut(&mut self) -> &mut [u32] {
         unsafe { std::slice::from_raw_parts_mut(self.ptr.cast(), self.len / 4) }
@@ -253,4 +263,60 @@ pub fn halt(restart: bool) {
         sync();
         reboot(if restart { 0x0123_4567 } else { 0x4321_fedc });
     }
+}
+
+/// Memory shared by its System V number, as X11 programs do.
+pub struct Shared {
+    at: *mut c_void,
+    len: usize,
+}
+
+impl Shared {
+    pub fn attach(id: c_int) -> io::Result<Shared> {
+        // shmid_ds: the size follows the 48 bytes of permissions.
+        let mut ds = [0u64; 32];
+        check(unsafe { shmctl(id, 2, ds.as_mut_ptr().cast()) } as isize)?;
+        let at = unsafe { shmat(id, std::ptr::null(), 0) };
+        if at as isize == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Shared {
+            at,
+            len: ds[6] as usize,
+        })
+    }
+    pub fn bytes(&self) -> &[u8] {
+        unsafe { std::slice::from_raw_parts(self.at.cast(), self.len) }
+    }
+    pub fn bytes_mut(&mut self) -> &mut [u8] {
+        unsafe { std::slice::from_raw_parts_mut(self.at.cast(), self.len) }
+    }
+}
+
+impl Drop for Shared {
+    fn drop(&mut self) {
+        unsafe { shmdt(self.at) };
+    }
+}
+
+/// A file in memory, of `len` zeros.
+pub fn memfd(len: usize) -> io::Result<c_int> {
+    let fd = unsafe { memfd_create(c"segx".as_ptr().cast(), 1) };
+    check(fd as isize)?;
+    check(unsafe { ftruncate(fd, len as i64) } as isize)?;
+    Ok(fd)
+}
+
+/// How long the file behind `fd` is.
+pub fn file_len(fd: c_int) -> usize {
+    std::fs::metadata(format!("/proc/self/fd/{fd}")).map_or(0, |m| m.len() as usize)
+}
+
+/// Whether the program at the other end of a socket is the same user's,
+/// or root's.
+pub fn is_own(fd: c_int) -> bool {
+    let mut cred = [0u32; 3]; // pid, uid, gid
+    let mut len = 12;
+    let r = unsafe { getsockopt(fd, 1, 17, cred.as_mut_ptr().cast(), &mut len) };
+    r == 0 && (cred[1] == 0 || cred[1] == unsafe { getuid() })
 }

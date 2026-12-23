@@ -26,6 +26,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/syscall.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -264,6 +265,23 @@ static void signals(void)
 	CHECK(waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM);
 }
 
+/* /proc/<pid>/root and cwd lead to the directories themselves, for those
+ * who may trace the process. */
+static void proc_dirs(void)
+{
+	struct stat a, b;
+	char p[64], cwd[64];
+	CHECK(chdir(dir) == 0 && link_is("/proc/self/cwd", dir) && chdir("/") == 0);
+	CHECK(link_is("/proc/self/root", "/"));
+	CHECK(stat("/proc/self/root/", &a) == 0 && stat("/", &b) == 0 && a.st_ino == b.st_ino);
+	CHECK(stat("/proc/self/root/proc/self/root", &a) == 0 && S_ISDIR(a.st_mode));
+	int fd = open("/proc/self/root", O_RDONLY | O_DIRECTORY);
+	CHECK(fd >= 0 && close(fd) == 0);
+	snprintf(p, sizeof p, "/proc/%d/root", other);
+	CHECK(readlink(p, cwd, sizeof cwd) == -1 && errno == EACCES);
+	CHECK(open(p, O_RDONLY) == -1 && errno == EACCES);
+}
+
 /* /proc/self/status's Uid: line: four equal numbers, the caller's. */
 static int status_ids(const char *key, unsigned want)
 {
@@ -346,6 +364,50 @@ static void user_namespace(void)
 	CHECK(waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0);
 }
 
+/* Who is on the other end of a socket, and who sent a message: the ids of
+ * whoever connected, which a D-Bus daemon goes by. */
+static void sockets(void)
+{
+	int sv[2];
+	struct ucred cr = { 0, 0, 0 };
+	socklen_t len = sizeof cr;
+	CHECK(socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0);
+	CHECK(getsockopt(sv[0], SOL_SOCKET, SO_PEERCRED, &cr, &len) == 0 && len == sizeof cr);
+	CHECK(cr.pid == getpid() && cr.uid == me && cr.gid == my_gid);
+	int on = 1;
+	CHECK(setsockopt(sv[1], SOL_SOCKET, SO_PASSCRED, &on, sizeof on) == 0);
+	CHECK(write(sv[0], "x", 1) == 1);
+	char c, control[64];
+	struct iovec iov = { &c, 1 };
+	struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = control,
+			    .msg_controllen = sizeof control };
+	CHECK(recvmsg(sv[1], &m, 0) == 1);
+	struct cmsghdr *h = CMSG_FIRSTHDR(&m);
+	CHECK(h && h->cmsg_type == SCM_CREDENTIALS);
+	if (h)
+		memcpy(&cr, CMSG_DATA(h), sizeof cr);
+	CHECK(cr.pid == getpid() && cr.uid == me && cr.gid == my_gid);
+	close(sv[0]);
+	close(sv[1]);
+
+	struct sockaddr_un a = { .sun_family = AF_UNIX };
+	snprintf(a.sun_path, sizeof a.sun_path, "%s/s", dir);
+	int srv = socket(AF_UNIX, SOCK_STREAM, 0), cl = socket(AF_UNIX, SOCK_STREAM, 0);
+	CHECK(bind(srv, (struct sockaddr *)&a, sizeof a) == 0 && listen(srv, 1) == 0);
+	CHECK(connect(cl, (struct sockaddr *)&a, sizeof a) == 0);
+	int s = accept(srv, NULL, NULL);
+	len = sizeof cr;
+	CHECK(getsockopt(s, SOL_SOCKET, SO_PEERCRED, &cr, &len) == 0 && cr.uid == me &&
+	      cr.gid == my_gid);
+	len = sizeof cr;
+	CHECK(getsockopt(cl, SOL_SOCKET, SO_PEERCRED, &cr, &len) == 0 && cr.uid == me &&
+	      cr.gid == my_gid);
+	close(s);
+	close(cl);
+	close(srv);
+	unlink(a.sun_path);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -388,8 +450,12 @@ int main(void)
 	descriptors();
 	printf("# directories\n");
 	directories();
+	printf("# a process's directories in /proc\n");
+	proc_dirs();
 	printf("# signals\n");
 	signals();
+	printf("# sockets\n");
+	sockets();
 	printf("# /proc\n");
 	proc_status();
 	printf("# a user namespace of its own\n");

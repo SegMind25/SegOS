@@ -491,6 +491,11 @@ fn open_within(
     mode: u32,
     limits: u64,
 ) -> KResult<u64> {
+    // O_PATH only names the file: how to read, write or make it is ignored.
+    let flags = match flags & O_PATH {
+        0 => flags,
+        _ => flags & (O_PATH | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC),
+    };
     let follow = flags & O_NOFOLLOW == 0;
     let mut created = false;
     let (inode, name) = if flags & O_CREAT != 0 {
@@ -968,6 +973,11 @@ fn record_lock(ctx: &Ctx, f: &File, owner: fs::reclock::Owner, op: u32, arg: u64
     let pid = if ofd { 0 } else { ctx.process().pid };
     reclock::lock(f, owner, pid, range, exclusive, op == 2)?;
     Ok(0)
+}
+
+/// EBADF unless `fd` is open.
+pub fn check_fd(ctx: &Ctx, fd: i32) -> KResult<u64> {
+    file(ctx, fd).map(|_| 0)
 }
 
 pub fn fsync(ctx: &Ctx, fd: i32) -> KResult<u64> {

@@ -20,13 +20,20 @@ use core::sync::atomic::{AtomicU64, Ordering};
 /// Bytes a queue holds before writers wait (Linux's default socket buffer).
 const CAPACITY: usize = 212_992;
 
+/// The process on the other end.
+#[derive(Clone)]
+struct Peer {
+    who: Who,
+    groups: Arc<[u32]>,
+}
+
 struct Msg {
     data: Vec<u8>,
     /// Bytes already read (streams read messages in pieces).
     read: usize,
     from: Option<Vec<u8>>,
     rights: Vec<Arc<File>>,
-    creds: (u32, u32, u32),
+    creds: Who,
 }
 
 /// One direction of a connection, or a datagram socket's inbox.
@@ -117,9 +124,10 @@ pub struct UnixSocket {
     wait: WaitQueue,
     /// Connections made or waiting to be accepted, so far.
     connects: AtomicU64,
-    /// Who created it: (pid, uid, gid) for SO_PEERCRED.
-    creds: (u32, u32, u32),
-    peer_creds: SpinLock<Option<(u32, u32, u32)>>,
+    /// Who is on the other end (SO_PEERCRED, SO_PEERGROUPS): who called
+    /// `connect` or `socketpair`; for a client, and on a listening socket,
+    /// who called `listen`.
+    peer: SpinLock<Option<Peer>>,
     shut_rd: core::sync::atomic::AtomicBool,
     shut_wr: core::sync::atomic::AtomicBool,
     passcred: core::sync::atomic::AtomicBool,
@@ -131,9 +139,32 @@ static ABSTRACT: SpinLock<BTreeMap<Vec<u8>, Weak<UnixSocket>>> = SpinLock::new(B
 /// to is here, by device and inode number, until the socket closes).
 static ON_DISK: SpinLock<BTreeMap<(u64, u64), Weak<UnixSocket>>> = SpinLock::new(BTreeMap::new());
 
-fn my_creds() -> (u32, u32, u32) {
-    let pid = crate::task::current().user().map_or(0, |u| u.process.pid);
-    (pid, 0, 0)
+/// The calling thread's effective ids, as the other end will see them.
+fn my_creds() -> Option<Peer> {
+    let task = crate::task::current();
+    let u = task.user()?;
+    let c = u.creds.lock();
+    Some(Peer {
+        who: Who {
+            pid: u.process.pid,
+            uid: c.euid,
+            gid: c.egid,
+        },
+        groups: c.groups.clone(),
+    })
+}
+
+/// The calling thread's real ids, as a message carries them.
+fn sender() -> Who {
+    let task = crate::task::current();
+    task.user().map_or(Who::default(), |u| {
+        let c = u.creds.lock();
+        Who {
+            pid: u.process.pid,
+            uid: c.uid,
+            gid: c.gid,
+        }
+    })
 }
 
 pub fn new_socket(ty: u32) -> KResult<Arc<dyn Socket>> {
@@ -158,8 +189,7 @@ fn make(ty: u32) -> Arc<UnixSocket> {
         }),
         wait: WaitQueue::new(),
         connects: AtomicU64::new(1),
-        creds: my_creds(),
-        peer_creds: SpinLock::new(None),
+        peer: SpinLock::new(None),
         shut_rd: Default::default(),
         shut_wr: Default::default(),
         passcred: Default::default(),
@@ -174,8 +204,8 @@ pub fn pair(ty: u32) -> KResult<(Arc<dyn Socket>, Arc<dyn Socket>)> {
     let (a, b) = (make(ty), make(ty));
     connect_pair(&a, &b);
     let c = my_creds();
-    *a.peer_creds.lock() = Some(c);
-    *b.peer_creds.lock() = Some(c);
+    *a.peer.lock() = c.clone();
+    *b.peer.lock() = c;
     Ok((a, b))
 }
 
@@ -403,6 +433,8 @@ impl Socket for UnixSocket {
             State::Listening { backlog: b, .. } => *b = (backlog as usize).clamp(1, 4096),
             _ => return Err(Errno::EINVAL),
         }
+        drop(st);
+        *self.peer.lock() = my_creds();
         Ok(())
     }
 
@@ -454,8 +486,8 @@ impl Socket for UnixSocket {
             }
             let me = self.this();
             connect_pair(&me, &server);
-            *server.peer_creds.lock() = Some(self.creds);
-            *me.peer_creds.lock() = Some(target.creds);
+            *server.peer.lock() = my_creds();
+            *me.peer.lock() = target.peer.lock().clone();
             pending.push_back(server);
             me.connects.fetch_add(1, Ordering::Release);
         }
@@ -535,7 +567,7 @@ impl Socket for UnixSocket {
             read: 0,
             from,
             rights,
-            creds: self.creds,
+            creds: sender(),
         });
         q.bytes.fetch_add(n as u64, Ordering::AcqRel);
         q.arrived();
@@ -704,17 +736,16 @@ impl Socket for UnixSocket {
             SO_ACCEPTCONN => int(matches!(&*self.state.lock(), State::Listening { .. }) as u32),
             SO_DOMAIN => int(AF_UNIX as u32),
             SO_PEERCRED => {
-                let (pid, uid, gid) = self.peer_creds.lock().unwrap_or((0, u32::MAX, u32::MAX));
-                [pid, uid, gid]
+                let who = self.peer.lock().as_ref().map(|p| p.who);
+                // Nobody: pid 0, ids -1.
+                who.map_or([0, u32::MAX, u32::MAX], |w| w.seen_by_caller())
                     .iter()
                     .flat_map(|v| v.to_le_bytes())
                     .collect()
             }
             SO_PEERGROUPS => {
-                // No supplementary groups tracked; return empty (length 0) in the buffer
-                // but the kernel setsockopt/getsockopt copies what we return. Here we
-                // return the raw bytes; the syscall layer will copy to user space.
-                Vec::new()
+                let peer = self.peer.lock().clone().ok_or(Errno::ENODATA)?;
+                super::socket::groups_seen_by_caller(&peer.groups)
             }
             _ => return Err(Errno::ENOPROTOOPT),
         })

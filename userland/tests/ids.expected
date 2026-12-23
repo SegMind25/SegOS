@@ -81,11 +81,32 @@ ok   chmod(d, 0700) == 0 && rename(inner, other) == 0 && unlink(other) == 0
 ok   rmdir(d) == 0
 ok   unlink("/nonexistent-ids-test") == -1 && errno == ENOENT
 ok   mkdir("/ids-test", 0755) == -1 && errno == EACCES
+# a process's directories in /proc
+ok   chdir(dir) == 0 && link_is("/proc/self/cwd", dir) && chdir("/") == 0
+ok   link_is("/proc/self/root", "/")
+ok   stat("/proc/self/root/", &a) == 0 && stat("/", &b) == 0 && a.st_ino == b.st_ino
+ok   stat("/proc/self/root/proc/self/root", &a) == 0 && S_ISDIR(a.st_mode)
+ok   fd >= 0 && close(fd) == 0
+ok   readlink(p, cwd, sizeof cwd) == -1 && errno == EACCES
+ok   open(p, O_RDONLY) == -1 && errno == EACCES
 # signals
 ok   kill(other, 0) == -1 && errno == EPERM
 ok   kill(other, SIGUSR1) == -1 && errno == EPERM
 ok   kill(pid, 0) == 0 && kill(pid, SIGTERM) == 0
 ok   waitpid(pid, &status, 0) == pid && WIFSIGNALED(status) && WTERMSIG(status) == SIGTERM
+# sockets
+ok   socketpair(AF_UNIX, SOCK_STREAM, 0, sv) == 0
+ok   getsockopt(sv[0], SOL_SOCKET, SO_PEERCRED, &cr, &len) == 0 && len == sizeof cr
+ok   cr.pid == getpid() && cr.uid == me && cr.gid == my_gid
+ok   setsockopt(sv[1], SOL_SOCKET, SO_PASSCRED, &on, sizeof on) == 0
+ok   write(sv[0], "x", 1) == 1
+ok   recvmsg(sv[1], &m, 0) == 1
+ok   h && h->cmsg_type == SCM_CREDENTIALS
+ok   cr.pid == getpid() && cr.uid == me && cr.gid == my_gid
+ok   bind(srv, (struct sockaddr *)&a, sizeof a) == 0 && listen(srv, 1) == 0
+ok   connect(cl, (struct sockaddr *)&a, sizeof a) == 0
+ok   getsockopt(s, SOL_SOCKET, SO_PEERCRED, &cr, &len) == 0 && cr.uid == me && cr.gid == my_gid
+ok   getsockopt(cl, SOL_SOCKET, SO_PEERCRED, &cr, &len) == 0 && cr.uid == me && cr.gid == my_gid
 # /proc
 ok   status_ids("\nUid:", me)
 ok   status_ids("\nGid:", my_gid)

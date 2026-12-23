@@ -174,6 +174,11 @@ pub fn getsockopt(
     let f = sock_file(ctx, fd)?;
     let v = socket_of(&*f.inode)?.get_option(level, name)?;
     let cap: u32 = ctx.mm().read(len_ptr)?;
+    if level == SOL_SOCKET && name == SO_PEERGROUPS && v.len() > cap as usize {
+        // All or none: the length says how much room they need.
+        ctx.mm().write(len_ptr, &(v.len() as u32))?;
+        return Err(Errno::ERANGE);
+    }
     let n = v.len().min(cap as usize);
     ctx.mm().copy_to(val, &v[..n])?;
     ctx.mm().write(len_ptr, &(n as u32))?;
@@ -356,13 +361,13 @@ pub fn recvmsg(ctx: &Ctx, fd: i32, msg: u64, flags: u32) -> KResult<u64> {
         }
         control.resize(len.next_multiple_of(8), 0);
     }
-    if let Some((pid, uid, gid)) = r.creds
+    if let Some(who) = r.creds
         && passcred(&s)
     {
         control.extend_from_slice(&28u64.to_le_bytes());
         control.extend_from_slice(&SOL_SOCKET.to_le_bytes());
         control.extend_from_slice(&SCM_CREDENTIALS.to_le_bytes());
-        for v in [pid, uid, gid] {
+        for v in who.seen_by_caller() {
             control.extend_from_slice(&v.to_le_bytes());
         }
         control.resize(control.len().next_multiple_of(8), 0);

@@ -58,6 +58,13 @@ pub enum Kind {
     DecoManager,
     /// A toplevel decoration object, for this wl_surface.
     Deco(u32),
+    RelativeManager,
+    RelativePointer,
+    Constraints,
+    /// Keeps the pointer where it is, or in its window.
+    Constraint,
+    ShapeManager,
+    ShapeDevice,
 }
 
 #[derive(Clone, Copy)]
@@ -163,6 +170,8 @@ pub struct Surface {
     pub configured: bool,
     /// The size it was last sent.
     pub sent: (i32, i32),
+    /// It has the whole screen, without the panel.
+    pub full: bool,
     /// It asked to be maximized before it was on the screen.
     pub start_max: bool,
     pub acked: bool,
@@ -205,6 +214,7 @@ pub struct Client {
     pub buffers: HashMap<u32, Buffer>,
     pub positioners: HashMap<u32, Positioner>,
     pub pointers: Vec<u32>,
+    pub relatives: Vec<u32>,
     pub keyboards: Vec<u32>,
 }
 
@@ -236,6 +246,7 @@ impl Client {
             buffers: HashMap::new(),
             positioners: HashMap::new(),
             pointers: Vec::new(),
+            relatives: Vec::new(),
             keyboards: Vec::new(),
         }
     }
@@ -294,9 +305,33 @@ pub struct Win {
     pub opened: u32,
     /// Its place before it was maximized.
     pub saved: Option<(i32, i32, i32, i32)>,
+    /// The same, before it had the whole screen.
+    pub before: Option<(i32, i32, i32, i32)>,
     /// The right and bottom edges that stay where they are while the
     /// window is resized by its left or top one.
     pub anchor: (Option<i32>, Option<i32>),
+}
+
+/// What the pointer looks like.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Pointer {
+    /// One of ours, by its number in the cursor-shape protocol.
+    Shape(u32),
+    Hidden,
+    /// A surface, and the point on it that points.
+    Surface(SKey, i32, i32),
+}
+
+/// A program's wish that the pointer stays where it is, or inside its
+/// window: games look around with the mouse.
+pub struct Constraint {
+    pub c: Cid,
+    pub id: u32,
+    pub s: u32,
+    pub confine: bool,
+    pub on: bool,
+    /// Where the program would have the pointer when it is free again.
+    pub hint: Option<(f64, f64)>,
 }
 
 /// A popup (menu, tooltip): placed relative to its parent's geometry.
@@ -360,7 +395,13 @@ pub struct Desk {
     pub theme: &'static crate::theme::Theme,
     /// When the saved theme was last read, to see it change.
     pub theme_stamp: crate::theme::Stamp,
-    /// The pointer's image must be set again (the theme changed).
+    /// The buttons that were pressed on `ptr_focus` and are still down.
+    pub held: u32,
+    pub pointer: Pointer,
+    pub constraints: Vec<Constraint>,
+    /// The sockets X11 programs connect to, and the server for them.
+    pub x11: Option<crate::x::Door>,
+    /// The pointer's image must be set again.
     pub cursor_changed: bool,
     pub frame: Vec<u32>,
     /// Everything is to be drawn again.
@@ -438,6 +479,10 @@ impl Desk {
             theme,
             theme_stamp: crate::theme::stamp(),
             cursor_changed: false,
+            held: 0,
+            pointer: Pointer::Shape(1),
+            constraints: Vec::new(),
+            x11: None,
             frame: vec![0; (w * h) as usize],
             dirty: true,
             damage: None,
@@ -547,6 +592,9 @@ impl Desk {
         let Some(s) = self.surface(k) else {
             return false;
         };
+        if s.full {
+            return false;
+        }
         match s.ssd {
             Some(v) => v,
             // Clients that draw their own frame and shadow say so with a
@@ -595,9 +643,15 @@ impl Desk {
             .env("XDG_RUNTIME_DIR", &self.runtime_dir)
             .env("XDG_SESSION_TYPE", "wayland")
             .env("MOZ_ENABLE_WAYLAND", "1")
-            .env("GDK_BACKEND", "wayland")
-            .env("QT_QPA_PLATFORM", "wayland")
-            .env_remove("DISPLAY");
+            .env("GDK_BACKEND", "wayland,x11")
+            .env("QT_QPA_PLATFORM", "wayland;xcb")
+            // AppImages mount themselves with FUSE, which SegOS has not:
+            // this has them unpacked into /tmp while they run.
+            .env("APPIMAGE_EXTRACT_AND_RUN", "1");
+        match &self.x11 {
+            Some(x) => c.env("DISPLAY", &x.display),
+            None => c.env_remove("DISPLAY"),
+        };
         if std::env::var_os("HOME").is_none() {
             c.env("HOME", "/root");
         }
@@ -614,6 +668,9 @@ impl Desk {
     pub fn reap(&mut self) {
         self.children
             .retain_mut(|c| matches!(c.try_wait(), Ok(None)));
+        if let Some(x) = &mut self.x11 {
+            x.reap();
+        }
     }
 }
 

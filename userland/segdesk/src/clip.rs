@@ -109,6 +109,11 @@ impl Clip {
         }
     }
 
+    /// Whether another program's text is in the clipboard.
+    pub fn of_others(&self) -> bool {
+        self.source == 0 && self.selection != 0
+    }
+
     /// The clipboard's text.
     pub fn paste(&mut self, wl: &mut Wl) -> Option<String> {
         if self.source != 0 {

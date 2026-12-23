@@ -104,6 +104,8 @@ const PACKAGES: &[&str] = &[
     "libgles2",
     "libgl1",
     "libgbm1",
+    // A small X11 program, for the desktop's X11 server.
+    "xterm",
     // Phase 9: a debugging tool on ptrace.
     "strace",
     // Phase 10: resize2fs, for the installer.
@@ -320,11 +322,14 @@ pub fn add(tree: &Path, extra: &[String]) -> Result<usize, String> {
             continue;
         }
         for lib in libraries(&p) {
-            // Also the file a library symlink points to.
-            let real = std::fs::canonicalize(&lib)
-                .map(|r| r.display().to_string())
-                .unwrap_or(lib.clone());
-            for l in [lib, real] {
+            // Also what a library's symbolic link points to, which may be
+            // a link too.
+            let mut next = Some(PathBuf::from(lib));
+            while let Some(l) = next {
+                next = std::fs::read_link(&l)
+                    .ok()
+                    .map(|to| l.parent().unwrap_or(Path::new("/")).join(to));
+                let l = l.display().to_string();
                 if files.insert(l.clone()) {
                     todo.push(l);
                 }

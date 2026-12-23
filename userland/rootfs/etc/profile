@@ -1,6 +1,8 @@
 # Read by login shells.
 export PATH=/usr/local/artix/bin:/usr/sbin:/usr/bin:/sbin:/bin
 export HOME="${HOME:-/root}"
+# AppImages are unpacked into /tmp while they run (SegOS has no FUSE).
+export APPIMAGE_EXTRACT_AND_RUN=1
 export PS1='\u@\h:\w\$ '
 alias ll='ls -l'
 # BusyBox's shell has some of these built in, but only SegOS's may read and change

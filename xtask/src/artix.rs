@@ -42,6 +42,8 @@ const BASE: &[&str] = &[
     "grep",
     "sed",
     "shadow",
+    // Many packages' scripts call it (Steam's, dpkg, makepkg).
+    "tar",
     "esysusers",
     "etmpfiles",
 ];

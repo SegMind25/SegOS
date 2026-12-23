@@ -45,7 +45,8 @@ fn greet(devices: &mut Devices, last: Option<&str>) -> io::Result<Option<Choice>
     let mut screen = Screen::open("/dev/dri/card0")?;
     let mut d = Desk::new(screen.w, screen.h);
     d.lock = Some(Lock::greeter(last));
-    let _ = screen.set_cursor(&crate::shell::cursor_image(d.theme.pixel));
+    let (image, at) = d.pointer_image();
+    let _ = screen.set_cursor(&image, at);
     screen.move_cursor(d.px as i32, d.py as i32);
     println!("segdesk: the login screen, {}x{}", screen.w, screen.h);
     crate::serve(&mut d, &mut screen, devices, None)?;

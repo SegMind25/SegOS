@@ -80,6 +80,15 @@ ok   unlink("segos-basics.dir/./inner") == 0
 ok   rmdir("segos-basics.dir") == 0
 ok   open("segos-basics.dir/inner", O_RDONLY) == -1 && errno == ENOENT
 ok   getcwd(cwd, sizeof cwd) != NULL && cwd[0] == '/'
+ok   fd >= 0 && (fcntl(fd, F_GETFL) & O_ACCMODE) == O_WRONLY
+ok   write(fd, "abc", 3) == 3 && fstat(fd, &st) == 0 && st.st_size == 3
+ok   (st.st_mode & 07777) == 0640
+ok   sync_file_range(fd, 0, 3, SYNC_FILE_RANGE_WRITE) == 0 && syncfs(fd) == 0
+ok   close(fd) == 0 && syncfs(fd) == -1 && errno == EBADF
+ok   fstat(fd, &st) == 0 && st.st_size == 0 && close(fd) == 0 && unlink(name) == 0
+ok   fd >= 0 && fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)
+ok   (fcntl(fd, F_GETFL) & (O_PATH | O_ACCMODE)) == O_PATH
+ok   open("segos-none", O_PATH | O_CREAT | O_RDWR, 0644) == -1 && errno == ENOENT
 ok   fd >= 0
 ok   write(fd, "gone", 4) == 4 && read(fd, buf, 4) == 0
 ok   close(fd) == 0

@@ -18,6 +18,9 @@ pub const GLOBALS: &[(&str, u32)] = &[
     ("wl_data_device_manager", 3),
     ("wl_subcompositor", 1),
     ("zxdg_decoration_manager_v1", 1),
+    ("zwp_relative_pointer_manager_v1", 1),
+    ("zwp_pointer_constraints_v1", 1),
+    ("wp_cursor_shape_manager_v1", 1),
     // Only offered when the GPU draws in 3D: it stays last.
     ("zwp_linux_dmabuf_v1", 4),
 ];
@@ -200,7 +203,66 @@ impl Desk {
                 }
                 self.remove_obj(c, obj);
             }
+            (Kind::Pointer, 0) => {
+                let (_serial, s, x, y) = (a.u32(), a.u32(), a.i32(), a.i32());
+                self.set_pointer(
+                    c,
+                    match s {
+                        0 => Pointer::Hidden,
+                        s => Pointer::Surface(key(s), x, y),
+                    },
+                );
+            }
             (Kind::Pointer | Kind::Keyboard, _) => {}
+            (Kind::RelativeManager, 1) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::RelativePointer, 1);
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.relatives.push(id);
+                }
+            }
+            (Kind::RelativePointer, _) => {
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.relatives.retain(|r| *r != obj);
+                }
+                self.remove_obj(c, obj);
+            }
+            (Kind::Constraints, 1 | 2) => {
+                let (id, s) = (a.u32(), a.u32());
+                self.add_obj(c, id, Kind::Constraint, 1);
+                self.constraints.push(Constraint {
+                    c,
+                    id,
+                    s,
+                    confine: op == 2,
+                    on: false,
+                    hint: None,
+                });
+            }
+            (Kind::Constraint, 0) => {
+                self.end_constraint(c, obj);
+                self.remove_obj(c, obj);
+            }
+            (Kind::Constraint, 1) => {
+                let at = (a.i32() as f64 / 256.0, a.i32() as f64 / 256.0);
+                let mine = |l: &&mut Constraint| (l.c, l.id) == (c, obj);
+                if let Some(l) = self.constraints.iter_mut().find(mine) {
+                    l.hint = (!l.confine).then_some(at);
+                }
+            }
+            (Kind::Constraint, _) => {}
+            (Kind::ShapeManager, 1 | 2) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::ShapeDevice, 1);
+            }
+            (Kind::ShapeDevice, 1) => {
+                let (_serial, shape) = (a.u32(), a.u32());
+                self.set_pointer(c, Pointer::Shape(shape));
+            }
+            (
+                Kind::RelativeManager | Kind::Constraints | Kind::ShapeManager | Kind::ShapeDevice,
+                _,
+            ) => self.remove_obj(c, obj),
             (Kind::DataManager, 0) => {
                 let id = a.u32();
                 self.add_obj(c, id, Kind::DataSource, o.ver);
@@ -435,8 +497,10 @@ impl Desk {
                 }
                 self.dirty = true;
             }
-            (Kind::Toplevel(s), 9 | 11) => self.maximize(key(s), true),
-            (Kind::Toplevel(s), 10 | 12) => self.maximize(key(s), false),
+            (Kind::Toplevel(s), 9) => self.maximize(key(s), true),
+            (Kind::Toplevel(s), 10) => self.maximize(key(s), false),
+            (Kind::Toplevel(s), 11) => self.fullscreen(key(s), true),
+            (Kind::Toplevel(s), 12) => self.fullscreen(key(s), false),
             (Kind::Toplevel(s), 13) => self.minimize(key(s)),
             (Kind::Toplevel(_), _) => {}
             (Kind::Popup(s), 0) => {
@@ -496,6 +560,9 @@ impl Desk {
             "wl_data_device_manager" => Kind::DataManager,
             "wl_subcompositor" => Kind::Subcompositor,
             "zwp_linux_dmabuf_v1" => Kind::Dmabuf,
+            "zwp_relative_pointer_manager_v1" => Kind::RelativeManager,
+            "zwp_pointer_constraints_v1" => Kind::Constraints,
+            "wp_cursor_shape_manager_v1" => Kind::ShapeManager,
             _ => Kind::DecoManager,
         };
         self.add_obj(c, id, kind, ver);
@@ -620,7 +687,7 @@ impl Desk {
             let g = ps.geo();
             let (sx, sy) = (ox + g.x + x, oy + g.y + y);
             let max_x = self.w - p.w;
-            let max_y = self.h - crate::shell::PANEL - p.h;
+            let max_y = self.h - self.panel() - p.h;
             x += sx.clamp(0, max_x.max(0)) - sx;
             y += sy.clamp(0, max_y.max(0)) - sy;
         }
@@ -670,6 +737,15 @@ impl Desk {
         }
         let pending = std::mem::take(&mut s.frames_pending);
         s.frames.extend(pending);
+        if matches!(self.pointer, Pointer::Surface(p, ..) if p == k) {
+            // Only the pointer's picture.
+            if let Some(b) = release {
+                cl.send(Event::new(b, 0));
+            }
+            self.cursor_changed = true;
+            self.damage.get_or_insert_default();
+            return;
+        }
         let (role, configured, has, acked) = (s.role, s.configured, s.w > 0, s.acked);
         let same = has && shape(s) == was;
         if let Some(b) = release {
@@ -817,7 +893,7 @@ impl Desk {
     /// Size suggested to a new window: 0 x 0, its choice, or the screen's
     /// if it asked to be maximized.
     pub fn default_size(&self, k: SKey) -> (i32, i32) {
-        if self.surface(k).is_some_and(|s| s.start_max) {
+        if self.surface(k).is_some_and(|s| s.start_max || s.full) {
             self.full_size(k)
         } else {
             (0, 0)
@@ -838,7 +914,9 @@ impl Desk {
             Some(i) => self.wins[i].saved.is_some(),
             None => s.start_max,
         };
-        if maximized {
+        if s.full {
+            states.push(2);
+        } else if maximized {
             states.push(1);
         }
         if self.drag.is_some_and(|d| d.key == k && d.edges != 0) {
@@ -861,6 +939,11 @@ impl Desk {
         self.unlink_sub(k);
         if self.ptr_focus == Some(k) {
             self.ptr_focus = None;
+            self.held = 0;
+        }
+        if matches!(self.pointer, Pointer::Surface(p, ..) if p == k) {
+            self.pointer = Pointer::Shape(1);
+            self.cursor_changed = true;
         }
         self.dirty = true;
     }
@@ -920,6 +1003,7 @@ impl Desk {
             self.destroy_surface(k);
         }
         self.clients.remove(&c);
+        self.constraints.retain(|l| l.c != c);
         if self.selection.is_some_and(|(s, _)| s == c) {
             self.select(None);
         }

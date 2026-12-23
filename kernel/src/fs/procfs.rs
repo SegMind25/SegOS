@@ -239,9 +239,9 @@ fn ns_dir(pid: u32, parent: &Arc<dyn Inode>) -> Arc<dyn Inode> {
 struct Link {
     ino: u64,
     target: Box<dyn Fn() -> KResult<String> + Send + Sync>,
-    /// For `/proc/<pid>/fd/<n>`: the open file itself, which a lookup
-    /// through the link reaches whatever its name (a memfd, a deleted
-    /// file), as Linux's "magic links" do.
+    /// What a lookup through the link reaches whatever its name, as with
+    /// Linux's "magic links": for `/proc/<pid>/fd/<n>` the open file itself
+    /// (a memfd, a deleted file), for `cwd` and `root` the directory.
     inode: Option<Arc<dyn Inode>>,
 }
 
@@ -357,6 +357,25 @@ fn link(ino: u64, target: impl Fn() -> KResult<String> + Send + Sync + 'static) 
         ino,
         target: Box::new(target),
         inode: None,
+    })
+}
+
+/// `/proc/<pid>/cwd` and `root`: links that lead straight to a directory
+/// of the process's, for those who may trace it (others: EACCES).
+fn dir_link(pid: u32, ino: u64, get: fn(&Process) -> KResult<Arc<dyn Inode>>) -> Arc<dyn Inode> {
+    let dir = process(pid).and_then(|p| {
+        let task = crate::task::current();
+        let me = task.user().ok_or(Errno::EACCES)?;
+        if me.process.pid != pid && !crate::proc::ptrace::may_trace(me, &p) {
+            return Err(Errno::EACCES);
+        }
+        get(&p)
+    });
+    let target = dir.clone();
+    Arc::new(Link {
+        ino,
+        target: Box::new(move || target.as_ref().map(path_of).map_err(|e| *e)),
+        inode: dir.ok(),
     })
 }
 
@@ -1099,9 +1118,12 @@ fn pid_dir(pid: u32, parent: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> 
                 "exe".into(),
                 link(ino_of(pid, 6), move || Ok(process(pid)?.exe.lock().clone()))
             ),
+            ("cwd".into(), dir_link(pid, ino_of(pid, 7), |p| Ok(p.cwd()))),
             (
-                "cwd".into(),
-                link(ino_of(pid, 7), move || Ok(path_of(&process(pid)?.cwd())))
+                "root".into(),
+                dir_link(pid, ino_of(pid, 0x3b), |p| {
+                    Ok(p.root().unwrap_or_else(super::system_root))
+                })
             ),
             ("fd".into(), fd_dir(pid, me)),
             ("task".into(), task_dir(pid, me, ns.clone())),

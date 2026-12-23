@@ -70,8 +70,45 @@ pub struct Received {
     pub from: Option<Vec<u8>>,
     /// Descriptors passed with SCM_RIGHTS (AF_UNIX).
     pub rights: Vec<Arc<File>>,
-    /// Credentials passed with SCM_CREDENTIALS: (pid, uid, gid).
-    pub creds: Option<(u32, u32, u32)>,
+    /// Who sent it (SCM_CREDENTIALS).
+    pub creds: Option<Who>,
+}
+
+/// A process and its ids, as the kernel numbers them.
+#[derive(Clone, Copy, Default)]
+pub struct Who {
+    pub pid: u32,
+    pub uid: u32,
+    pub gid: u32,
+}
+
+impl Who {
+    /// A `struct ucred`: pid, uid and gid in the caller's PID and user
+    /// namespaces (0 and 65534 for what is not there).
+    pub fn seen_by_caller(self) -> [u32; 3] {
+        use crate::proc::ns::Ids;
+        let task = crate::task::current();
+        let Some(u) = task.user() else {
+            return [self.pid, self.uid, self.gid];
+        };
+        let ns = u.process.user_ns.lock().clone();
+        [
+            u.process.pid_ns.nr(self.pid),
+            ns.view(Ids::Uid, self.uid),
+            ns.view(Ids::Gid, self.gid),
+        ]
+    }
+}
+
+/// SO_PEERGROUPS: `groups` in the caller's user namespace.
+pub fn groups_seen_by_caller(groups: &[u32]) -> Vec<u8> {
+    let task = crate::task::current();
+    let ns = task.user().map(|u| u.process.user_ns.lock().clone());
+    let see = |g: u32| {
+        ns.as_ref()
+            .map_or(g, |ns| ns.view(crate::proc::ns::Ids::Gid, g))
+    };
+    groups.iter().flat_map(|&g| see(g).to_le_bytes()).collect()
 }
 
 pub trait Socket: Send + Sync {

@@ -322,6 +322,24 @@ impl Files {
         if e.dir {
             return self.go(p, true);
         }
+        // A program in one file, which is downloaded without the
+        // permission to run it.
+        if e.name.to_lowercase().ends_with(".appimage") {
+            use std::os::unix::fs::PermissionsExt;
+            let r = std::fs::metadata(&p).and_then(|m| {
+                let mode = m.permissions().mode();
+                if mode & 0o100 == 0 {
+                    let more = std::fs::Permissions::from_mode(mode | 0o100);
+                    std::fs::set_permissions(&p, more)?;
+                }
+                ui::start(&p, &[])
+            });
+            if let Err(err) = r {
+                let name = e.name.clone();
+                self.say("The program cannot be started", format!("{name}: {err}"));
+            }
+            return;
+        }
         let program = match kind(&e.name) {
             Icon::Image => "segview",
             Icon::Globe => "firefox",

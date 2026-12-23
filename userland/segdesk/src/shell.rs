@@ -158,7 +158,9 @@ impl Desk {
                 let k = self.pops[i].key;
                 self.draw_tree(&mut cv, k);
             }
-            self.draw_panel(&mut cv, font.as_mut(), bold.as_mut());
+            if self.panel() > 0 {
+                self.draw_panel(&mut cv, font.as_mut(), bold.as_mut());
+            }
             if self.menu_open {
                 self.draw_menu(&mut cv, font.as_mut(), bold.as_mut());
             }
@@ -226,7 +228,16 @@ impl Desk {
             self.w * 3 / 4,
             area_h * 3 / 4,
         ));
-        let (x, y) = if saved.is_some() { (0, deco) } else { (x, y) };
+        let full = self.surface(k).is_some_and(|s| s.full);
+        // Its size when it no longer has the whole screen is its own.
+        let before = full.then_some((x, y, 0, 0));
+        let (x, y) = if full {
+            (0, 0)
+        } else if saved.is_some() {
+            (0, deco)
+        } else {
+            (x, y)
+        };
         self.wins.push(Win {
             key: k,
             x,
@@ -234,6 +245,7 @@ impl Desk {
             minimized: false,
             opened,
             saved,
+            before,
             anchor: (None, None),
         });
         self.focus_window(Some(k));
@@ -389,8 +401,62 @@ impl Desk {
 
     /// The size of a maximized window's contents.
     pub fn full_size(&self, k: SKey) -> (i32, i32) {
+        if self.surface(k).is_some_and(|s| s.full) {
+            return (self.w, self.h);
+        }
         let deco = if self.decorated(k) { TITLE } else { 0 };
         (self.w, self.h - PANEL - deco)
+    }
+
+    /// How much of the screen the panel takes: nothing while a window in
+    /// front has all of it.
+    pub fn panel(&self) -> i32 {
+        let front = self.wins.iter().rev().find(|w| !w.minimized);
+        let full = front.and_then(|w| self.surface(w.key));
+        if full.is_some_and(|s| s.full) && !self.menu_open {
+            0
+        } else {
+            PANEL
+        }
+    }
+
+    /// Gives a window the whole screen, or its place back.
+    pub fn fullscreen(&mut self, k: SKey, on: bool) {
+        let Some(s) = self.surface_mut(k) else { return };
+        let (was, configured, sent) = (s.full, s.configured, s.sent);
+        let g = s.geo();
+        s.full = on;
+        let Some(i) = self.win_index(k) else {
+            if configured {
+                let (w, h) = self.default_size(k);
+                self.configure(k, w, h);
+            }
+            return;
+        };
+        let (all, deco) = (self.full_size(k), self.decorated(k));
+        let win = &mut self.wins[i];
+        win.anchor = (None, None);
+        let (w, h) = if on {
+            if !was {
+                win.before = Some((win.x, win.y, g.w, g.h));
+            }
+            (win.x, win.y) = (0, 0);
+            all
+        } else {
+            match win.before.take() {
+                Some(_) if win.saved.is_some() => {
+                    (win.x, win.y) = (0, if deco { TITLE } else { 0 });
+                    all
+                }
+                Some((x, y, w, h)) => {
+                    (win.x, win.y) = (x, y);
+                    (w, h)
+                }
+                None => sent,
+            }
+        };
+        self.configure(k, w, h);
+        self.dirty = true;
     }
 
     /// Maximizes or restores a window. Whatever comes of it, its program is
@@ -558,6 +624,10 @@ impl Desk {
         let t = self.now_ms();
         let new = target.map(|t| t.0);
         if new != self.ptr_focus {
+            // Another window, another pointer: until it says which.
+            self.held = 0;
+            self.pointer = Pointer::Shape(1);
+            self.cursor_changed = true;
             let serial = self.next_serial();
             if let Some(o) = self.ptr_focus {
                 let ptrs = self
@@ -614,7 +684,7 @@ impl Desk {
             if let Some(i) = (0..=LEAVE.len()).find(|&i| self.foot_rect(i).contains(x, y)) {
                 h = Hover::MenuFoot(i);
             }
-        } else if y >= self.h - PANEL {
+        } else if y >= self.h - self.panel() {
             if x < PANEL {
                 h = Hover::Launcher;
             } else if let Some((wi, _)) = self
@@ -644,7 +714,103 @@ impl Desk {
         }
     }
 
+    /// A program's choice of pointer: while it is over its window.
+    pub fn set_pointer(&mut self, c: Cid, p: Pointer) {
+        if self.ptr_focus.is_some_and(|f| f.c == c) && self.pointer != p {
+            self.pointer = p;
+            self.cursor_changed = true;
+        }
+    }
+
+    /// The pointer's picture, 64x64, and the point in it that points.
+    pub fn pointer_image(&self) -> (Vec<u32>, (i32, i32)) {
+        let mut px = vec![0; 64 * 64];
+        match self.pointer {
+            Pointer::Shape(n) => crate::look::shape_image(n, self.theme.pixel),
+            Pointer::Hidden => (px, (0, 0)),
+            Pointer::Surface(k, x, y) => {
+                if let Some(s) = self.surface(k) {
+                    let w = s.w.min(64) as usize;
+                    for r in 0..s.h.min(64) as usize {
+                        let from = r * s.w as usize;
+                        px[r * 64..r * 64 + w].copy_from_slice(&s.pix[from..from + w]);
+                    }
+                }
+                (px, (x, y))
+            }
+        }
+    }
+
+    /// Lets the wishes for the pointer count that may count now: those
+    /// of the window that has pointer and keyboard.
+    pub fn check_constraints(&mut self) {
+        let free = self.lock.is_none() && !self.menu_open && self.drag.is_none();
+        for i in 0..self.constraints.len() {
+            let l = &self.constraints[i];
+            let k = SKey { c: l.c, s: l.s };
+            let on = free
+                && self.ptr_focus == Some(k)
+                && self.focus.is_some_and(|f| f.c == l.c)
+                && (l.on || !self.constraints.iter().any(|m| m.on));
+            if on != l.on {
+                let (c, id) = (l.c, l.id);
+                self.constraints[i].on = on;
+                self.send(c, Event::new(id, !on as u16));
+            }
+        }
+    }
+
+    pub fn end_constraint(&mut self, c: Cid, id: u32) {
+        let mine = |l: &Constraint| (l.c, l.id) == (c, id);
+        let Some(i) = self.constraints.iter().position(mine) else {
+            return;
+        };
+        let l = self.constraints.remove(i);
+        let origin = self.origin(SKey { c: l.c, s: l.s });
+        if let (true, Some((x, y)), Some((ox, oy))) = (l.on, l.hint, origin) {
+            self.px = (ox as f64 + x).clamp(0.0, (self.w - 1) as f64);
+            self.py = (oy as f64 + y).clamp(0.0, (self.h - 1) as f64);
+            self.cursor_changed = true;
+        }
+    }
+
+    /// Tells how far the mouse moved, whatever the pointer does.
+    fn relative_motion(&mut self, dx: f64, dy: f64) {
+        let Some(f) = self.ptr_focus else { return };
+        let Some(cl) = self.clients.get(&f.c) else {
+            return;
+        };
+        let us = self.start.elapsed().as_micros() as u64;
+        for r in cl.relatives.clone() {
+            self.send(
+                f.c,
+                Event::new(r, 0)
+                    .u32((us >> 32) as u32)
+                    .u32(us as u32)
+                    .fixed(dx)
+                    .fixed(dy)
+                    .fixed(dx)
+                    .fixed(dy),
+            );
+        }
+        let Some(cl) = self.clients.get(&f.c) else {
+            return;
+        };
+        if self.constraints.iter().any(|l| l.on && !l.confine) && !cl.relatives.is_empty() {
+            for p in cl.pointers.clone() {
+                self.pointer_frame(f.c, p);
+            }
+        }
+    }
+
     pub fn pointer_motion(&mut self, dx: f64, dy: f64) {
+        if (dx, dy) != (0.0, 0.0) {
+            self.relative_motion(dx, dy);
+        }
+        if self.constraints.iter().any(|l| l.on && !l.confine) {
+            return;
+        }
+        let was = (self.px, self.py);
         self.px = (self.px + dx).clamp(0.0, (self.w - 1) as f64);
         self.py = (self.py + dy).clamp(0.0, (self.h - 1) as f64);
         if self.lock.is_some() {
@@ -662,9 +828,32 @@ impl Desk {
             }
             return;
         }
+        if self.constraints.iter().any(|l| l.on)
+            && let Some(k) = self.ptr_focus
+            && let (Some(s), Some((ox, oy))) = (self.surface(k), self.origin(k))
+        {
+            // Not out of its window.
+            let g = s.geo();
+            let (x, y) = ((ox + g.x) as f64, (oy + g.y) as f64);
+            if g.w > 0 && g.h > 0 {
+                self.px = self.px.clamp(x, x + (g.w - 1) as f64);
+                self.py = self.py.clamp(y, y + (g.h - 1) as f64);
+            } else {
+                (self.px, self.py) = was;
+            }
+        }
+        if self.held > 0
+            && let Some(k) = self.ptr_focus
+            && let Some((ox, oy)) = self.origin(k)
+        {
+            // What began in a window goes on there, outside it too.
+            let at = (self.px - ox as f64, self.py - oy as f64);
+            return self.pointer_target(Some((k, at.0, at.1)));
+        }
         self.update_hover();
         let (x, y) = (self.px as i32, self.py as i32);
-        let over_shell = y >= self.h - PANEL || self.menu_open && self.menu_rect().contains(x, y);
+        let over_shell =
+            y >= self.h - self.panel() || self.menu_open && self.menu_rect().contains(x, y);
         let target = if over_shell {
             None
         } else {
@@ -692,6 +881,9 @@ impl Desk {
         if !down && self.drag.is_some() && button == BTN_LEFT {
             self.drag = None;
             return;
+        }
+        if self.held > 0 {
+            return self.client_button(button, down);
         }
         // The shell first: menu, panel, title bars.
         if self.menu_open {
@@ -722,7 +914,7 @@ impl Desk {
             }
             return;
         }
-        if y >= self.h - PANEL {
+        if y >= self.h - self.panel() {
             if down && button == BTN_LEFT {
                 match self.hover {
                     Hover::Launcher => {
@@ -754,6 +946,10 @@ impl Desk {
                 self.dismiss_popups();
                 return;
             }
+        }
+        let pop = |k| self.pops.iter().any(|p| p.key == k);
+        if self.ptr_focus.is_some_and(pop) {
+            return self.client_button(button, down);
         }
         if let Some(i) = self.window_at(x, y) {
             let k = self.wins[i].key;
@@ -798,8 +994,14 @@ impl Desk {
         } else if down {
             self.focus_window(None);
         }
-        // Then the client under the pointer.
+        self.client_button(button, down);
+    }
+
+    /// A button for the client under the pointer.
+    fn client_button(&mut self, button: u16, down: bool) {
         if let Some(t) = self.ptr_focus {
+            let was = self.held;
+            self.held = if down { was + 1 } else { was.saturating_sub(1) };
             let serial = self.next_serial();
             let time = self.now_ms();
             let ptrs = self
@@ -817,6 +1019,10 @@ impl Desk {
                         .u32(down as u32),
                 );
                 self.pointer_frame(t.c, p);
+            }
+            if was > 0 && self.held == 0 {
+                // Now it is where it is.
+                self.pointer_motion(0.0, 0.0);
             }
         }
     }
@@ -1121,5 +1327,3 @@ pub(crate) fn clock() -> (u64, u64, String) {
         format!("{wd} {d} {}", MONTHS[(m - 1) as usize]),
     )
 }
-
-pub use crate::look::cursor_image;

@@ -26,7 +26,9 @@ pub struct Screen {
     map: Map,
     pitch: usize,
     crtc: u32,
-    cursor: Option<(u32, Map)>,
+    cursor: Option<(u32, Map, usize)>,
+    /// The point in the cursor's image that points.
+    hot: (i32, i32),
 }
 
 fn put32(b: &mut [u8], o: usize, v: u32) {
@@ -103,6 +105,7 @@ impl Screen {
             pitch,
             crtc,
             cursor: None,
+            hot: (0, 0),
         };
         // Show it.
         let mut conn_ids = [conn];
@@ -134,15 +137,19 @@ impl Screen {
     }
 
     /// Sets the cursor image (64x64 ARGB, premultiplied).
-    pub fn set_cursor(&mut self, image: &[u32]) -> io::Result<()> {
+    pub fn set_cursor(&mut self, image: &[u32], hot: (i32, i32)) -> io::Result<()> {
         let fd = self.file.as_raw_fd();
-        let (handle, mut map, pitch) = dumb(fd, 64, 64)?;
+        self.hot = hot;
+        let (handle, mut map, pitch) = match self.cursor.take() {
+            Some(c) => c,
+            None => dumb(fd, 64, 64)?,
+        };
         let stride = pitch / 4;
         let words = map.words_mut();
         for y in 0..64 {
             words[y * stride..y * stride + 64].copy_from_slice(&image[y * 64..(y + 1) * 64]);
         }
-        self.cursor = Some((handle, map));
+        self.cursor = Some((handle, map, pitch));
         let mut c = [0u8; 28];
         put32(&mut c, 0, 1 | 2); // BO | MOVE
         put32(&mut c, 4, self.crtc);
@@ -159,8 +166,8 @@ impl Screen {
         let mut c = [0u8; 28];
         put32(&mut c, 0, 2); // MOVE
         put32(&mut c, 4, self.crtc);
-        put32(&mut c, 8, x as u32);
-        put32(&mut c, 12, y as u32);
+        put32(&mut c, 8, (x - self.hot.0) as u32);
+        put32(&mut c, 12, (y - self.hot.1) as u32);
         let _ = self.ioctl(CURSOR, &mut c);
     }
 }

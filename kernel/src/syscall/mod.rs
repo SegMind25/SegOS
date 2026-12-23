@@ -206,7 +206,7 @@ fn trace(ctx: &Ctx, nr: u64, a: [u64; 6], r: &KResult<u64>, small: bool) {
         5 | 10 | 11 | 33 | 85 | 195 | 196 if small => Some(a[0]),
         295 | 300 | 305 | 307 | 383 if small => Some(a[1]),
         _ if small => None,
-        2 | 4 | 6 | 21 | 59 | 80 | 83 | 84 | 87 | 89 | 137 => Some(a[0]),
+        2 | 4 | 6 | 21 | 59 | 80 | 83 | 84 | 85 | 87 | 89 | 137 => Some(a[0]),
         257 | 258 | 262 | 263 | 267 | 269 | 332 | 439 => Some(a[1]),
         _ => None,
     };
@@ -348,6 +348,8 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         80 => fs::chdir(ctx, a[0]),
         81 => fs::fchdir(ctx, fd),
         82 => fs::renameat(ctx, AT_FDCWD, a[0], AT_FDCWD, a[1], 0),
+        // creat: O_CREAT | O_WRONLY | O_TRUNC.
+        85 => fs::openat(ctx, AT_FDCWD, a[0], 0o1101, a[1] as u32),
         83 => fs::mkdirat(ctx, AT_FDCWD, a[0], a[1] as u32),
         84 => fs::unlinkat(ctx, AT_FDCWD, a[0], AT_REMOVEDIR),
         86 => fs::linkat(ctx, AT_FDCWD, a[0], AT_FDCWD, a[1]),
@@ -436,7 +438,16 @@ fn dispatch(ctx: &Ctx, frame: &mut TrapFrame, nr: u64, a: [u64; 6]) -> KResult<u
         126 => info::capset(ctx, a[0], a[1]),
         317 => process::seccomp(ctx, a[0] as u32, a[1] as u32, a[2]),
         158 => process::arch_prctl(ctx, a[0] as u32, a[1]),
-        162 => {
+        // setrlimit: as prlimit64.
+        160 => info::prlimit64(ctx, 0, a[0] as u32, a[1], 0),
+        187 => Ok(0), // readahead: a hint
+        // sync_file_range, whose callers want `fsync` soon after.
+        277 => fs::check_fd(ctx, fd),
+        // sync, and syncfs: all file systems instead of one.
+        162 | 306 => {
+            if nr == 306 {
+                fs::check_fd(ctx, fd)?;
+            }
             crate::fs::pagecache::sync_all();
             crate::block::sync_all();
             Ok(0)

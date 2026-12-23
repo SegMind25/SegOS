@@ -1516,7 +1516,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ));
         steps.push((
             leak(format!(
-                "ssh -q -i /root/.ssh/id_ed25519 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -p {} {}@10.0.2.2 'echo SSH-$((40+2))'",
+                "ssh -n -q -i /root/.ssh/id_ed25519 -o StrictHostKeyChecking=no -o UserKnownHostsFile=/dev/null -o BatchMode=yes -p {} {}@10.0.2.2 'echo SSH-$((40+2))'",
                 nettest::SSH_PORT,
                 s.user
             )),
@@ -1593,6 +1593,11 @@ fn shell_session(img: &Path) -> Result<(), String> {
         steps.push((
             "strace -qq -f -e trace=write,execve -o /tmp/st.txt /usr/bin/echo hi > /dev/null; grep -c -e '^[0-9]* *write(1, \"hi\\\\n\", 3) *= 3' -e 'execve(\"/usr/bin/echo\"' /tmp/st.txt | sed 's/^/STRACE-/'",
             "STRACE-2",
+        ));
+        // And a 32-bit one, whose calls have other numbers.
+        steps.push((
+            "COMPAT=yes strace -qq -o /tmp/st32.txt /tests/compat32 child > /dev/null; grep -c '^write(1, \"child yes.*= 10$' /tmp/st32.txt | sed 's/^/STRACE32-/'",
+            "STRACE32-1",
         ));
     }
     // Phase 8: sound. A 440 Hz tone, one second, through ALSA's hw
@@ -2213,6 +2218,45 @@ fn shell_session(img: &Path) -> Result<(), String> {
             };
             at = end;
             println!("xtask: shell session: segdesk: a Windows program's window -> Typed 7");
+        }
+        // An X11 program's window (Ubuntu's xterm): green, and what is
+        // typed there reaches the shell in it.
+        if rootfs.join("xterm").exists() {
+            send(
+                "(XDG_RUNTIME_DIR=/run/user/0 DISPLAY=:0 xterm -bg '#00ff00' -geometry 80x24 -e sh -c 'read a; echo \"X11-$a-END\" > /tmp/x11.txt' > /tmp/x11.log 2>&1; echo $? > /tmp/x11.st) & echo SDXTERM-$((4*4))",
+            );
+            let Some(end) = wait_for("SDXTERM-16", at, 30) else {
+                return fail("segdesk: xterm did not start".into(), &mut child);
+            };
+            at = end;
+            let start = std::time::Instant::now();
+            loop {
+                match screen(&[(0.5, 0.45), (0.5, 0.55)]) {
+                    Ok((_, _, got)) if got == ["green", "green"] => break,
+                    Ok((w, h, got)) if start.elapsed() > Duration::from_secs(60) => {
+                        send("cat /tmp/x11.log; tail /tmp/segdesk.log; echo X11LOG-$((6+6))");
+                        wait_for("X11LOG-12", at, 20);
+                        show_screen();
+                        return fail(
+                            format!("segdesk: the {w}x{h} screen is {got:?}, not an X11 window"),
+                            &mut child,
+                        );
+                    }
+                    Ok(_) => std::thread::sleep(Duration::from_secs(1)),
+                    Err(e) => return fail(format!("segdesk: screendump: {e}"), &mut child),
+                }
+            }
+            if let Err(e) = type_usb("typed 8\n") {
+                return fail(format!("segdesk: send-key: {e}"), &mut child);
+            }
+            send(
+                "for i in $(seq 60); do [ -s /tmp/x11.st ] && break; sleep 0.5; done; echo \"XTERM-$(cat /tmp/x11.st)-$(cat /tmp/x11.txt)\"",
+            );
+            let Some(end) = wait_for("XTERM-0-X11-typed 8-END", at, 60) else {
+                return fail("segdesk: the X11 program got other keys".into(), &mut child);
+            };
+            at = end;
+            println!("xtask: shell session: segdesk: an X11 program's window -> typed 8");
         }
         // Phase 8 demo on SegOS's own desktop: Firefox as a client of
         // segdesk, full screen (maximised under the title bar), showing

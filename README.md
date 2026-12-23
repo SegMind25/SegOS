@@ -59,8 +59,9 @@ them, `pacman -Ss WORD` looks for some, `sudo pacman -Rs NAME` removes one.
 Programs for the terminal such as `htop`, `git`, `python` and `nano` work.
 Programs with windows appear in the launcher: `mousepad`,
 `gnome-calculator`, `featherpad` and `foot` (GTK 3, GTK 4, Qt 6 and plain
-Wayland) were tried. SegOS's desktop speaks Wayland only, so programs that
-need X11 do not start.
+Wayland) were tried. X11 programs open in windows next to them: SegOS has an
+X11 server of its own, also in Rust (`userland/segdesk/src/x`), which starts
+when the first of them does. `xterm` and `glxgears` were tried.
 
 Artix's files are in `/artix`, apart from SegOS's own, so neither can break
 the other. An installed program runs with `/artix` as its root directory

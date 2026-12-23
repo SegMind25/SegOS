@@ -691,6 +691,40 @@ fn regs_bytes(r: &[u64; NREGS]) -> [u8; NREGS * 8] {
     b
 }
 
+/// Where a 32-bit program's registers (`user_regs_struct` of i386: ebx,
+/// ecx, edx, esi, edi, ebp, eax, ds, es, fs, gs, orig_eax, eip, cs, eflags,
+/// esp, ss) are among the 64-bit ones.
+const REGS32: [usize; 17] = [
+    5,
+    11,
+    12,
+    13,
+    14,
+    4,
+    10,
+    DATA_SEGMENT,
+    DATA_SEGMENT,
+    DATA_SEGMENT,
+    DATA_SEGMENT,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+];
+/// One that is always the same.
+const DATA_SEGMENT: usize = usize::MAX;
+
+fn regs32_bytes(r: &[u64; NREGS]) -> [u8; REGS32.len() * 4] {
+    let mut b = [0u8; REGS32.len() * 4];
+    for (b, i) in b.as_chunks_mut::<4>().0.iter_mut().zip(REGS32) {
+        let v = if i == DATA_SEGMENT { r[20] } else { r[i] };
+        *b = (v as u32).to_le_bytes();
+    }
+    b
+}
+
 fn set_regs_from(t: &Task, u: &UserThread, b: &[u8]) -> KResult<()> {
     for i in 0..NREGS {
         let v = u64::from_le_bytes(b[i * 8..i * 8 + 8].try_into().unwrap());
@@ -872,6 +906,23 @@ pub fn ptrace(me: &UserThread, request: i64, pid: i32, addr: u64, data: u64) -> 
             let len: u64 = mm.read(data + 8)?;
             let set = request == req::SETREGSET;
             let n = match addr {
+                // By the size of what it gets a debugger tells a 32-bit
+                // program from others.
+                NT_PRSTATUS if unsafe { &*frame_of(&t) }.is_32bit() => {
+                    let n = (len as usize).min(REGS32.len() * 4);
+                    let mut b = regs32_bytes(&get_regs(&t, u));
+                    if set {
+                        mm.copy_from(base, &mut b[..n])?;
+                        for (b, i) in b.as_chunks::<4>().0.iter().zip(REGS32) {
+                            if i != DATA_SEGMENT {
+                                set_reg(&t, u, i, u32::from_le_bytes(*b) as u64)?;
+                            }
+                        }
+                    } else {
+                        mm.copy_to(base, &b[..n])?;
+                    }
+                    n
+                }
                 NT_PRSTATUS => {
                     let n = (len as usize).min(NREGS * 8);
                     if set {
@@ -956,22 +1007,39 @@ pub fn ptrace(me: &UserThread, request: i64, pid: i32, addr: u64, data: u64) -> 
             let kind = l.st.lock().stop.map(|s| s.kind);
             let r = get_regs(&t, u);
             let mut b = [0u8; 88];
-            const AUDIT_ARCH_X86_64: u32 = 0xc000_003e;
-            b[4..8].copy_from_slice(&AUDIT_ARCH_X86_64.to_le_bytes());
+            // A 32-bit program's code runs in another segment (CS).
+            let compat = unsafe { &*frame_of(&t) }.is_32bit();
+            // AUDIT_ARCH_I386 and AUDIT_ARCH_X86_64.
+            let arch: u32 = if compat { 0x4000_0003 } else { 0xc000_003e };
+            b[4..8].copy_from_slice(&arch.to_le_bytes());
             b[8..16].copy_from_slice(&r[16].to_le_bytes());
             b[16..24].copy_from_slice(&r[19].to_le_bytes());
             let n = match kind {
                 Some(Kind::SyscallEntry) => {
                     b[0] = 1;
                     b[24..32].copy_from_slice(&r[15].to_le_bytes());
-                    for (k, reg) in [14usize, 13, 12, 7, 9, 8].iter().enumerate() {
-                        b[32 + k * 8..40 + k * 8].copy_from_slice(&r[*reg].to_le_bytes());
+                    // rdi, rsi, rdx, r10, r8, r9; ebx, ecx, edx, esi, edi, ebp.
+                    let regs = match compat {
+                        true => [5usize, 11, 12, 13, 14, 4],
+                        false => [14, 13, 12, 7, 9, 8],
+                    };
+                    for (k, reg) in regs.iter().enumerate() {
+                        let v = if compat {
+                            r[*reg] as u32 as u64
+                        } else {
+                            r[*reg]
+                        };
+                        b[32 + k * 8..40 + k * 8].copy_from_slice(&v.to_le_bytes());
                     }
                     80
                 }
                 Some(Kind::SyscallExit) => {
                     b[0] = 2;
-                    let rv = r[10] as i64;
+                    let rv = if compat {
+                        r[10] as i32 as i64
+                    } else {
+                        r[10] as i64
+                    };
                     b[24..32].copy_from_slice(&rv.to_le_bytes());
                     b[32] = ((-4095..0).contains(&rv)) as u8;
                     33

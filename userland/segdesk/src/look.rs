@@ -634,3 +634,104 @@ pub fn cursor_image(pixel: bool) -> Vec<u32> {
     }
     px
 }
+
+/// The pointer's other shapes, by their numbers in the cursor-shape
+/// protocol: its picture as `cursor_image`, and the point that points.
+pub fn shape_image(shape: u32, pixel: bool) -> (Vec<u32>, (i32, i32)) {
+    type Line = [f32; 4];
+    const TEXT: &[Line] = &[
+        [5.0, 2.0, 11.0, 2.0],
+        [8.0, 2.0, 8.0, 18.0],
+        [5.0, 18.0, 11.0, 18.0],
+    ];
+    const CROSS: &[Line] = &[[10.0, 1.0, 10.0, 19.0], [1.0, 10.0, 19.0, 10.0]];
+    const WIDE: &[Line] = &[
+        [2.0, 10.0, 20.0, 10.0],
+        [2.0, 10.0, 6.0, 6.0],
+        [2.0, 10.0, 6.0, 14.0],
+        [20.0, 10.0, 16.0, 6.0],
+        [20.0, 10.0, 16.0, 14.0],
+    ];
+    const FALLING: &[Line] = &[
+        [3.0, 3.0, 17.0, 17.0],
+        [3.0, 3.0, 9.0, 3.0],
+        [3.0, 3.0, 3.0, 9.0],
+        [17.0, 17.0, 11.0, 17.0],
+        [17.0, 17.0, 17.0, 11.0],
+    ];
+    const MOVE: &[Line] = &[
+        [11.0, 1.0, 11.0, 21.0],
+        [1.0, 11.0, 21.0, 11.0],
+        [11.0, 1.0, 8.0, 4.0],
+        [11.0, 1.0, 14.0, 4.0],
+        [11.0, 21.0, 8.0, 18.0],
+        [11.0, 21.0, 14.0, 18.0],
+        [1.0, 11.0, 4.0, 8.0],
+        [1.0, 11.0, 4.0, 14.0],
+        [21.0, 11.0, 18.0, 8.0],
+        [21.0, 11.0, 18.0, 14.0],
+    ];
+    const HAND: &[Line] = &[
+        [7.0, 2.0, 7.0, 14.0],
+        [10.0, 8.0, 10.0, 14.0],
+        [13.0, 9.0, 13.0, 14.0],
+        [16.0, 10.0, 16.0, 16.0],
+        [3.0, 11.0, 7.0, 16.0],
+        [7.0, 14.0, 16.0, 14.0],
+        [7.0, 16.0, 16.0, 16.0],
+        [8.0, 18.0, 15.0, 18.0],
+    ];
+    const WAIT: &[Line] = &[
+        [4.0, 2.0, 16.0, 2.0],
+        [4.0, 20.0, 16.0, 20.0],
+        [5.0, 2.0, 15.0, 20.0],
+        [15.0, 2.0, 5.0, 20.0],
+    ];
+    const NO: &[Line] = &[
+        [6.0, 2.0, 14.0, 2.0],
+        [14.0, 2.0, 18.0, 6.0],
+        [18.0, 6.0, 18.0, 14.0],
+        [18.0, 14.0, 14.0, 18.0],
+        [14.0, 18.0, 6.0, 18.0],
+        [6.0, 18.0, 2.0, 14.0],
+        [2.0, 14.0, 2.0, 6.0],
+        [2.0, 6.0, 6.0, 2.0],
+        [4.0, 4.0, 16.0, 16.0],
+    ];
+    // Lines; whether x and y change places, or x is mirrored; the point.
+    let (lines, turn, mirror, hot) = match shape {
+        4 | 16 | 17 => (HAND, false, false, (7, 2)),
+        6 => (WAIT, false, false, (10, 11)),
+        7 | 8 => (CROSS, false, false, (10, 10)),
+        9 => (TEXT, false, false, (8, 10)),
+        10 => (TEXT, true, false, (10, 8)),
+        13 | 32 => (MOVE, false, false, (11, 11)),
+        14 | 15 => (NO, false, false, (10, 10)),
+        18 | 25 | 26 | 30 => (WIDE, false, false, (11, 10)),
+        19 | 22 | 27 | 31 => (WIDE, true, false, (10, 11)),
+        20 | 24 | 28 => (FALLING, false, true, (10, 10)),
+        21 | 23 | 29 => (FALLING, false, false, (10, 10)),
+        _ => return (cursor_image(pixel), (1, 1)),
+    };
+    let mut px = vec![0u32; 64 * 64];
+    let far = |x: f32, y: f32| {
+        let (x, y) = if turn { (y, x) } else { (x, y) };
+        let x = if mirror { 20.0 - x } else { x };
+        let from = |l: &Line| {
+            let (dx, dy) = (l[2] - l[0], l[3] - l[1]);
+            let t = ((x - l[0]) * dx + (y - l[1]) * dy) / (dx * dx + dy * dy);
+            let t = t.clamp(0.0, 1.0);
+            (x - l[0] - t * dx).hypot(y - l[1] - t * dy)
+        };
+        lines.iter().map(from).fold(f32::MAX, f32::min)
+    };
+    for y in 0..24 {
+        for x in 0..24 {
+            let d = far(x as f32, y as f32);
+            let part = |r: f32| ((r - d + 0.5).clamp(0.0, 1.0) * 255.0) as u8;
+            let dark = rgba(0x1b_1e_24, part(1.9));
+            px[y * 64 + x] = over(dark, rgba(0xff_ff_ff, part(0.8)));
+        }
+    }
+    (px, hot)
+}
