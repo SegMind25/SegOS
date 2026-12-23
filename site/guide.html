@@ -1,0 +1,343 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Guide: how to use SegOS</title>
+  <meta name="description" content="How to use SegOS from the first download on: make a USB stick, try it, install it, get online, install Linux and Windows programs, shortcuts, updates, and what to do when something fails.">
+  <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
+  <meta name="theme-color" content="#f7f5f1" media="(prefers-color-scheme: light)">
+  <meta property="og:type" content="website">
+  <meta property="og:site_name" content="SegOS">
+  <meta property="og:title" content="SegOS guide">
+  <meta property="og:description" content="Download, try, install, use and update SegOS, step by step.">
+  <meta property="og:image" content="/assets/og.png">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="The SegOS desktop.">
+  <meta name="twitter:card" content="summary_large_image">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+
+  <header class="site-header">
+    <div class="wrap">
+      <a class="brand" href="/" aria-label="SegOS home">
+        <svg viewBox="0 0 64 64" aria-hidden="true"><rect width="64" height="64" rx="14" fill="#14120f"/><g fill="#ff7a3d"><rect x="21" y="11" width="22" height="6" rx="3"/><rect x="15" y="18" width="6" height="10" rx="3"/><rect x="21" y="29" width="22" height="6" rx="3"/><rect x="43" y="36" width="6" height="10" rx="3"/><rect x="21" y="47" width="22" height="6" rx="3"/></g><g fill="#ff7a3d" opacity=".2"><rect x="43" y="18" width="6" height="10" rx="3"/><rect x="15" y="36" width="6" height="10" rx="3"/></g></svg>
+        <span>SegOS</span>
+      </a>
+      <nav aria-label="Main">
+        <ul class="nav">
+          <li><a href="/">Home</a></li>
+          <li><a href="/#download">Download</a></li>
+          <li><a href="/guide" aria-current="page">Guide</a></li>
+          <li><a href="/roadmap">Roadmap</a></li>
+          <li><a href="https://github.com/SegMind25/SegOS">GitHub</a></li>
+        </ul>
+      </nav>
+    </div>
+  </header>
+
+  <main id="main">
+    <div class="wrap">
+      <section class="hero" aria-labelledby="hero-title" style="padding-bottom:1.5rem">
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>Guide</span></p>
+        <h1 id="hero-title">How to use SegOS.</h1>
+        <p class="lede">
+          From the first download to everyday use. No knowledge of Linux needed:
+          where a command is shown, open the Terminal, type it and press Enter.
+        </p>
+      </section>
+      <div class="guide">
+        <nav class="toc" aria-label="On this page">
+          <ol>
+            <li><a href="#before">Before you start</a></li>
+            <li><a href="#stick">Make the USB stick</a></li>
+            <li><a href="#start">Start it</a></li>
+            <li><a href="#desktop">Find your way around</a></li>
+            <li><a href="#shortcuts">Shortcuts</a></li>
+            <li><a href="#internet">Get online</a></li>
+            <li><a href="#install">Install it</a></li>
+            <li><a href="#programs">Install programs</a></li>
+            <li><a href="#files">Open downloaded apps</a></li>
+            <li><a href="#windows">Windows programs</a></li>
+            <li><a href="#games">Games, Steam and Discord</a></li>
+            <li><a href="#update">Update</a></li>
+            <li><a href="#users">Users and passwords</a></li>
+            <li><a href="#problems">When something fails</a></li>
+            <li><a href="#remove">Remove SegOS</a></li>
+          </ol>
+        </nav>
+        <div class="prose">
+        <section id="before" aria-labelledby="before-t">
+          <h2 id="before-t">Before you start</h2>
+          <p>SegOS is young. It is tested in virtual machines and <strong>has not been
+          tested on real PCs yet</strong>, so try it from a USB stick first: that
+          changes nothing on the computer. Keep important files somewhere else
+          too.</p>
+          <p>You need:</p>
+          <ul>
+            <li>a 64-bit PC that starts with UEFI (nearly all since 2012);</li>
+            <li>1&nbsp;GB of memory, or 2&nbsp;GB and more for Firefox;</li>
+            <li>a USB stick of 4&nbsp;GB or more. <strong>Everything on it is erased.</strong></li>
+          </ul>
+          <p>This guide is for version 0.1.2 and later. Older ones cannot open
+          <code>.deb</code> files with a double click or update themselves.</p>
+        </section>
+        <section id="stick" aria-labelledby="stick-t">
+          <h2 id="stick-t">Make the USB stick</h2>
+          <ol>
+            <li><a href="/#download">Download <code>segos.iso</code></a>.</li>
+            <li>Write it to the stick. Copying the file onto it is not enough.</li>
+          </ol>
+          <p><strong>On Windows:</strong> use <a href="https://etcher.balena.io">balenaEtcher</a>,
+          or <a href="https://rufus.ie">Rufus</a> in its &ldquo;DD image&rdquo; mode.</p>
+          <p><strong>On Linux:</strong> find the stick's name by its size, then write to it.</p>
+          <div class="cmds"><figure class="cmd">
+            <figcaption>Lists the disks</figcaption>
+            <pre><code>lsblk</code></pre>
+          </figure><figure class="cmd">
+            <figcaption>Replace <code>sdX</code> with the stick's name. The wrong name erases another disk.</figcaption>
+            <pre><code>sudo dd if=segos.iso of=/dev/sdX bs=4M status=progress conv=fsync</code></pre>
+          </figure></div>
+        </section>
+        <section id="start" aria-labelledby="start-t">
+          <h2 id="start-t">Start it</h2>
+          <ol>
+            <li>Turn <strong>Secure Boot</strong> off in the PC's firmware setup.
+            (Often <kbd>F2</kbd>, <kbd>F10</kbd> or <kbd>Del</kbd> right after
+            switching on.)</li>
+            <li>Leave the stick in, restart, and open the boot menu: often
+            <kbd>F12</kbd>, <kbd>F9</kbd>, <kbd>F11</kbd> or <kbd>Esc</kbd>.</li>
+            <li>Choose the USB stick. The desktop appears, with the installer
+            open. <strong>Close the installer</strong> to look around first.</li>
+          </ol>
+          <p>From the stick, what you save or install is kept in memory and is
+          gone when the computer goes off.</p>
+        </section>
+        <section id="desktop" aria-labelledby="desktop-t">
+          <h2 id="desktop-t">Find your way around</h2>
+          <p>The bar at the bottom has the launcher on the left, a button for
+          each window, and the clock. On a laptop the battery's charge is next
+          to it.</p>
+          <ul>
+            <li><strong>Start a program:</strong> press the Windows key, type part of its
+            name, press <kbd>Enter</kbd>.</li>
+            <li><strong>Sleep, restart, shut down, log out:</strong> at the bottom of the
+            launcher.</li>
+            <li><strong>Settings:</strong> look, sound, network, users, power, date and
+            time.</li>
+            <li><strong>Theme:</strong> the launcher's Theme button goes through seven
+            looks.</li>
+          </ul>
+        </section>
+        <section id="shortcuts" aria-labelledby="shortcuts-t">
+          <h2 id="shortcuts-t">Shortcuts</h2>
+          <p>&ldquo;Super&rdquo; is the key with the Windows logo.</p>
+          <h3>Everywhere</h3>
+          <dl class="facts keys">
+            <div><dt><kbd>Super</kbd></dt><dd>Open or close the launcher</dd></div>
+            <div><dt><kbd>Super</kbd> + <kbd>T</kbd></dt><dd>Terminal</dd></div>
+            <div><dt><kbd>Super</kbd> + <kbd>E</kbd></dt><dd>Files</dd></div>
+            <div><dt><kbd>Super</kbd> + <kbd>L</kbd></dt><dd>Lock the screen</dd></div>
+            <div><dt><kbd>Super</kbd> + <kbd>D</kbd></dt><dd>Show the desktop</dd></div>
+            <div><dt><kbd>Super</kbd> + <kbd>←</kbd> or <kbd>Super</kbd> + <kbd>→</kbd></dt><dd>Window on the left or right half</dd></div>
+            <div><dt><kbd>Super</kbd> + <kbd>↑</kbd> or <kbd>Super</kbd> + <kbd>↓</kbd></dt><dd>Maximize the window, or put it back</dd></div>
+            <div><dt><kbd>Alt</kbd> + <kbd>Tab</kbd></dt><dd>Next window</dd></div>
+            <div><dt><kbd>Alt</kbd> + <kbd>F4</kbd></dt><dd>Close the window</dd></div>
+            <div><dt><kbd>Print</kbd></dt><dd>Screenshot, saved in Pictures</dd></div>
+            <div><dt><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Backspace</kbd></dt><dd>End the desktop. Unsaved work is lost.</dd></div>
+          </dl>
+          <h3>In the Terminal</h3>
+          <dl class="facts keys">
+            <div><dt><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>C</kbd></dt><dd>Copy</dd></div>
+            <div><dt><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>V</kbd></dt><dd>Paste</dd></div>
+            <div><dt><kbd>Shift</kbd> + <kbd>PgUp</kbd></dt><dd>Scroll back</dd></div>
+          </dl>
+          <h3>In Files</h3>
+          <dl class="facts keys">
+            <div><dt><kbd>Enter</kbd></dt><dd>Open</dd></div>
+            <div><dt><kbd>Backspace</kbd></dt><dd>Up one folder</dd></div>
+            <div><dt><kbd>F2</kbd></dt><dd>Rename</dd></div>
+            <div><dt><kbd>Del</kbd></dt><dd>Delete</dd></div>
+            <div><dt><kbd>Ctrl</kbd> + <kbd>H</kbd></dt><dd>Show hidden files</dd></div>
+            <div><dt><kbd>Ctrl</kbd> + <kbd>L</kbd></dt><dd>Type a folder's path</dd></div>
+          </dl>
+        </section>
+        <section id="internet" aria-labelledby="internet-t">
+          <h2 id="internet-t">Get online</h2>
+          <p>A <strong>cable</strong> needs nothing: plug it in. Intel's and Realtek's
+          network cards have drivers (most of Realtek's have not been tried on a
+          real PC yet).</p>
+          <p>With an <strong>Android phone</strong>: connect it by USB and turn on
+          <em>USB tethering</em> in its hotspot settings. Many USB network adapters
+          work as well.</p>
+          <p class="notice"><strong>Wi-Fi does not work yet.</strong></p>
+        </section>
+        <section id="install" aria-labelledby="install-t">
+          <h2 id="install-t">Install it</h2>
+          <p class="notice"><strong>Make a backup first.</strong> The choice &ldquo;All of
+          the disk&rdquo; erases everything on it, for good.</p>
+          <p>To <strong>keep Windows or Linux</strong>, make free space before: 40&nbsp;GB
+          is comfortable, 4&nbsp;GB the least.</p>
+          <ul>
+            <li>In Windows: <em>Disk Management</em>, right-click <code>C:</code>,
+            <em>Shrink Volume</em>. Leave the new space empty.</li>
+            <li>In Linux: shrink a partition with a program such as GParted, from a
+            stick of its own.</li>
+          </ul>
+          <ol>
+            <li>Start from the stick and open <strong>Install SegOS</strong> in the
+            launcher.</li>
+            <li><strong>Disk:</strong> choose the <em>free space</em> to keep what is
+            there, or all of a disk to erase it.</li>
+            <li><strong>Your computer:</strong> your name, a user name and a password of
+            at least 6 characters. Remember it: installing programs asks for it.</li>
+            <li><strong>Gaming</strong> and <strong>Appearance:</strong> as you like; both can
+            be changed later.</li>
+            <li><strong>Summary:</strong> read it. Nothing has changed until you press
+            <em>Install now</em>.</li>
+            <li>When it is finished, press <em>Restart now</em> and take the stick
+            out. With another system on the disk, a menu asks at each start which
+            one you want.</li>
+          </ol>
+          <figure class="pic"><img src="/assets/installer.png" width="1280" height="800" loading="lazy" alt="The installer's first page: Welcome to SegOS."><figcaption>The installer's first page: Welcome to SegOS.</figcaption></figure>
+        </section>
+        <section id="programs" aria-labelledby="programs-t">
+          <h2 id="programs-t">Install programs</h2>
+          <p>Thousands of programs come from Artix Linux, whose packages are Arch's
+          kind. Open the Terminal:</p>
+          <div class="cmds"><figure class="cmd">
+            <figcaption>Install a program</figcaption>
+            <pre><code>sudo pacman -S mousepad</code></pre>
+          </figure><figure class="cmd">
+            <figcaption>Look for one</figcaption>
+            <pre><code>pacman -Ss calculator</code></pre>
+          </figure><figure class="cmd">
+            <figcaption>Remove one</figcaption>
+            <pre><code>sudo pacman -Rs mousepad</code></pre>
+          </figure></div>
+          <p>Programs with windows then appear in the launcher. The first time
+          takes a little longer.</p>
+          <p>Firefox and LibreOffice are there already.</p>
+        </section>
+        <section id="files" aria-labelledby="files-t">
+          <h2 id="files-t">Open downloaded apps</h2>
+          <p>Double-click the file in <strong>Files</strong>. SegOS looks at what it is
+          and does the right thing:</p>
+          <dl class="facts">
+            <div><dt>.deb, .rpm</dt><dd>Installed, with what they need. Remove them with <code>sudo pacman -Rs NAME-foreign</code>.</dd></div>
+            <div><dt>AppImage</dt><dd>Starts</dd></div>
+            <div><dt>.exe</dt><dd>Starts, if it is an ordinary 64-bit Windows program</dd></div>
+            <div><dt>Documents</dt><dd>Open with a program that can show them</dd></div>
+          </dl>
+          <div class="cmds"><figure class="cmd">
+            <figcaption>The same in the Terminal</figcaption>
+            <pre><code>segopen FILE</code></pre>
+          </figure></div>
+          <p>An <code>.rpm</code> and an AppImage have not been tried yet. Only open
+          programs from places you trust.</p>
+          <figure class="pic"><img src="/assets/open-app.png" width="1280" height="800" loading="lazy" alt="A double click on Debian's calculator: SegOS has found the packages it needs and asks whether to install them."><figcaption>A double click on Debian's calculator: SegOS has found the packages it needs and asks whether to install them.</figcaption></figure>
+        </section>
+        <section id="windows" aria-labelledby="windows-t">
+          <h2 id="windows-t">Windows programs</h2>
+          <p>Notepad++, gVim and 7-Zip have been tried. Each program is different:
+          some will not start.</p>
+          <p><strong>These do not work:</strong> 32-bit programs, .NET, MSI installers,
+          Microsoft Office, Photoshop and games with 3D graphics. SegOS tells you
+          when it knows why.</p>
+        </section>
+        <section id="games" aria-labelledby="games-t">
+          <h2 id="games-t">Games, Steam and Discord</h2>
+          <p>Small games such as GNOME's Mines and Chess run. There are no drivers
+          for graphics cards yet, so the processor draws everything:
+          <strong>3D games are too slow or do not start.</strong></p>
+          <p>Steam and Discord were tried as far as their sign-in windows.</p>
+          <div class="cmds"><figure class="cmd">
+            <figcaption>Steam</figcaption>
+            <pre><code>sudo pacman -S steam vulkan-swrast lib32-vulkan-swrast lib32-libxrandr</code></pre>
+          </figure><figure class="cmd">
+            <figcaption>Discord: open its <code>.deb</code>, and install this for voice</figcaption>
+            <pre><code>sudo pacman -S pulseaudio</code></pre>
+          </figure><figure class="cmd">
+            <figcaption>Quicker reactions while one game runs</figcaption>
+            <pre><code>segos-gamemode run GAME</code></pre>
+          </figure></div>
+        </section>
+        <section id="update" aria-labelledby="update-t">
+          <h2 id="update-t">Update</h2>
+          <p>When there is a newer SegOS, an <strong>Update</strong> button appears next
+          to the clock. Your files and settings stay. Restart afterwards.</p>
+          <div class="cmds"><figure class="cmd">
+            <figcaption>SegOS, then the programs installed with pacman</figcaption>
+            <pre><code>segos-update --apps</code></pre>
+          </figure><figure class="cmd">
+            <figcaption>Only look</figcaption>
+            <pre><code>segos-update --check</code></pre>
+          </figure></div>
+          <p>This is for an installed SegOS. For a USB stick, download the new ISO
+          and write it again.</p>
+        </section>
+        <section id="users" aria-labelledby="users-t">
+          <h2 id="users-t">Users and passwords</h2>
+          <div class="cmds"><figure class="cmd">
+            <figcaption>Change your password</figcaption>
+            <pre><code>passwd</code></pre>
+          </figure><figure class="cmd">
+            <figcaption>Add a user</figcaption>
+            <pre><code>sudo adduser ada</code></pre>
+          </figure><figure class="cmd">
+            <figcaption>Remove a user; the files in /home/ada stay</figcaption>
+            <pre><code>sudo deluser ada</code></pre>
+          </figure></div>
+          <p>Settings has a page for users too.</p>
+        </section>
+        <section id="problems" aria-labelledby="problems-t">
+          <h2 id="problems-t">When something fails</h2>
+          <h3>It does not start from the stick</h3>
+          <p>Turn Secure Boot off, choose the stick's UEFI entry, and write the
+          stick again as above.</p>
+          <h3>The installer finds no disk</h3>
+          <p>In the firmware setup, change the storage from RAID, Intel RST or VMD to
+          <strong>AHCI</strong>. With Windows on that disk, look up how to do that
+          safely first: it may not start afterwards.</p>
+          <h3>Something of the computer does not work</h3>
+          <div class="cmds"><figure class="cmd">
+            <figcaption>Lists what SegOS has no driver for</figcaption>
+            <pre><code>dmesg | grep "no driver"</code></pre>
+          </figure><figure class="cmd">
+            <figcaption>Shows warnings</figcaption>
+            <pre><code>dmesg | grep -iE "warn|error|panic"</code></pre>
+          </figure></div>
+          <h3>It freezes</h3>
+          <p>Hold the power button until the computer goes off, and start it again.</p>
+          <h3>Tell us</h3>
+          <p><a href="https://github.com/SegMind25/SegOS/issues">Open an issue</a> with
+          the computer's model, what you did, and a photo of the screen.</p>
+        </section>
+        <section id="remove" aria-labelledby="remove-t">
+          <h2 id="remove-t">Remove SegOS</h2>
+          <p>Delete its two partitions, <em>SegOS boot</em> and <em>SegOS</em>, with
+          Windows' Disk Management or GParted, and give the space back to the
+          other system. <strong>That deletes the files in SegOS too.</strong> Then
+          choose the other system in the PC's boot settings.</p>
+        </section>
+        </div>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="wrap">
+      <p>SegOS &middot; MIT or Apache-2.0</p>
+      <ul>
+        <li><a href="/">Home</a></li>
+        <li><a href="https://github.com/SegMind25/SegOS">GitHub</a></li>
+        <li><a href="https://github.com/SegMind25/SegOS/blob/HEAD/docs/plan.md">Full plan</a></li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>

@@ -331,7 +331,7 @@ pre .c { color: var(--muted); }
   .hero { padding: 3rem 0 2.25rem; }
   section { padding: 2.75rem 0; }
   .brand span { font-size: 1.05rem; }
-  .nav li:first-child { display: none; } /* the name leads home too */
+  .nav li:first-child, .nav li:last-child { display: none; } /* the name leads home, the footer to GitHub */
   .nav a { padding: 0.45rem 0.5rem; }
   .btn { flex: 1 1 auto; justify-content: center; }
   .panel { padding: 1.15rem; }
@@ -341,3 +341,30 @@ pre .c { color: var(--muted); }
   .dot { animation: pulse 2.4s ease-in-out infinite; }
   @keyframes pulse { 50% { box-shadow: 0 0 0 7px transparent; } }
 }
+
+/* The guide: its contents beside it where there is room. */
+.guide { display: grid; gap: 2rem; padding-bottom: 3rem; }
+.toc ol { margin: 0; padding: 0; list-style: none; columns: 2; column-gap: 1.5rem; }
+.toc a { display: block; padding: 0.3rem 0; color: var(--muted); text-decoration: none; font-size: 0.95rem; }
+.toc a:hover { color: var(--text); text-decoration: underline; }
+@media (min-width: 900px) {
+  .guide { grid-template-columns: 13rem minmax(0, 1fr); gap: 3.5rem; }
+  .toc ol { columns: 1; }
+  .toc { position: sticky; top: 5rem; align-self: start; }
+}
+.guide .prose { min-width: 0; }
+.guide section { padding: 2rem 0; scroll-margin-top: 4rem; }
+.guide section:first-child { padding-top: 0; }
+.guide h3 { margin-top: 1.5rem; }
+.guide li { margin-bottom: 0.4rem; }
+.guide .cmds { margin: 1rem 0; }
+.guide .keys div { grid-template-columns: 15.5rem 1fr; }
+.guide .keys dt { white-space: nowrap; font-weight: 400; color: var(--muted); }
+.pic { margin: 1.5rem 0 0; }
+.pic img { border: 1px solid var(--line); border-radius: var(--radius); }
+.pic figcaption { margin-top: 0.5rem; color: var(--muted); font-size: 0.9rem; }
+kbd {
+  padding: 0.1em 0.45em; border: 1px solid var(--line); border-bottom-width: 2px;
+  border-radius: 5px; background: var(--bg-raised); color: var(--text); font-weight: 500;
+}
+@media (max-width: 480px) { .guide .keys div { grid-template-columns: 1fr; gap: 0.2rem; } }
