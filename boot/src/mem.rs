@@ -4,11 +4,13 @@ use crate::efi;
 use crate::paging::PAGE;
 use bootinfo::{MemoryKind, MemoryRegion};
 
-/// OEM memory type for the kernel's segments: reported as `Kernel`.
-pub const KERNEL_TYPE: u32 = 0x8000_0001;
-/// OEM memory type for page tables, BootInfo, the memory map and the boot
-/// stack: reported as `BootloaderReclaimable`.
-pub const RECLAIMABLE_TYPE: u32 = 0x8000_0002;
+/// Memory type of everything segboot allocates: page tables, BootInfo, the
+/// memory map, the boot stack and the kernel's segments. All are reported as
+/// `BootloaderReclaimable` except the kernel's block, which `convert` marks
+/// `Kernel` from its address. OS-defined types (0x8000_0000 and up) would say
+/// that without the address, but VirtualBox's firmware faults on them in
+/// ExitBootServices.
+pub const RECLAIMABLE_TYPE: u32 = efi::LOADER_DATA;
 
 /// `AllocatePages`; `max` is the highest address for ALLOCATE_MAX_ADDRESS.
 pub fn allocate_pages(
@@ -30,8 +32,7 @@ fn kind_of(ty: u32) -> MemoryKind {
         | efi::BOOT_SERVICES_CODE
         | efi::BOOT_SERVICES_DATA
         | efi::LOADER_CODE => MemoryKind::Usable,
-        efi::LOADER_DATA | RECLAIMABLE_TYPE => MemoryKind::BootloaderReclaimable,
-        KERNEL_TYPE => MemoryKind::Kernel,
+        efi::LOADER_DATA => MemoryKind::BootloaderReclaimable,
         efi::ACPI_RECLAIM_MEMORY => MemoryKind::AcpiReclaimable,
         efi::ACPI_MEMORY_NVS => MemoryKind::AcpiNvs,
         efi::UNUSABLE_MEMORY => MemoryKind::BadMemory,
@@ -70,8 +71,6 @@ fn is_ram(ty: u32) -> bool {
             | efi::ACPI_RECLAIM_MEMORY
             | efi::ACPI_MEMORY_NVS
             | efi::PERSISTENT_MEMORY
-            | KERNEL_TYPE
-            | RECLAIMABLE_TYPE
     )
 }
 
@@ -93,15 +92,26 @@ pub fn top_of_ram(buf: u64, size: usize, desc_size: usize) -> u64 {
 /// Builds the SegOS memory map in `out` from the final UEFI map and returns
 /// its length: sorted, non-overlapping, page aligned, adjacent regions of the
 /// same kind merged, the framebuffer `[fb_start, fb_end)` (if non-empty)
-/// marked `Framebuffer`. Runs after ExitBootServices: no allocation.
+/// marked `Framebuffer` and the kernel's block `kernel` marked `Kernel`.
+/// Runs after ExitBootServices: no allocation.
 pub fn convert(
     buf: u64,
     size: usize,
     desc_size: usize,
     fb: (u64, u64),
+    kernel: (u64, u64),
     out: &mut [MemoryRegion],
 ) -> Result<usize, &'static str> {
-    let (fb_start, fb_end) = (fb.0 & !(PAGE - 1), (fb.1 + PAGE - 1) & !(PAGE - 1));
+    let align = |(s, e): (u64, u64)| (s & !(PAGE - 1), (e + PAGE - 1) & !(PAGE - 1));
+    // Ranges cut out of whatever the firmware called them, in address order
+    // (they never overlap: one is RAM, the other device memory).
+    let mut carve = [
+        (align(fb), MemoryKind::Framebuffer),
+        (align(kernel), MemoryKind::Kernel),
+    ];
+    if carve[1].0.0 < carve[0].0.0 {
+        carve.swap(0, 1);
+    }
     let mut n = 0;
     let mut push = |base: u64, end: u64, kind: MemoryKind| {
         if end <= base {
@@ -122,15 +132,18 @@ pub fn convert(
         let base = (d.physical_start + PAGE - 1) & !(PAGE - 1);
         let end = (d.physical_start + d.number_of_pages * PAGE) & !(PAGE - 1);
         let kind = kind_of(d.ty);
-        if fb_end > fb_start && base < fb_end && end > fb_start {
-            // Cut the framebuffer out of whatever the firmware called it.
-            push(base, base.max(fb_start).min(end), kind)?;
-            push(fb_end.max(base), end, kind)?;
-        } else {
-            push(base, end, kind)?;
+        let mut cur = base;
+        for &((s, e), _) in &carve {
+            if e > s && s < end && e > cur {
+                push(cur, s.min(end), kind)?;
+                cur = cur.max(e);
+            }
         }
+        push(cur, end, kind)?;
     }
-    push(fb_start, fb_end, MemoryKind::Framebuffer)?;
+    for &((s, e), kind) in &carve {
+        push(s, e, kind)?;
+    }
 
     let regions = &mut out[..n];
     // Insertion sort: the map has at most a few hundred entries.

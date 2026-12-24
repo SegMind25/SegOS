@@ -419,7 +419,7 @@ fn load_kernel(
     let lo = elf.segments().map(|s| s.vaddr).min().unwrap() & !(PAGE - 1);
     let hi = elf.segments().map(|s| s.vaddr + s.memsz).max().unwrap();
     let pages = (hi - lo).div_ceil(PAGE);
-    let phys = mem::allocate_pages(bs, efi::ALLOCATE_ANY_PAGES, mem::KERNEL_TYPE, pages, 0)
+    let phys = mem::allocate_pages(bs, efi::ALLOCATE_ANY_PAGES, mem::RECLAIMABLE_TYPE, pages, 0)
         .map_err(|s| Error {
             file: None,
             msg: "out of memory for the kernel image",
@@ -794,7 +794,8 @@ fn boot(image: efi::Handle, st: &efi::SystemTable) -> Result<core::convert::Infa
     // entry is written before it is read.
     let out =
         unsafe { core::slice::from_raw_parts_mut(regions_phys as *mut MemoryRegion, regions_cap) };
-    let len = match mem::convert(raw_map, map_size, desc_size, fb_range, out) {
+    let kernel_range = (kernel.phys, kernel.phys + kernel.pages * PAGE);
+    let len = match mem::convert(raw_map, map_size, desc_size, fb_range, kernel_range, out) {
         Ok(n) => n,
         Err(e) => fatal(format_args!("{e}")),
     };
