@@ -17,6 +17,10 @@ use std::time::Instant;
 
 pub type Cid = u32;
 
+/// Object ids from here on are the desktop's to give; those below, the
+/// clients'.
+pub const SERVER_IDS: u32 = 0xff00_0000;
+
 /// A surface: the client and its object id.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct SKey {
@@ -240,7 +244,7 @@ impl Client {
             out: Vec::new(),
             outfds: Vec::new(),
             closefds: Vec::new(),
-            next_server_id: 0xff00_0000,
+            next_server_id: SERVER_IDS,
             data_devices: Vec::new(),
             sources: HashMap::new(),
             planes: HashMap::new(),
@@ -567,8 +571,13 @@ impl Desk {
         }
     }
 
+    /// Tells client `c` that it may use `id` again. Only of ids it chose
+    /// itself: of the desktop's own (a clipboard offer's), its library
+    /// knows nothing, and Firefox ends itself over such an error.
     pub fn delete_id(&mut self, c: Cid, id: u32) {
-        self.send(c, Event::new(1, 1).u32(id));
+        if id < SERVER_IDS {
+            self.send(c, Event::new(1, 1).u32(id));
+        }
     }
 
     pub fn win_index(&self, k: SKey) -> Option<usize> {
@@ -705,4 +714,103 @@ fn fonts(t: &crate::theme::Theme) -> (Option<Font>, Option<Font>) {
         return (Some(Font::pixel(false)), Some(Font::pixel(true)));
     }
     (Font::named("DejaVuSans"), Font::named("DejaVuSans-Bold"))
+}
+
+#[cfg(test)]
+pub mod tests {
+    use super::*;
+
+    /// A client of a desktop without a screen: it sends requests, and
+    /// reads what it is told.
+    pub struct Tester {
+        pub d: Desk,
+        pub c: Cid,
+        pub next: u32,
+    }
+
+    impl Tester {
+        pub fn new() -> Tester {
+            let mut d = Desk::new(1280, 800);
+            let (ours, _) = UnixStream::pair().unwrap();
+            d.clients.insert(1, Client::new(1, ours));
+            let mut t = Tester { d, c: 1, next: 2 };
+            // The registry, and all globals: ids 3, 4, ... in their order.
+            t.next += 1;
+            t.ask(1, 1, &[2]);
+            for i in 0..11 {
+                let id = t.id();
+                t.ask(2, 0, &[i + 1, 0, 99, id]);
+            }
+            t
+        }
+        pub fn id(&mut self) -> u32 {
+            self.next += 1;
+            self.next - 1
+        }
+        pub fn ask(&mut self, obj: u32, op: u16, args: &[u32]) {
+            let b: Vec<u8> = args.iter().flat_map(|a| a.to_ne_bytes()).collect();
+            self.d.request(self.c, obj, op, &b).unwrap();
+        }
+        /// The events since the last look: object, opcode, arguments.
+        pub fn told(&mut self) -> Vec<(u32, u16, Vec<u32>)> {
+            let out = std::mem::take(&mut self.d.clients.get_mut(&self.c).unwrap().out);
+            let words = |b: Vec<u8>| {
+                let w = b.chunks_exact(4);
+                w.map(|w| u32::from_ne_bytes(w.try_into().unwrap()))
+                    .collect()
+            };
+            let (all, _) = crate::wire::messages(&out);
+            all.into_iter().map(|(o, n, b)| (o, n, words(b))).collect()
+        }
+        /// A window of this size, whose program draws its own frame with
+        /// a shadow of `inset` around it, or none at all: its surface and
+        /// toplevel.
+        pub fn window(&mut self, w: i32, h: i32, inset: Option<i32>) -> (SKey, u32) {
+            let (s, x, t) = (self.id(), self.id(), self.id());
+            self.ask(3, 0, &[s]);
+            self.ask(7, 2, &[x, s]);
+            self.ask(x, 1, &[t]);
+            self.ask(s, 6, &[]);
+            self.ask(x, 4, &[1]);
+            let k = SKey { c: self.c, s };
+            self.size(k, w, h, inset);
+            (k, t)
+        }
+        /// The window's next picture has this size, its frame included.
+        pub fn size(&mut self, k: SKey, w: i32, h: i32, inset: Option<i32>) {
+            let n = inset.unwrap_or(0);
+            let xdg = self.d.surface(k).unwrap().xdg;
+            let s = self.d.surface_mut(k).unwrap();
+            (s.w, s.h) = (w + 2 * n, h + 2 * n);
+            s.pix = vec![0; (s.w * s.h) as usize];
+            if inset.is_some() {
+                self.ask(xdg, 3, &[n as u32, n as u32, w as u32, h as u32]);
+            }
+            self.ask(k.s, 6, &[]);
+        }
+    }
+
+    #[test]
+    fn offers_end_silently() {
+        let mut t = Tester::new();
+        let (k, _) = t.window(300, 200, None);
+        let (device, source) = (t.id(), t.id());
+        t.ask(8, 1, &[device, 5]);
+        t.ask(8, 0, &[source]);
+        t.told();
+        t.ask(device, 1, &[source, 0]);
+        let offer = t
+            .told()
+            .iter()
+            .find(|e| (e.0, e.1) == (device, 0))
+            .unwrap()
+            .2[0];
+        assert!(offer >= SERVER_IDS);
+        // Its end is not told: libwayland takes that for an error.
+        t.ask(offer, 2, &[]);
+        assert_eq!(t.told(), []);
+        // That of one's own is.
+        t.ask(k.s, 0, &[]);
+        assert!(t.told().contains(&(1, 1, vec![k.s])));
+    }
 }

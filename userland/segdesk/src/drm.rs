@@ -142,6 +142,26 @@ impl Screen {
         }
     }
 
+    /// No screen: the desktop draws into memory, for tests on a computer
+    /// whose screen is another desktop's, or that has none.
+    pub fn without(w: i32, h: i32) -> io::Result<Screen> {
+        use std::os::fd::FromRawFd;
+        let len = (w * h * 4) as usize;
+        let fd = sys::memfd(len)?;
+        Ok(Screen {
+            map: Map::new(fd, len, 0, true)?,
+            // SAFETY: just made, nobody else's.
+            file: unsafe { File::from_raw_fd(fd) },
+            w,
+            h,
+            fb: 0,
+            pitch: w as usize * 4,
+            crtc: 0,
+            cursor: None,
+            hot: (0, 0),
+        })
+    }
+
     fn ioctl(&self, nr: u8, arg: &mut [u8]) -> io::Result<()> {
         sys::ioctl_bytes(self.file.as_raw_fd(), iowr(b'd', nr, arg.len()), arg)
     }

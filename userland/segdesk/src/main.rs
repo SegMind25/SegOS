@@ -3,6 +3,7 @@
 //! buttons, clock); programs run as ordinary Wayland clients.
 //!
 //!     segdesk [--socket NAME] [--log] [--run CMD]...
+//!     segdesk --headless 1280x800 ...   (no screen, for tests)
 //!     segdesk --greeter   (as root: the login screen, then the session)
 //!     segdesk --snapshot FILE.png [WxH]   (draw the shell, no screen)
 //!     segterm [-e COMMAND...]   (or segdesk --term: the terminal)
@@ -172,7 +173,14 @@ fn run(args: &[String]) -> std::io::Result<()> {
     let listener = UnixListener::bind(&path)?;
     listener.set_nonblocking(true)?;
 
-    let mut screen = drm::Screen::find()?;
+    let size = opt("--headless").and_then(|s| {
+        let (w, h) = s.split_once('x')?;
+        Some((w.parse().ok()?, h.parse().ok()?))
+    });
+    let mut screen = match size {
+        Some((w, h)) => drm::Screen::without(w, h)?,
+        None => drm::Screen::find()?,
+    };
     let mut devices = input::Devices::from_session().unwrap_or_else(input::Devices::open);
     let mut d = Desk::new(screen.w, screen.h);
     d.socket = socket.clone();
