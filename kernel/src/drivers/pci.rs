@@ -66,6 +66,12 @@ pub struct Device {
     pub class: u8,
     pub subclass: u8,
     pub prog_if: u8,
+    /// The driver that runs it.
+    pub driver: Option<&'static str>,
+    /// Its BARs, `None` for those it does not have and the second halves;
+    /// a bridge's are left out. Read once, before the drivers start: the
+    /// device does not answer meanwhile.
+    pub bars: [Option<Bar>; 6],
 }
 
 /// A base address register, decoded.
@@ -84,6 +90,31 @@ pub struct Driver {
 }
 
 impl Device {
+    /// The bus behind it, if it is a bridge.
+    pub fn bus_behind(&self) -> Option<u8> {
+        let bridge = self.addr.read8(0x0e) & 0x7f == 1;
+        bridge.then(|| self.addr.read8(0x19))
+    }
+
+    fn read_bars(&self) -> [Option<Bar>; 6] {
+        const BRIDGE: u8 = 0x06;
+        let mut out = [None; 6];
+        let mut i = 0;
+        while i < 6 && self.class != BRIDGE && self.addr.read8(0x0e) & 0x7f == 0 {
+            out[i as usize] = self.bar(i);
+            let v = self.addr.read32(0x10 + 4 * i);
+            // One of 64 bits takes two.
+            i += if v & 0b111 == 0b100 { 2 } else { 1 };
+        }
+        out
+    }
+
+    /// Its name in /sys: `0000:00:02.0`.
+    pub fn slot(&self) -> alloc::string::String {
+        let a = self.addr;
+        alloc::format!("0000:{:02x}:{:02x}.{}", a.bus, a.dev, a.func)
+    }
+
     /// Class, subclass and programming interface: what a standard says how
     /// to drive has no need of the maker's numbers.
     pub fn kind(&self) -> (u8, u8, u8) {
@@ -189,6 +220,8 @@ fn probe(addr: Address) -> Option<Device> {
         class: (class >> 24) as u8,
         subclass: (class >> 16) as u8,
         prog_if: (class >> 8) as u8,
+        driver: None,
+        bars: [None; 6],
     })
 }
 
@@ -210,6 +243,9 @@ pub fn init() {
                 }
             }
         }
+    }
+    for d in &mut found {
+        d.bars = d.read_bars();
     }
     for d in &found {
         crate::debug!(
@@ -233,14 +269,20 @@ pub fn start(drivers: &[Driver]) {
     let devices = devices();
     for driver in drivers {
         for d in devices.iter().filter(|d| (driver.takes)(d)) {
-            if let Err(e) = (driver.start)(d) {
-                crate::warn!(
+            match (driver.start)(d) {
+                Ok(()) => {
+                    let mut all = DEVICES.lock();
+                    if let Some(d) = all.iter_mut().find(|o| o.addr == d.addr) {
+                        d.driver = Some(driver.name);
+                    }
+                }
+                Err(e) => crate::warn!(
                     "{} {:04x}:{:04x} at {:?}: {e}",
                     driver.name,
                     d.vendor,
                     d.device,
                     d.addr
-                );
+                ),
             }
         }
     }

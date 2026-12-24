@@ -19,6 +19,7 @@ ktest = []
 [dependencies]
 aml = { path = "../aml" }
 bootinfo = { path = "../bootinfo" }
+microcode = { path = "../microcode" }
 
 [lints.clippy]
 # Linux system calls take as many arguments as the interface says

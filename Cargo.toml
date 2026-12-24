@@ -1,12 +1,12 @@
 [workspace]
 resolver = "3"
-members = ["aml", "bootinfo", "boot", "kernel", "sign", "xtask", "userland/segauth", "userland/segdesk", "userland/segupdate", "userland/wintest", "wifi"]
+members = ["aml", "bootinfo", "boot", "kernel", "microcode", "sign", "xtask", "userland/segauth", "userland/segdesk", "userland/segupdate", "userland/wintest", "wifi"]
 # `cargo build` on the host builds only the build tool; the kernel is built
 # for x86_64-unknown-none by `cargo xtask build`.
 default-members = ["xtask"]
 
 [workspace.package]
-version = "0.1.2"
+version = "0.1.3"
 edition = "2024"
 rust-version = "1.88"
 license = "MIT OR Apache-2.0"

@@ -103,7 +103,8 @@ pub fn mark(tree: &Path, version: u64, key: Option<&[u8; 32]>) -> Result<(), Str
 /// Puts the list of the system's files in its tree, which updates start
 /// from.
 pub fn list(tree: &Path, version: u64) -> Result<(), String> {
-    let m = segupdate::pack::make(tree, &[], version, None).map_err(|e| e.to_string())?;
+    let m = segupdate::pack::make(tree, &[] as &[(&str, Vec<u8>)], version, None)
+        .map_err(|e| e.to_string())?;
     let p = tree.join(segupdate::INSTALLED);
     std::fs::create_dir_all(p.parent().unwrap())
         .and_then(|()| std::fs::write(&p, m.text()))
@@ -113,7 +114,7 @@ pub fn list(tree: &Path, version: u64) -> Result<(), String> {
 /// Writes the update to this `tree` and these boot files into `out`.
 pub fn write(
     tree: &Path,
-    boot: &[(&str, Vec<u8>)],
+    boot: &[(String, Vec<u8>)],
     version: u64,
     key: &[u8; 32],
     level: &str,

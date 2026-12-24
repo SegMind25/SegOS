@@ -17,4 +17,5 @@ bench = false
 # signature checks.
 [dependencies]
 bootinfo = { path = "../bootinfo" }
+microcode = { path = "../microcode" }
 segsign = { path = "../sign" }

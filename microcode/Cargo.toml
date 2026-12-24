@@ -1,0 +1,11 @@
+[package]
+name = "microcode"
+description = "Finds a processor's update in Intel's and AMD's microcode files"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No third-party crates, and no standard library: the kernel and segboot use it.
+[dependencies]

@@ -47,7 +47,7 @@ fn squeeze(data: &[u8], level: &str) -> io::Result<Vec<u8>> {
 /// option in it says.
 pub fn make(
     tree: &Path,
-    boot: &[(&str, Vec<u8>)],
+    boot: &[(impl AsRef<str> + Sync, Vec<u8>)],
     version: u64,
     mut pack: Option<(&mut dyn Write, &str)>,
 ) -> io::Result<Manifest> {
@@ -60,11 +60,16 @@ pub fn make(
     let sources: Vec<(String, bool)> = files
         .into_iter()
         .map(|p| (p, false))
-        .chain(boot.iter().map(|(p, _)| (p.to_string(), true)))
+        .chain(boot.iter().map(|(p, _)| (p.as_ref().to_string(), true)))
         .collect();
     let read = |(p, is_boot): &(String, bool)| match is_boot {
         false => std::fs::read(tree.join(p)),
-        true => Ok(boot.iter().find(|(b, _)| b == p).unwrap().1.clone()),
+        true => Ok(boot
+            .iter()
+            .find(|(b, _)| b.as_ref() == p)
+            .unwrap()
+            .1
+            .clone()),
     };
     let level = pack.as_ref().map(|p| p.1);
     let workers = std::thread::available_parallelism().map_or(1, |n| n.get());

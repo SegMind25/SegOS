@@ -2,6 +2,7 @@
 //! power, the clock, and what computer this is.
 
 use crate::gfx::{Rect, rgb};
+use crate::hardware::{Item, everything};
 use crate::icons::Icon;
 use crate::theme::{self, THEMES};
 use crate::ui::{self, App, Look, Ui, size_text};
@@ -11,13 +12,14 @@ use std::time::{Duration, Instant};
 const SIDE: i32 = 180;
 const PICTURE: (i32, i32) = (150, 94);
 
-const PAGES: [(Icon, &str); 7] = [
+const PAGES: [(Icon, &str); 8] = [
     (Icon::Palette, "Appearance"),
     (Icon::Sound, "Sound"),
     (Icon::Network, "Network"),
     (Icon::User, "Users"),
     (Icon::Power, "Power"),
     (Icon::Clock, "Date and time"),
+    (Icon::Monitor, "Hardware"),
     (Icon::Info, "About"),
 ];
 
@@ -86,12 +88,6 @@ impl Facts {
                 .unwrap_or_default()
         };
         let cpu = read("/proc/cpuinfo");
-        let model = cpu
-            .lines()
-            .find(|l| l.starts_with("model name"))
-            .and_then(|l| Some(l.split_once(':')?.1.trim().to_string()))
-            .unwrap_or_default();
-        let n = cpu.lines().filter(|l| l.starts_with("processor")).count();
         let disk = crate::monitor::disk_space("/".as_ref()).map_or(String::new(), |(all, free)| {
             format!("{}, {} free", size_text(all), size_text(free))
         });
@@ -113,7 +109,7 @@ impl Facts {
                 ("Version", format!("{} {}", os("NAME"), os("VERSION_ID"))),
                 ("Kernel", read("/proc/sys/kernel/osrelease")),
                 ("Computer", read("/proc/sys/kernel/hostname")),
-                ("Processor", format!("{model} ({n} threads)")),
+                ("Processor", crate::hardware::processor(&cpu)),
                 ("Memory", size_text(crate::monitor::memory("MemTotal"))),
                 ("Disk", disk),
                 ("3D graphics", gpu.into()),
@@ -126,6 +122,8 @@ impl Facts {
 struct Settings {
     page: usize,
     pictures: Vec<Vec<u32>>,
+    /// What is in this computer, once somebody asks.
+    devices: Option<Vec<Item>>,
     facts: Facts,
     looked: Instant,
     off: i32,
@@ -144,6 +142,7 @@ pub fn main(args: &[String]) {
         });
     let mut s = Settings {
         page: page.unwrap_or(0),
+        devices: None,
         pictures: THEMES
             .iter()
             .map(|t| theme::wallpaper(t, PICTURE.0, PICTURE.1))
@@ -353,6 +352,19 @@ impl Settings {
         }
     }
 
+    fn hardware(&mut self, ui: &mut Ui, c: &mut Column) {
+        let t = ui.t;
+        for i in self.devices.get_or_insert_with(|| everything(false)) {
+            let what = match i.detail.as_str() {
+                "" => i.kind.to_string(),
+                d => format!("{} \u{b7} {d}", i.kind),
+            };
+            let r = c.line(ui, &i.name, &what, 250);
+            let color = if i.works { t.text } else { t.dim };
+            ui.label_right(Rect::new(r.x, r.y + 14, r.w, 30), 12, &i.state, color);
+        }
+    }
+
     fn about(&mut self, ui: &mut Ui, c: &mut Column) {
         let t = ui.t;
         let h = 26 * self.facts.about.len() as i32 + 24;
@@ -410,6 +422,7 @@ impl App for Settings {
             3 => self.users(ui, &mut c),
             4 => self.power(ui, &mut c),
             5 => self.time(ui, &mut c),
+            6 => self.hardware(ui, &mut c),
             _ => self.about(ui, &mut c),
         }
         let len = c.y + self.off + 14;

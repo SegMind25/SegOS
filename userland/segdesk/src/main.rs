@@ -9,6 +9,7 @@
 //!     segfiles, segedit, segview, segcalc, segmonitor, segsettings
 //!     seginstall [--list | --auto WHERE [NAME]]   (the installer)
 //!     segos-gamemode on | off | status | run COMMAND...
+//!     segos-hardware [--all]   (what is in this computer)
 //!     segos-theme [list | next | NAME]   (pixel, segos, ubuntu, ...)
 
 mod apps;
@@ -24,6 +25,7 @@ mod font;
 mod gamemode;
 mod gfx;
 mod greeter;
+mod hardware;
 mod icons;
 mod image;
 mod input;
@@ -85,6 +87,10 @@ fn main() {
     }
     if name == "segos-gamemode" {
         gamemode::main(&args);
+        return;
+    }
+    if name == "segos-hardware" {
+        hardware::main(&args);
         return;
     }
     if name == "segos-theme" {

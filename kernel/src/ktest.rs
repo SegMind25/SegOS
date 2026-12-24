@@ -171,6 +171,22 @@ const TESTS: &[(&str, fn())] = &[
         "usb: report descriptors of pointers",
         crate::drivers::hid::tests::descriptors,
     ),
+    (
+        "cpu: sets as Linux writes them",
+        crate::cpuinfo::tests::sets_as_linux_writes_them,
+    ),
+    (
+        "cpu: places from numbers",
+        crate::cpuinfo::tests::places_from_numbers,
+    ),
+    (
+        "fpu: parts that need each other",
+        crate::hal::fpu::tests::parts_that_need_each_other,
+    ),
+    (
+        "fpu: a made-up state is made harmless",
+        crate::hal::fpu::tests::made_up_state,
+    ),
     ("ip: fragments", crate::net::ip::tests::fragments),
     ("ip6: addresses", crate::net::ip6::tests::addresses),
     ("ip6: fragments", crate::net::ip6::tests::fragments),

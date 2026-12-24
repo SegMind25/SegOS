@@ -443,7 +443,10 @@ pub fn root(root: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> {
             ("uptime".into(), file(INO_BASE | 4, me, uptime)),
             ("loadavg".into(), file(INO_BASE | 5, me, loadavg)),
             ("mounts".into(), file(INO_BASE | 6, me, mounts)),
-            ("cpuinfo".into(), file(INO_BASE | 7, me, cpuinfo)),
+            (
+                "cpuinfo".into(),
+                file(INO_BASE | 7, me, crate::cpuinfo::text_file)
+            ),
             ("version".into(), file(INO_BASE | 8, me, version)),
             (
                 "segos-gaps".into(),
@@ -460,6 +463,20 @@ pub fn root(root: &Arc<dyn Inode>, ns: Arc<PidNs>) -> Arc<dyn Inode> {
             (
                 "partitions".into(),
                 file(INO_BASE | 40, me, crate::block::proc_partitions)
+            ),
+            (
+                "bus".into(),
+                GenDir::create(INO_BASE | 49, Arc::downgrade(me), |bus| {
+                    alloc::vec![(
+                        "usb".into(),
+                        GenDir::create(INO_BASE | 50, Arc::downgrade(bus), |usb| {
+                            alloc::vec![(
+                                "devices".into(),
+                                file(INO_BASE | 51, usb, crate::drivers::usb_list::text),
+                            )]
+                        }) as _,
+                    )]
+                }) as _,
             ),
             (
                 "net".into(),
@@ -880,42 +897,6 @@ fn version() -> String {
         "Linux version 6.6.0-segos-{v} (SegOS {v}, a kernel written in Rust that speaks Linux) #1 SegOS {v}\n",
         v = crate::VERSION
     )
-}
-
-fn cpu_brand() -> String {
-    let mut b = Vec::new();
-    for leaf in 0x8000_0002u32..=0x8000_0004 {
-        let (a, bx, c, d) = crate::hal::x86::cpuid(leaf, 0);
-        for r in [a, bx, c, d] {
-            b.extend_from_slice(&r.to_le_bytes());
-        }
-    }
-    String::from_utf8_lossy(&b)
-        .trim_matches(char::from(0))
-        .trim()
-        .to_string()
-}
-
-fn cpuinfo() -> String {
-    let (_, b, c, d) = crate::hal::x86::cpuid(0, 0);
-    let mut vendor = Vec::new();
-    for r in [b, d, c] {
-        vendor.extend_from_slice(&r.to_le_bytes());
-    }
-    let vendor = String::from_utf8_lossy(&vendor).into_owned();
-    let mhz = crate::time::tsc_hz() / 1_000_000;
-    let mut s = String::new();
-    for cpu in 0..crate::hal::percpu::count() {
-        let mhz = crate::cpufreq::current_khz(cpu).map_or(mhz, |k| k as u64 / 1000);
-        let _ = write!(
-            s,
-            "processor\t: {cpu}\nvendor_id\t: {vendor}\nmodel name\t: {}\ncpu MHz\t\t: {mhz}.000\n\
-             cpu cores\t: {}\nflags\t\t: fpu tsc msr pae cx8 apic sep cmov pat clflush mmx fxsr sse sse2 syscall nx lm\n\n",
-            cpu_brand(),
-            crate::hal::percpu::count()
-        );
-    }
-    s
 }
 
 fn stat() -> String {

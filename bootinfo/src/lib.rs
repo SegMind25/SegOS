@@ -27,7 +27,7 @@
 
 /// "SEGBOOT\0" little-endian.
 pub const MAGIC: u64 = u64::from_le_bytes(*b"SEGBOOT\0");
-pub const VERSION: u32 = 3;
+pub const VERSION: u32 = 4;
 
 /// Virtual address of the direct map of physical memory.
 pub const HHDM_OFFSET: u64 = 0xffff_8000_0000_0000;
@@ -64,6 +64,11 @@ pub struct BootInfo {
     /// services may be called through the identity map (never through
     /// other addresses: SetVirtualAddressMap is not called).
     pub efi_system_table: u64,
+    /// The file with this processor's microcode updates, in
+    /// `BootloaderReclaimable` memory (see the `microcode` crate); physical
+    /// address 0 if there was none.
+    pub microcode: u64,
+    pub microcode_len: u64,
 }
 
 // SAFETY: the kernel only reads the structure and the memory it points to.
@@ -72,17 +77,21 @@ unsafe impl Sync for BootInfo {}
 impl BootInfo {
     /// The initramfs bytes, through the direct map.
     pub fn initramfs(&self) -> &[u8] {
-        if self.initramfs == 0 {
+        self.file(self.initramfs, self.initramfs_len)
+    }
+
+    /// The microcode file's bytes, likewise.
+    pub fn microcode(&self) -> &[u8] {
+        self.file(self.microcode, self.microcode_len)
+    }
+
+    fn file(&self, at: u64, len: u64) -> &[u8] {
+        if at == 0 {
             return &[];
         }
         // SAFETY: the bootloader guarantees address and length, and the
         // memory stays reserved.
-        unsafe {
-            core::slice::from_raw_parts(
-                (self.hhdm_offset + self.initramfs) as *const u8,
-                self.initramfs_len as usize,
-            )
-        }
+        unsafe { core::slice::from_raw_parts((self.hhdm_offset + at) as *const u8, len as usize) }
     }
 
     pub fn memory_map(&self) -> &[MemoryRegion] {

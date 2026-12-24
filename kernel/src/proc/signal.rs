@@ -15,8 +15,9 @@
 
 use super::{Process, UserThread, continue_process, stop_self};
 use crate::abi::{Errno, KResult};
+use crate::hal::fpu;
 use crate::hal::idt::TrapFrame;
-use crate::hal::x86::{self, FxArea};
+use crate::hal::x86;
 use crate::mm::vm::AddressSpace;
 use crate::sync::SpinLock;
 use alloc::sync::Arc;
@@ -577,6 +578,8 @@ const EFLAGS_TF: u64 = 1 << 8;
 /// RFLAGS bits a program may change through its signal frame (Linux's
 /// FIX_EFLAGS: CF PF AF ZF SF TF DF OF AC RF).
 pub(super) const FIX_EFLAGS: u64 = 0x50dd5;
+/// `uc_flags`: the frame has more than x87 and SSE.
+pub(super) const UC_FP_XSTATE: u64 = 1;
 const SS_ONSTACK: u32 = 1;
 const SS_DISABLE: u32 = 2;
 const SS_AUTODISARM: u32 = 1 << 31;
@@ -588,6 +591,12 @@ const SIGCONTEXT_SIZE: u64 = 256;
 const UC_MCONTEXT: u64 = 40;
 const UC_SIGMASK: u64 = UC_MCONTEXT + SIGCONTEXT_SIZE;
 const FRAME_SIZE: u64 = 8 + UC_SIZE + 128;
+
+/// The least memory for a handler's stack, with what is lost to alignment
+/// and the red zone: what programs learn as AT_MINSIGSTKSZ.
+pub fn least_stack() -> u64 {
+    FRAME_SIZE + fpu::frame_size() as u64 + 64 + 16 + 128
+}
 
 /// The `struct sigcontext` image of `f`.
 fn sigcontext(f: &TrapFrame, mask: u64, fpstate: u64) -> [u8; SIGCONTEXT_SIZE as usize] {
@@ -646,17 +655,19 @@ fn setup_frame(
         return Ok(());
     }
     // FPU state (the thread's registers are live in the CPU).
-    let mut fx = FxArea::initial();
-    x86::fxsave(&mut fx);
-    sp = (sp - 512) & !63;
+    let mut fpu = fpu::State::initial();
+    fpu.save();
+    let fpu = fpu.for_signal(0);
+    sp = (sp - fpu.len() as u64) & !63;
     let fpstate = sp;
-    mm.copy_to(fpstate, &fx.0)?;
+    mm.copy_to(fpstate, &fpu)?;
     // The frame: at handler entry, rsp + 8 is 16-byte aligned, as if the
     // handler had been called.
     sp = ((sp - FRAME_SIZE) & !15) - 8;
     let mut bytes = Vec::with_capacity(FRAME_SIZE as usize);
     bytes.extend_from_slice(&act.restorer.to_le_bytes());
-    bytes.extend_from_slice(&0u64.to_le_bytes()); // uc_flags
+    let flags = (fpu::parts() != 0) as u64 * UC_FP_XSTATE;
+    bytes.extend_from_slice(&flags.to_le_bytes()); // uc_flags
     bytes.extend_from_slice(&0u64.to_le_bytes()); // uc_link
     for w in alt.to_words(frame.rsp) {
         bytes.extend_from_slice(&w.to_le_bytes()); // uc_stack
@@ -700,14 +711,6 @@ pub fn sigreturn32(u: &UserThread, frame: &mut TrapFrame, rt: bool) -> KResult<u
     Ok(frame.rax)
 }
 
-/// Loads FPU state that a program could have changed.
-pub(super) fn load_fpu(fx: &mut FxArea) {
-    // A reserved MXCSR bit would make fxrstor fault in the kernel.
-    let mxcsr = u32::from_le_bytes(fx.0[24..28].try_into().unwrap()) & x86::mxcsr_mask();
-    fx.0[24..28].copy_from_slice(&mxcsr.to_le_bytes());
-    x86::fxrstor(fx);
-}
-
 /// `rt_sigreturn`: restores what `setup_frame` saved. Returns the restored
 /// RAX (the system call's result is what the program sees in RAX).
 pub fn sigreturn(u: &UserThread, frame: &mut TrapFrame) -> KResult<u64> {
@@ -746,9 +749,7 @@ pub fn sigreturn(u: &UserThread, frame: &mut TrapFrame) -> KResult<u64> {
     // CS and SS stay the user selectors whatever the frame says.
     u.sig.set_mask(mask);
     if fpstate != 0 {
-        let mut fx = FxArea::initial();
-        mm.copy_from(fpstate, &mut fx.0)?;
-        load_fpu(&mut fx);
+        fpu::State::from_signal(&mm, fpstate)?.load();
     }
     Ok(frame.rax)
 }

@@ -266,6 +266,11 @@ pub fn init(fb: &bootinfo::Framebuffer) {
     );
 }
 
+/// The screen's width and height.
+pub fn size() -> Option<(u32, u32)> {
+    SCREEN.get().map(|s| (s.width, s.height))
+}
+
 pub fn present() -> bool {
     SCREEN.get().is_some()
 }

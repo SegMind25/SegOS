@@ -133,6 +133,8 @@ pub mod cr0 {
 pub mod cr4 {
     pub const OSFXSR: u64 = 1 << 9;
     pub const OSXMMEXCPT: u64 = 1 << 10;
+    /// `xsave` and what it saves (AVX) may be used.
+    pub const OSXSAVE: u64 = 1 << 18;
     /// Supervisor-mode execution prevention: the kernel cannot run user pages.
     pub const SMEP: u64 = 1 << 20;
     /// Supervisor-mode access prevention: the kernel cannot read or write
@@ -170,50 +172,6 @@ pub fn rdrand() -> Option<u64> {
         }
     }
     None
-}
-
-/// 512-byte `fxsave` area: x87, MMX and SSE state of a user thread.
-#[repr(C, align(16))]
-pub struct FxArea(pub [u8; 512]);
-
-impl FxArea {
-    /// The state after `fninit` with SSE exceptions masked, as Linux gives a
-    /// new program: FCW 0x37f, MXCSR 0x1f80, everything else zero.
-    pub fn initial() -> Self {
-        let mut a = [0u8; 512];
-        a[0..2].copy_from_slice(&0x37fu16.to_le_bytes());
-        a[24..28].copy_from_slice(&0x1f80u32.to_le_bytes());
-        // MXCSR_MASK 0: the CPU's default mask applies on fxrstor.
-        FxArea(a)
-    }
-}
-
-/// The MXCSR bits this CPU supports (from fxsave's MXCSR_MASK field;
-/// 0xffbf when the CPU reports 0).
-pub fn mxcsr_mask() -> u32 {
-    static MASK: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
-    let m = MASK.load(core::sync::atomic::Ordering::Relaxed);
-    if m != 0 {
-        return m;
-    }
-    let mut a = FxArea::initial();
-    fxsave(&mut a);
-    let mut m = u32::from_le_bytes(a.0[28..32].try_into().unwrap());
-    if m == 0 {
-        m = 0xffbf;
-    }
-    MASK.store(m, core::sync::atomic::Ordering::Relaxed);
-    m
-}
-
-pub fn fxsave(area: &mut FxArea) {
-    unsafe { asm!("fxsave64 [{}]", in(reg) area.0.as_mut_ptr(), options(nostack, preserves_flags)) }
-}
-
-pub fn fxrstor(area: &FxArea) {
-    unsafe {
-        asm!("fxrstor64 [{}]", in(reg) area.0.as_ptr(), options(nostack, preserves_flags, readonly))
-    }
 }
 
 pub unsafe fn invlpg(addr: u64) {

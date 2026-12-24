@@ -400,9 +400,13 @@ fn update(disk: &Path, opts: &Opts) -> Result<(), String> {
 
 pub fn test(iso: &Path, opts: &Opts) -> Result<(), String> {
     // XTASK_ONLY=windows: only the second half (for debugging it).
-    if std::env::var("XTASK_ONLY").is_ok_and(|o| o == "windows") {
-        return next_to_windows(iso, opts);
+    // XTASK_ONLY=laptop: only the start on a PC without a serial port.
+    match std::env::var("XTASK_ONLY").as_deref() {
+        Ok("windows") => return next_to_windows(iso, opts),
+        Ok("laptop") => return no_serial_port(iso),
+        _ => {}
     }
+    no_serial_port(iso)?;
     let disk = root().join("target/install.img");
     File::create(&disk)
         .and_then(|f| f.set_len(DISK_BYTES))
@@ -492,6 +496,42 @@ pub fn test(iso: &Path, opts: &Opts) -> Result<(), String> {
     next_to_windows(iso, opts)
 }
 
+/// The disc in a machine as VirtualBox makes them, and with what laptops
+/// lack: the CD-ROM drive on an IDE controller, a PS/2 keyboard and mouse,
+/// a plain screen, three processors and no serial port. Nothing can be
+/// asked there, so the screen has to tell: the desktop has many colours,
+/// the console a handful.
+fn no_serial_port(iso: &Path) -> Result<(), String> {
+    let ovmf = crate::firmware_image();
+    let mut m = Machine::start_with(
+        &["-M", "pc", "-bios", &ovmf, "-serial", "none"].map(String::from),
+        &["-cdrom", &iso.display().to_string()]
+            .into_iter()
+            .chain(["-smp", "3", "-vga", "std"])
+            .map(String::from)
+            .collect::<Vec<_>>(),
+    )?;
+    let start = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_secs(3));
+        if let Some(end) = m.child.try_wait().map_err(|e| e.to_string())? {
+            return Err(format!("no serial port: QEMU ended ({end})"));
+        }
+        let (w, h, colours, _) = crate::screen_colours()?;
+        if colours > 1000 {
+            println!(
+                "xtask: install: without a serial port, from an IDE CD-ROM: the desktop after {} s ({w}x{h}, {colours} colours)",
+                start.elapsed().as_secs()
+            );
+            return Ok(());
+        }
+        if start.elapsed() > Duration::from_secs(300) {
+            crate::show_screen();
+            return Err("no serial port: no desktop within 300 s".into());
+        }
+    }
+}
+
 /// The firmware with variables that stay when the machine is off, as a
 /// PC's do.
 const FIRMWARE: &str = "/usr/share/OVMF/OVMF_CODE_4M.fd";
@@ -572,7 +612,7 @@ fn next_to_windows(iso: &Path, opts: &Opts) -> Result<(), String> {
         &mut esp,
         MIB as u32,
         1,
-        &[("EFI/Microsoft/Boot/bootmgfw.efi", loader)],
+        &[("EFI/Microsoft/Boot/bootmgfw.efi".into(), loader)],
     )?;
     put(MIB * gpt::SECTOR, &esp)?;
     drop(esp);

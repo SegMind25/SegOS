@@ -773,8 +773,8 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    GPT whose partitions are that image and the live root (ext4), so the
    one file boots as a CD/DVD and as a USB stick. The live root is the
    root disk's tree with `/etc/segos-live`.
-2. **CD/DVD drives** (`drivers/ahci.rs`, done): ATAPI devices on AHCI
-   ports become read-only `sr0`, `sr1`, … (SCSI READ CAPACITY and READ(10)
+2. **CD/DVD drives** (`drivers/ata.rs`, `ahci.rs` and `ide.rs`, done):
+   ATAPI devices on AHCI ports and IDE channels become read-only `sr0`, `sr1`, … (SCSI READ CAPACITY and READ(10)
    in PACKET commands, retried through the unit attention after reset),
    their 2048-byte blocks shown as 512-byte sectors so the disc's GPT
    reads as on a disk.
@@ -915,3 +915,15 @@ The demo: Firefox and Chromium run on the Wayland desktop.
     yet): scanning, open and WPA2 networks, CCMP, group keys. Checked
     against the standards' examples and an access point made for the test. A
     driver implements `Radio`: tune, send, receive.
+17. **Any processor, any device** (done, tried on QEMU's): the kernel keeps
+    each thread's registers with XSAVE, sized by what CPUID says, so AVX and
+    AVX-512 work, in signal frames and for debuggers too (`hal/fpu.rs`);
+    `/proc/cpuinfo` and `/sys/devices/system/cpu` say what the processor is
+    (`cpuinfo.rs`); segboot reads the one microcode update for it from the
+    boot partition and every CPU loads it (`microcode/`, `hal/microcode.rs`;
+    not in a virtual machine). Every PCI device is in `/sys/bus/pci`
+    with its driver, and USB devices are in `/proc/bus/usb/devices`, for
+    programs and for `segos-hardware`, whose names come from `pci.ids` and
+    `usb.ids`. Without a serial port nothing waits for one:
+    `cargo xtask test-install` starts the disc on such a machine, as
+    VirtualBox makes them, and looks at its screen.

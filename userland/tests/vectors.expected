@@ -1,0 +1,6 @@
+eight threads, each its own: yes
+kept across a signal's handler: yes
+the frame is as Linux makes it: yes
+a child starts with its parent's: yes
+and the parent keeps them: yes
+room for a handler is known: yes

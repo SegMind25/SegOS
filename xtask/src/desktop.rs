@@ -89,6 +89,7 @@ pub fn add(tree: &Path) -> Result<(), String> {
         "seginstall",
         "segos-gamemode",
         "segos-theme",
+        "segos-hardware",
     ] {
         let link = dest.join(name);
         let _ = std::fs::remove_file(&link);
@@ -102,6 +103,7 @@ pub fn add(tree: &Path) -> Result<(), String> {
     std::fs::copy(&bin, &auth).map_err(|e| format!("{}: {e}", bin.display()))?;
     std::fs::set_permissions(&auth, PermissionsExt::from_mode(0o4755))
         .map_err(|e| e.to_string())?;
+    crate::firmware::add_names(tree)?;
     // Artix Linux's packages (see artix.rs).
     std::fs::create_dir_all(tree.join("usr/local/artix")).map_err(|e| e.to_string())?;
     for name in ["pacman", "pacman-key", "artix"] {

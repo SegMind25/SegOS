@@ -1,6 +1,13 @@
 SegOS is a light operating system written from scratch in Rust. Linux
 programs and ordinary 64-bit Windows programs run on it side by side.
 
+New in 0.1.3: SegOS starts on computers **without a serial port**, which is
+most laptops and VirtualBox (0.1.2 stopped before its first picture there),
+and from CD-ROM drives on IDE controllers. A Hardware page in the installer
+and in Settings, and the command `segos-hardware`, name what is in the
+computer and say what works. Programs can use AVX, AVX2 and AVX-512, and
+Intel's and AMD's processors get their makers' microcode updates.
+
 **Download `segos.iso`**, write it to a USB stick or start it in a virtual
 machine, and choose *Install SegOS* in the launcher to put it on a disk.
 

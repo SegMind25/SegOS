@@ -17,6 +17,7 @@ mod block;
 #[macro_use]
 mod console;
 mod cpufreq;
+mod cpuinfo;
 mod drivers;
 mod drm;
 mod efi;
@@ -64,22 +65,27 @@ extern "sysv64" fn kmain(boot: &'static BootInfo) -> ! {
         );
     }
 
-    hal::init();
+    // The screen, as early as can be: whatever stops the start shows there.
+    mm::set_direct_map(boot.hhdm_offset);
+    console::init(&boot.framebuffer);
+    if boot.framebuffer.address != 0 {
+        // (Serial has said it already.)
+        console::print_screen(format_args!("SegOS {VERSION}\n"));
+    }
+
+    hal::init(boot);
     info!("cpu: GDT, TSS and IDT loaded");
 
-    mm::init(boot.memory_map(), boot.hhdm_offset);
+    mm::init(boot.memory_map());
+    hal::microcode::log();
+    hal::fpu::init();
     info!(
         "kernel: loaded at phys {:#x}, virt {:#x}",
         boot.kernel_phys_base, boot.kernel_virt_base
     );
 
-    // Screen console last: the boot log above is on serial already if
-    // anything before this point fails.
-    console::init(&boot.framebuffer);
     drm::init(&boot.framebuffer);
     if boot.framebuffer.address != 0 {
-        // The banner is on serial already; the screen starts empty.
-        console::print_screen(format_args!("SegOS {VERSION}\n"));
         info!(
             "console: {}x{} framebuffer",
             boot.framebuffer.width, boot.framebuffer.height

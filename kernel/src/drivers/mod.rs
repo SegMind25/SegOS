@@ -2,14 +2,17 @@
 //! gets to the rest of the kernel (input to the terminal, for now).
 
 pub mod ahci;
+pub mod ata;
 pub mod e1000;
 pub mod hda;
 pub mod hid;
+pub mod ide;
 pub mod msi;
 pub mod nvme;
 pub mod pci;
 pub mod ps2kbd;
 pub mod realtek;
+pub mod usb_list;
 pub mod usb_net;
 pub mod usb_storage;
 pub mod virtio_blk;
@@ -19,10 +22,11 @@ pub mod xhci;
 
 /// The drivers of PCI devices, in the order they start: disks first, and
 /// USB's network cards before the others. A new driver needs a line here.
-const DRIVERS: [pci::Driver; 9] = [
+const DRIVERS: [pci::Driver; 10] = [
     virtio_blk::PCI,
     nvme::PCI,
     ahci::PCI,
+    ide::PCI,
     hda::PCI,
     xhci::PCI,
     virtio_gpu::PCI,

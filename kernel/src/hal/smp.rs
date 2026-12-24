@@ -168,6 +168,7 @@ extern "sysv64" fn ap_entry(arg: u64) -> ! {
     let (index, apic_id) = ((arg >> 32) as u32, arg as u32);
     let tss = gdt::init_ap();
     idt::init();
+    super::microcode::update_this_cpu();
     super::cpu::init_this_cpu();
     percpu::init(index, apic_id, tss);
     apic::init_ap();

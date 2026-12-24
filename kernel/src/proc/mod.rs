@@ -36,7 +36,7 @@ use crate::hal::gdt::Segments;
 use crate::hal::idt::TrapFrame;
 use crate::hal::percpu::this_cpu;
 use crate::hal::tlb;
-use crate::hal::x86::{self, FxArea};
+use crate::hal::{fpu, x86};
 use crate::mm::paging;
 use crate::mm::vm::AddressSpace;
 use crate::sync::{Mutex, SpinLock};
@@ -286,8 +286,8 @@ pub struct UserThread {
     pub clear_child_tid: AtomicU64,
     pub robust_list: AtomicU64,
     pub(crate) sig: signal::ThreadSignals,
-    /// Saved x87/SSE state; only the CPU switching the thread touches it.
-    fpu: UnsafeCell<FxArea>,
+    /// The saved registers of `fpu`; only the CPU switching the thread touches it.
+    fpu: UnsafeCell<fpu::State>,
     /// A wait status to exit with on the way back to user mode.
     pending_exit: AtomicI32,
     /// Completed when a `vfork` child execs or exits.
@@ -414,22 +414,19 @@ impl UserThread {
 
     /// Loads a fresh FPU state (for execve) into the CPU.
     pub(crate) fn reset_fpu(&self) {
-        x86::fxrstor(&FxArea::initial());
+        fpu::State::initial().load();
     }
 
-    /// The saved x87/SSE state (an `fxsave` area). Only meaningful while
-    /// the thread is not running (a tracee in a ptrace-stop).
-    pub fn fpu_bytes(&self) -> [u8; 512] {
-        unsafe { (*self.fpu.get()).0 }
+    /// The saved vector registers. Only meaningful while the thread is not
+    /// running (a tracee in a ptrace-stop).
+    pub fn fpu_state(&self) -> fpu::State {
+        unsafe { (*self.fpu.get()).clone() }
     }
 
-    /// Replaces the saved x87/SSE state (see [`fpu_bytes`](Self::fpu_bytes)).
-    pub fn set_fpu_bytes(&self, b: &[u8; 512]) {
-        let mut fx = FxArea(*b);
-        // A reserved MXCSR bit would make fxrstor fault in the kernel.
-        let mxcsr = u32::from_le_bytes(fx.0[24..28].try_into().unwrap()) & x86::mxcsr_mask();
-        fx.0[24..28].copy_from_slice(&mxcsr.to_le_bytes());
-        unsafe { *self.fpu.get() = fx };
+    /// Replaces them (see [`fpu_state`](Self::fpu_state)) by what a
+    /// debugger made.
+    pub fn set_fpu_state(&self, new: &[u8]) {
+        unsafe { (*self.fpu.get()).accept(new) };
     }
 
     /// Wakes a parent waiting in `vfork`.
@@ -606,7 +603,7 @@ fn new_thread(process: Arc<Process>, mm: Arc<AddressSpace>) -> UserThread {
         clear_child_tid: AtomicU64::new(0),
         robust_list: AtomicU64::new(0),
         sig: signal::ThreadSignals::default(),
-        fpu: UnsafeCell::new(FxArea::initial()),
+        fpu: UnsafeCell::new(fpu::State::initial()),
         pending_exit: AtomicI32::new(NO_EXIT),
         vfork_done: SpinLock::new(None),
         thread_only: AtomicBool::new(false),
@@ -939,7 +936,7 @@ pub fn clone(
     }
     // The parent's FPU registers are live in the CPU (the kernel never
     // touches them): copy them.
-    x86::fxsave(unsafe { &mut *thread.fpu.get() });
+    unsafe { (*thread.fpu.get()).save() };
     if flags & CLONE_CHILD_CLEARTID != 0 {
         thread.clear_child_tid.store(ctid, Ordering::Relaxed);
     }
@@ -1020,7 +1017,7 @@ fn clone_thread(
         let s = unsafe { &mut *thread.segments.get() };
         crate::syscall::set_descriptor(&t.mm(), tls, &mut s.tls)?;
     }
-    x86::fxsave(unsafe { &mut *thread.fpu.get() });
+    unsafe { (*thread.fpu.get()).save() };
     if flags & CLONE_CHILD_CLEARTID != 0 {
         thread.clear_child_tid.store(ctid, Ordering::Relaxed);
     }
@@ -1090,7 +1087,7 @@ fn kill_thread(t: &Arc<Task>) {
 /// the FPU registers. Interrupts are off.
 pub fn switch_hook(prev: &Task, next: &Task) {
     if let Some(u) = prev.user() {
-        x86::fxsave(unsafe { &mut *u.fpu.get() });
+        unsafe { (*u.fpu.get()).save() };
         unsafe { (*u.segments.get()).read_selectors() };
     }
     let cr3 = x86::read_cr3() & !0xfff;
@@ -1111,7 +1108,7 @@ pub fn switch_hook(prev: &Task, next: &Task) {
                     x86::wrmsr(x86::msr::KERNEL_GS_BASE, u.gs_base.load(Ordering::Relaxed));
                 }
             }
-            x86::fxrstor(unsafe { &*u.fpu.get() });
+            unsafe { (*u.fpu.get()).load() };
         }
         None => {
             // Kernel threads run on the kernel's table, so a dead process's

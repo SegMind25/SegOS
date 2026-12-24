@@ -9,6 +9,7 @@
 //! `/sys/firmware/efi/efivars`.
 
 use crate::abi::{Errno, KResult};
+use crate::hal::fpu::State;
 use crate::hal::x86;
 use crate::mm::{PAGE_SIZE, paging, phys_to_virt};
 use crate::sync::SpinLock;
@@ -110,11 +111,12 @@ impl Services {
         if f == 0 {
             return Err(Errno::ENOSYS);
         }
+        let new = State::initial();
+        let mut fpu = new.clone();
         let status = x86::without_interrupts(|| {
             // The firmware may use the FPU, which holds the thread's state.
-            let mut fpu = x86::FxArea::initial();
-            x86::fxsave(&mut fpu);
-            x86::fxrstor(&x86::FxArea::initial());
+            fpu.save();
+            new.load();
             let old = x86::read_cr3();
             // SAFETY: the table has the kernel's half, with this code and
             // its stack, and the firmware's memory where it expects it. The
@@ -126,7 +128,7 @@ impl Services {
                 x86::write_cr3(old);
                 status
             };
-            x86::fxrstor(&fpu);
+            fpu.load();
             status
         });
         match status {

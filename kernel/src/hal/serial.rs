@@ -1,10 +1,20 @@
 //! 16550 UART on COM1: the first output that works and the last that fails.
+//!
+//! Most PCs have none any more. Its registers then read as anything, "not
+//! ready" for ever or "a byte is here" for ever: [`init`] looks whether it
+//! is there, and nothing here waits without an end.
 
 use super::x86;
 use crate::sync::SpinLock;
 use core::fmt;
+use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 const COM1: u16 = 0x3f8;
+/// Whether there is one.
+static PRESENT: AtomicBool = AtomicBool::new(false);
+/// How often to look whether it takes the next byte: longer than a byte
+/// takes at the slowest speed.
+const PATIENCE: u32 = 1_000_000;
 
 pub struct Serial {
     base: u16,
@@ -23,25 +33,41 @@ impl Serial {
         unsafe { x86::inb(self.base + offset) }
     }
 
+    /// The register that is only memory keeps what is put there.
+    fn is_there(&self) -> bool {
+        [0x5a, 0xa5].iter().all(|&v| {
+            self.out(7, v);
+            self.input(7) == v
+        })
+    }
+
     fn init(&mut self) {
-        {
-            self.out(1, 0x00); // no interrupts
-            self.out(3, 0x80); // DLAB on
-            self.out(0, 0x01); // divisor 1: 115200 baud
-            self.out(1, 0x00);
-            self.out(3, 0x03); // 8N1, DLAB off
-            self.out(2, 0xc7); // FIFO on, cleared, 14-byte threshold
-            self.out(4, 0x0b); // DTR, RTS, OUT2
+        if !self.is_there() {
+            return;
         }
+        PRESENT.store(true, Relaxed);
+        self.out(1, 0x00); // no interrupts
+        self.out(3, 0x80); // DLAB on
+        self.out(0, 0x01); // divisor 1: 115200 baud
+        self.out(1, 0x00);
+        self.out(3, 0x03); // 8N1, DLAB off
+        self.out(2, 0xc7); // FIFO on, cleared, 14-byte threshold
+        self.out(4, 0x0b); // DTR, RTS, OUT2
     }
 
     pub fn write_byte(&mut self, byte: u8) {
-        {
-            while self.input(5) & 0x20 == 0 {
-                core::hint::spin_loop();
-            }
-            self.out(0, byte);
+        if !PRESENT.load(Relaxed) {
+            return;
         }
+        for _ in 0..PATIENCE {
+            if self.input(5) & 0x20 != 0 {
+                self.out(0, byte);
+                return;
+            }
+            core::hint::spin_loop();
+        }
+        // It broke.
+        PRESENT.store(false, Relaxed);
     }
 }
 
@@ -72,9 +98,15 @@ pub fn write_unlocked(args: fmt::Arguments) {
 
 /// Interrupts when bytes arrive (they go to the console terminal).
 pub fn enable_rx_interrupt() {
+    if !PRESENT.load(Relaxed) {
+        return;
+    }
     let s = SERIAL.lock();
     // Drain anything that arrived before.
-    while s.input(5) & 1 != 0 {
+    for _ in 0..PATIENCE {
+        if s.input(5) & 1 == 0 {
+            break;
+        }
         s.input(0);
     }
     s.out(1, 0x01);
@@ -82,6 +114,9 @@ pub fn enable_rx_interrupt() {
 
 /// Serial interrupt: hands received bytes to the console terminal.
 pub fn irq() {
+    if !PRESENT.load(Relaxed) {
+        return;
+    }
     let mut buf = [0u8; 64];
     let mut n = 0;
     {

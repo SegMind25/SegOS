@@ -108,7 +108,7 @@ pub fn public() -> Result<Option<String>, String> {
 
 /// Signs the boot partition's `files`, and puts the certificate next to
 /// them, if there is a key.
-pub fn sign(files: &mut Vec<(&'static str, Vec<u8>)>) -> Result<(), String> {
+pub fn sign(files: &mut Vec<(String, Vec<u8>)>) -> Result<(), String> {
     let Some(k) = key()? else {
         return Ok(());
     };
@@ -121,7 +121,7 @@ pub fn sign(files: &mut Vec<(&'static str, Vec<u8>)>) -> Result<(), String> {
             data.extend_from_slice(&t);
         }
     }
-    files.push(("segos.cer", k.cert));
+    files.push(("segos.cer".into(), k.cert));
     Ok(())
 }
 
@@ -313,7 +313,7 @@ pub fn test(opts: &super::Opts) -> Result<(), String> {
 
     let (bootloader, kernel) = super::build_all(opts, false)?;
     let good = super::boot_files(&bootloader, &kernel)?;
-    let start = |files: &[(&str, Vec<u8>)]| {
+    let start = |files: &[(String, Vec<u8>)]| {
         let img = target.join("secure-boot.img");
         std::fs::write(&img, super::disk_image(files)?).map_err(err)?;
         let vars = target.join("secure-boot-vars.fd");
@@ -339,7 +339,7 @@ pub fn test(opts: &super::Opts) -> Result<(), String> {
         let rest = ["-drive".into(), disk(&img)];
         super::install::Machine::start_with(&firmware, &rest)
     };
-    let refused = |what: &str, files: &[(&str, Vec<u8>)], says: &str| {
+    let refused = |what: &str, files: &[(String, Vec<u8>)], says: &str| {
         let mut m = start(files)?;
         let before = m.wait(says, 120).map_err(|e| format!("{what}: {e}"))?;
         // Nor may it go on afterwards.

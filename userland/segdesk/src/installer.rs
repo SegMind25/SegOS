@@ -50,8 +50,9 @@ const DANGER: u32 = 0xda4453;
 const SANS: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
 const SANS_BOLD: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
 
-const STEPS: [&str; 8] = [
+const STEPS: [&str; 9] = [
     "Welcome",
+    "Hardware",
     "Disk",
     "Your computer",
     "Gaming",
@@ -61,11 +62,17 @@ const STEPS: [&str; 8] = [
     "Finished",
 ];
 
-/// Pages after the choices.
-const LOOK: usize = 4;
-const SUMMARY: usize = 5;
-const INSTALLING: usize = 6;
-const FINISHED: usize = 7;
+/// The pages, by their place in STEPS.
+const HARDWARE: usize = 1;
+const DISK: usize = 2;
+const ACCOUNT: usize = 3;
+const GAMING: usize = 4;
+const LOOK: usize = 5;
+const SUMMARY: usize = 6;
+const INSTALLING: usize = 7;
+const FINISHED: usize = 8;
+/// How much of the Hardware page's list fits.
+const PARTS_SHOWN: usize = 7;
 /// The password's place in the account page's boxes; its repetition
 /// follows.
 const PASSWORD: usize = 3;
@@ -580,6 +587,10 @@ struct App {
     hits: Vec<(Rect, Hit)>,
 
     page: usize,
+    /// What the computer has, for the Hardware page.
+    parts: Vec<crate::hardware::Item>,
+    /// The first of them that is shown.
+    first: usize,
     places: Vec<Place>,
     place: usize,
     /// Yes to losing what is on the disk.
@@ -665,6 +676,8 @@ fn run() -> io::Result<()> {
         pointer: (-1, -1),
         hits: Vec::new(),
         page: 0,
+        parts: Vec::new(),
+        first: 0,
         places: places(),
         place: 0,
         confirmed: false,
@@ -840,6 +853,13 @@ impl App {
                         self.click();
                     }
                 }
+                4 => {
+                    let (_time, axis, by) = (a.u32(), a.u32(), a.i32());
+                    if axis == 0 && self.page == HARDWARE {
+                        self.scroll(by.signum());
+                        self.dirty = true;
+                    }
+                }
                 _ => {}
             }
         } else if obj == ids.buffer && op == 0 {
@@ -866,9 +886,9 @@ impl App {
 
     fn can_go_on(&self) -> bool {
         match self.page {
-            1 => !self.places.is_empty(),
+            DISK => !self.places.is_empty(),
             SUMMARY => self.confirmed || self.places[self.place].erases().is_none(),
-            2 => self.account_problem().is_none(),
+            ACCOUNT => self.account_problem().is_none(),
             INSTALLING => false,
             _ => true,
         }
@@ -911,6 +931,12 @@ impl App {
         }
         match self.page {
             SUMMARY => self.begin(),
+            0 => {
+                // (Now: USB devices take a moment after the start.)
+                self.parts = crate::hardware::everything(false);
+                self.first = 0;
+                self.page += 1;
+            }
             FINISHED => unsafe {
                 sync();
                 reboot(0x0123_4567);
@@ -956,12 +982,17 @@ impl App {
             _ => {}
         }
         match self.page {
-            1 => match key {
+            HARDWARE => match key {
+                UP => self.scroll(-1),
+                DOWN => self.scroll(1),
+                _ => {}
+            },
+            DISK => match key {
                 UP => self.choose(self.place.saturating_sub(1)),
                 DOWN => self.choose(self.place + 1),
                 _ => {}
             },
-            2 => match key {
+            ACCOUNT => match key {
                 TAB | DOWN => self.field = (self.field + 1) % self.fields.len(),
                 UP => self.field = (self.field + self.fields.len() - 1) % self.fields.len(),
                 BACKSPACE => {
@@ -997,7 +1028,7 @@ impl App {
                     }
                 }
             },
-            3 if key == SPACE => self.gaming = !self.gaming,
+            GAMING if key == SPACE => self.gaming = !self.gaming,
             SUMMARY if key == SPACE => self.confirmed = !self.confirmed,
             LOOK => {
                 let n = crate::theme::THEMES.len();
@@ -1191,7 +1222,7 @@ impl App {
         self.t(c, true, 22, 74, 58, "SegOS", 0xffffff);
         self.t(c, false, 12, 76, 76, "Installer", 0x9aa3ad);
         for (i, name) in STEPS.iter().enumerate() {
-            let y = 122 + i as i32 * 44;
+            let y = 122 + i as i32 * 42;
             let (dot, color) = if i == self.page {
                 c.fill(Rect::new(0, y - 6, 4, 36), ACCENT | 0xff00_0000);
                 c.fill(Rect::new(4, y - 6, SIDE - 4, 36), 0x2c3440 | 0xff00_0000);
@@ -1233,9 +1264,10 @@ impl App {
         let width = W - x - 44;
         match self.page {
             0 => self.welcome(c, x, width),
-            1 => self.disk_page(c, x, width),
-            2 => self.account(c, x, width),
-            3 => self.gaming_page(c, x, width),
+            HARDWARE => self.hardware_page(c, x, width),
+            DISK => self.disk_page(c, x, width),
+            ACCOUNT => self.account(c, x, width),
+            GAMING => self.gaming_page(c, x, width),
             LOOK => self.look_page(c, x, width),
             SUMMARY => self.summary(c, x, width),
             INSTALLING => self.installing(c, x, width),
@@ -1326,6 +1358,73 @@ impl App {
             "Installing takes a few minutes. Nothing changes before you press Install now at the end.",
             MUTED,
         );
+    }
+
+    /// `s`, cut to `width` where it is longer.
+    fn fit(&mut self, s: &str, px: u16, width: i32) -> String {
+        let mut s = s.to_string();
+        if self.font.width(&s, px) <= width {
+            return s;
+        }
+        while !s.is_empty() && self.font.width(&format!("{s}\u{2026}"), px) > width {
+            s.pop();
+        }
+        format!("{}\u{2026}", s.trim_end())
+    }
+
+    /// Moves the list on the Hardware page.
+    fn scroll(&mut self, by: i32) {
+        let last = self.parts.len().saturating_sub(PARTS_SHOWN);
+        self.first = self.first.saturating_add_signed(by as isize).min(last);
+    }
+
+    /// What is in this computer and what of it works: before anything is
+    /// written to its disk.
+    fn hardware_page(&mut self, c: &mut Canvas, x: i32, width: i32) {
+        const ROW: i32 = 42;
+        self.title(
+            c,
+            x,
+            "This computer",
+            "What SegOS found. Its drivers are built in: there are none to add.",
+        );
+        let (mut y, count) = (134, self.parts.len());
+        let shown: Vec<_> = self
+            .parts
+            .iter()
+            .skip(self.first)
+            .take(PARTS_SHOWN)
+            .cloned()
+            .collect();
+        for i in &shown {
+            let dot = if i.works { 0x27ae60 } else { 0xf0a030 };
+            c.circle(x as f32 + 6.0, y as f32 + 14.0, 5.0, dot | 0xff00_0000);
+            let name = self.fit(&i.name, 14, width - 146);
+            self.t(c, true, 13, x + 22, y + 19, i.kind, MUTED);
+            self.t(c, false, 14, x + 130, y + 14, &name, INK);
+            let state = match i.detail.as_str() {
+                "" => i.state.clone(),
+                d => format!("{} \u{b7} {d}", i.state),
+            };
+            self.t(c, false, 12, x + 130, y + 31, &state, MUTED);
+            y += ROW;
+        }
+        if count > PARTS_SHOWN {
+            // Where in the list this is.
+            let (h, n) = (ROW * PARTS_SHOWN as i32, count as i32);
+            let r = Rect::new(x + width - 6, 134, 6, h);
+            c.round_rect(r, 3, 0xdde0e4 | 0xff00_0000);
+            let (at, len) = (h * self.first as i32 / n, h * PARTS_SHOWN as i32 / n);
+            let r = Rect::new(r.x, r.y + at, 6, len);
+            c.round_rect(r, 3, 0x9aa3ad | 0xff00_0000);
+        }
+        let more = if count > PARTS_SHOWN {
+            "Scroll or press the down arrow for more. "
+        } else {
+            ""
+        };
+        let note = "Orange: SegOS has no driver for it yet, and installing does not change that.";
+        self.para(c, 12, x, 476, width, &format!("{more}{note}"), MUTED);
     }
 
     fn disk_page(&mut self, c: &mut Canvas, x: i32, width: i32) {

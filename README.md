@@ -41,6 +41,25 @@ data structures, same error codes) and provides the same `/proc`, `/sys` and
 `/dev` files. A program cannot tell it is not on Linux, so it runs
 unmodified.
 
+### Try it in VirtualBox
+
+Make a machine of type *Other Linux (64-bit)* with 4 GB of memory and
+2 processors or more, turn **EFI** on in *Settings, System* and leave
+**Secure Boot** off, and put `segos.iso` in its CD-ROM drive.
+
+### What is in this computer
+
+```bash
+segos-hardware
+```
+
+names the processor, memory, screen, graphics card, drives, what is plugged
+into USB and the battery, and says what has a driver (`--all`: the insides
+too). Settings
+and the installer have a page with the same. A graphics card without a
+driver still shows the picture, set up by the firmware; 3D graphics are
+then drawn by the processor.
+
 ### Install programs with pacman
 
 The disc has Artix Linux's `pacman`. In the Terminal:

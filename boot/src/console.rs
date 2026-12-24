@@ -3,7 +3,7 @@
 use crate::efi;
 use core::arch::asm;
 use core::fmt::{self, Write};
-use core::sync::atomic::{AtomicPtr, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicPtr, Ordering};
 
 /// ConOut while boot services are active, null afterwards.
 static CON_OUT: AtomicPtr<efi::SimpleTextOutput> = AtomicPtr::new(core::ptr::null_mut());
@@ -52,6 +52,8 @@ impl Write for ConOut {
 }
 
 const COM1: u16 = 0x3f8;
+/// Whether there is one: most PCs have none any more.
+static SERIAL: AtomicBool = AtomicBool::new(false);
 
 unsafe fn outb(port: u16, v: u8) {
     // SAFETY: the caller owns the port.
@@ -74,6 +76,14 @@ pub fn serial_init() {
     // SAFETY: COM1 is the standard PC serial port; nothing else drives it
     // from segboot.
     unsafe {
+        // The register that is only memory keeps what is put there.
+        for v in [0x5a, 0xa5] {
+            outb(COM1 + 7, v);
+            if inb(COM1 + 7) != v {
+                return;
+            }
+        }
+        SERIAL.store(true, Ordering::Relaxed);
         outb(COM1 + 1, 0x00); // interrupts off
         outb(COM1 + 3, 0x80); // DLAB on
         outb(COM1, 0x01); // divisor 1 = 115200 baud
@@ -88,8 +98,7 @@ struct Serial;
 
 impl Serial {
     fn byte(b: u8) {
-        // Bounded wait: a missing UART reads 0xff (always "ready") or never
-        // becomes ready; either way do not hang.
+        // Bounded wait: whatever the port does, do not hang.
         for _ in 0..100_000 {
             // SAFETY: reading the line status register has no side effect.
             if unsafe { inb(COM1 + 5) } & 0x20 != 0 {
@@ -103,6 +112,9 @@ impl Serial {
 
 impl Write for Serial {
     fn write_str(&mut self, s: &str) -> fmt::Result {
+        if !SERIAL.load(Ordering::Relaxed) {
+            return Ok(());
+        }
         for b in s.bytes() {
             if b == b'\n' {
                 Self::byte(b'\r');

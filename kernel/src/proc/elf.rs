@@ -355,6 +355,7 @@ const AT_CLKTCK: u64 = 17;
 const AT_SECURE: u64 = 23;
 const AT_RANDOM: u64 = 25;
 const AT_HWCAP2: u64 = 26;
+const AT_MINSIGSTKSZ: u64 = 51;
 const AT_EXECFN: u64 = 31;
 const AT_SYSINFO_EHDR: u64 = 33;
 
@@ -423,7 +424,7 @@ pub fn build_stack(
     } else {
         crate::vdso::map(mm).unwrap_or(0)
     };
-    let auxv: [(u64, u64); 20] = [
+    let auxv: [(u64, u64); 21] = [
         (AT_SYSINFO_EHDR, vdso),
         (AT_PHDR, image.phdr),
         (AT_PHENT, image.phent),
@@ -442,6 +443,7 @@ pub fn build_stack(
         (AT_SECURE, secure as u64),
         (AT_RANDOM, random_at),
         (AT_HWCAP2, 0),
+        (AT_MINSIGSTKSZ, super::signal::least_stack()),
         (AT_EXECFN, execfn),
         (AT_NULL, 0),
     ];

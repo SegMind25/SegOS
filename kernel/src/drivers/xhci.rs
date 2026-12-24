@@ -22,6 +22,7 @@
 
 use super::hid::Pointer;
 use super::pci::{self, Bar};
+use super::usb_list;
 use super::usb_net::{self, Link};
 use crate::mm::{frame, paging, phys_to_virt};
 use crate::sync::{Mutex, SpinLock};
@@ -549,6 +550,7 @@ impl Xhci {
     fn forget(&mut self, slot: u32) {
         let _ = self.command(0, DISABLE_SLOT << 10 | slot << 24);
         self.devices.retain(|(s, _)| *s != slot);
+        usb_list::remove((self.op, slot));
         self.ep0.retain(|(s, _)| *s != slot);
         self.hubs.retain(|h| h.slot != slot);
         for h in self.hids.iter().filter(|h| h.slot == slot) {
@@ -718,6 +720,24 @@ impl Xhci {
         };
         let value = conf.get(5).copied().unwrap_or(1);
         let ifaces = interfaces(&conf);
+        let at = (self.op, slot);
+        usb_list::add(usb_list::Entry {
+            at,
+            root_port: place.root_port,
+            depth: place.depth,
+            speed: match place.speed {
+                FULL => "12",
+                LOW => "1.5",
+                HIGH => "480",
+                _ => "5000",
+            },
+            device: dev,
+            interfaces: ifaces
+                .iter()
+                .map(|i| [i.number, i.class, i.subclass, i.protocol])
+                .collect(),
+            driver: None,
+        });
         let Some(first) = ifaces.first() else {
             return true;
         };
@@ -725,6 +745,7 @@ impl Xhci {
         let set = [0, 9, value, 0, 0, 0, 0, 0];
         if dev[4] == 9 || first.class == 9 {
             self.request(slot, set);
+            usb_list::driven(at, "hub");
             self.setup_hub(slot, place);
             return true;
         }
@@ -736,6 +757,7 @@ impl Xhci {
                     place.route
                 );
                 self.nets.push(link);
+                usb_list::driven(at, "usbnet");
             }
             return true;
         }
@@ -744,6 +766,7 @@ impl Xhci {
             .find(|i| i.class == 8 && i.subclass == 6 && i.protocol == 0x50)
         {
             self.request(slot, set);
+            usb_list::driven(at, "usb-storage");
             super::usb_storage::attach(self, slot, place, &i.endpoints);
             return true;
         }
@@ -767,6 +790,7 @@ impl Xhci {
         }
         if !hids.is_empty() {
             self.request(slot, set);
+            usb_list::driven(at, "usbhid");
             self.setup_hids(slot, place, &hids);
             return true;
         }

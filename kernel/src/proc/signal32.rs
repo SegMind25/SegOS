@@ -10,16 +10,16 @@ use super::signal::{AltStack, SigAction, SigInfo, signo};
 use crate::abi::{Errno, KResult};
 use crate::hal::gdt::{USER_CODE32, USER_DATA};
 use crate::hal::idt::TrapFrame;
-use crate::hal::x86::{self, FxArea};
+use crate::hal::{fpu, x86};
 use crate::mm::vm::AddressSpace;
 use alloc::vec::Vec;
 
 const SA_SIGINFO: u64 = 4;
 
 const CONTEXT: usize = 88;
-/// The old FPU format and, behind it, what `fxsave` writes.
+/// The old FPU format and, behind it, the new one.
 const FPU_OLD: u64 = 112;
-const FPU: u64 = FPU_OLD + 512;
+const FPU: u64 = FPU_OLD + fpu::LEGACY as u64;
 /// Return address, number, sigcontext, (unused) FPU state, the mask's
 /// upper half, (unused) code.
 const FRAME: u64 = 4 + 4 + CONTEXT as u64 + FPU + 4 + 8;
@@ -99,16 +99,19 @@ pub fn setup(
     top: u64,
 ) -> KResult<()> {
     let mm = u.mm();
-    let mut fx = FxArea::initial();
-    x86::fxsave(&mut fx);
-    let fpu = top.checked_sub(FPU).ok_or(Errno::EFAULT)? & !15;
+    let mut now = fpu::State::initial();
+    now.save();
+    let new = now.for_signal(FPU_OLD as usize);
+    // The new format's place is a multiple of 64.
+    let new_at = top.checked_sub(new.len() as u64).ok_or(Errno::EFAULT)? & !63;
+    let fpu = new_at.checked_sub(FPU_OLD).ok_or(Errno::EFAULT)?;
     let mut old = [0u8; FPU_OLD as usize];
-    old[0..2].copy_from_slice(&fx.0[0..2]); // control word
-    old[4..6].copy_from_slice(&fx.0[2..4]); // status word
+    old[0..2].copy_from_slice(&new[0..2]); // control word
+    old[4..6].copy_from_slice(&new[2..4]); // status word
     old[8..12].fill(0xff); // tags
-    old[108..110].copy_from_slice(&fx.0[2..4]); // status; magic 0: more follows
+    old[108..110].copy_from_slice(&new[2..4]); // status; magic 0: more follows
     mm.copy_to(fpu, &old)?;
-    mm.copy_to(fpu + FPU_OLD, &fx.0)?;
+    mm.copy_to(new_at, &new)?;
 
     let rt = act.flags & SA_SIGINFO != 0;
     let size = if rt { RT_FRAME } else { FRAME };
@@ -123,7 +126,10 @@ pub fn setup(
         word(&mut b, sp + RT_INFO);
         word(&mut b, sp + RT_UC);
         b.extend_from_slice(&info32(&info.to_bytes(sig)));
-        word(&mut b, 0); // uc_flags
+        word(
+            &mut b,
+            (fpu::parts() != 0) as u64 * super::signal::UC_FP_XSTATE,
+        ); // uc_flags
         word(&mut b, 0); // uc_link
         for w in alt.to_words(frame.rsp) {
             word(&mut b, w); // uc_stack
@@ -198,8 +204,6 @@ fn restore_fpu(mm: &AddressSpace, at: u64) -> KResult<()> {
     if at == 0 {
         return Ok(());
     }
-    let mut fx = FxArea::initial();
-    mm.copy_from(at + FPU_OLD, &mut fx.0)?;
-    super::signal::load_fpu(&mut fx);
+    fpu::State::from_signal(mm, at + FPU_OLD)?.load();
     Ok(())
 }

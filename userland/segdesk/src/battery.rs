@@ -31,13 +31,18 @@ impl Battery {
             return false;
         }
         self.looked = Some(Instant::now());
-        let new = read("/sys/class/power_supply/BAT0");
+        let new = charge();
         std::mem::replace(&mut self.now, new) != new
     }
 
     pub fn now(&self) -> Option<Charge> {
         self.now
     }
+}
+
+/// The first battery's charge, now.
+pub fn charge() -> Option<Charge> {
+    read("/sys/class/power_supply/BAT0")
 }
 
 fn read(dir: &str) -> Option<Charge> {

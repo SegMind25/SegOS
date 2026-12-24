@@ -22,9 +22,12 @@ pub fn phys_to_virt(phys: u64) -> *mut u8 {
     (phys + hhdm_offset()) as *mut u8
 }
 
-pub fn init(memmap: &[MemoryRegion], hhdm: u64) {
+/// First of all: where physical memory is.
+pub fn set_direct_map(hhdm: u64) {
     HHDM_OFFSET.store(hhdm, Ordering::Relaxed);
+}
 
+pub fn init(memmap: &[MemoryRegion]) {
     let mut usable = 0;
     for e in memmap {
         crate::debug!(

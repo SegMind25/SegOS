@@ -313,7 +313,7 @@ pub fn format(
     img: &mut [u8],
     hidden_sectors: u32,
     volume_id: u32,
-    files: &[(&str, Vec<u8>)],
+    files: &[(String, Vec<u8>)],
 ) -> Result<(), String> {
     let total = u32::try_from(img.len() / SECTOR).map_err(|_| "partition too large")?;
     let layout = layout(total)?;

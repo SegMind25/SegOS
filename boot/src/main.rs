@@ -141,18 +141,22 @@ struct FileData {
 }
 
 /// A file segboot reads: its UCS-2 path and its name for messages.
-struct BootFile {
-    path: &'static [u16],
+struct BootFile<'a> {
+    path: &'a [u16],
     name: &'static str,
+    /// The name its signature is for: the last part of its path.
+    signed: &'a str,
 }
 
 const KERNEL_FILE: BootFile = BootFile {
     path: &KERNEL_PATH,
     name: "\\boot\\segkernel",
+    signed: "segkernel",
 };
 const INITRAMFS_FILE: BootFile = BootFile {
     path: &INITRAMFS_PATH,
     name: "\\boot\\initramfs",
+    signed: "initramfs",
 };
 
 /// The installer makes it where other systems may be on the computer:
@@ -160,12 +164,43 @@ const INITRAMFS_FILE: BootFile = BootFile {
 const MENU_FILE: BootFile = BootFile {
     path: &MENU_PATH,
     name: "\\boot\\menu",
+    signed: "menu",
 };
 
-impl BootFile {
-    /// The name its signature is for.
-    fn signed_name(&self) -> &'static str {
-        self.name.rsplit('\\').next().unwrap_or(self.name)
+/// Where the processors' microcode updates are, one file for each.
+const MICROCODE_STR: &str = "\\boot\\ucode\\";
+static MICROCODE: [u16; MICROCODE_STR.len() + 1] = ucs2(MICROCODE_STR);
+
+/// This processor's updates, if the boot partition has them. SegOS starts
+/// without them too: whatever is wrong with the file, it goes on.
+fn microcode(bs: &efi::BootServices, root: *mut efi::File, secure_boot: bool) -> Option<FileData> {
+    let (name, len) = microcode::Cpu::this()?.file();
+    let name = name.get(..len)?;
+    let mut path = [0u16; MICROCODE_STR.len() + microcode::NAME + 1];
+    path[..MICROCODE_STR.len()].copy_from_slice(&MICROCODE[..MICROCODE_STR.len()]);
+    for (to, &c) in path[MICROCODE_STR.len()..].iter_mut().zip(name) {
+        *to = c as u16;
+    }
+    let file = BootFile {
+        path: &path,
+        name: "the processor's microcode",
+        signed: core::str::from_utf8(name).ok()?,
+    };
+    let found = read_file(bs, root, &file).and_then(|f| {
+        let Some(mut data) = f else { return Ok(None) };
+        check_signature(&file, &mut data, secure_boot)?;
+        Ok(Some(data))
+    });
+    match found {
+        Ok(Some(f)) => {
+            info!("microcode {}: {} KiB", file.signed, f.len.div_ceil(1024));
+            Some(f)
+        }
+        Ok(None) => None,
+        Err(e) => {
+            info!("{e}: starting without it");
+            None
+        }
     }
 }
 
@@ -205,7 +240,7 @@ fn check_signature(file: &BootFile, data: &mut FileData, secure_boot: bool) -> R
             .map(|(a, b)| (a * 16 + b) as u8)
             .ok_or("this bootloader has a bad Secure Boot key")?;
     }
-    if !segsign::boot::good(&key, file.signed_name(), contents, signature) {
+    if !segsign::boot::good(&key, file.signed, contents, signature) {
         return Err(Error::new("the signature is wrong").file(file.name));
     }
     Ok(())
@@ -572,13 +607,14 @@ fn boot(image: efi::Handle, st: &efi::SystemTable) -> Result<core::convert::Infa
         }
         _ => Ok(None),
     };
+    let secure = secure_boot(st);
+    let microcode = microcode(bs, root, secure);
     // SAFETY: the root directory was opened above and is closed once.
     unsafe { ((*root).close)(root) };
     let mut file = file?.ok_or(Error::new(
         "kernel not found: \\boot\\segkernel is missing from the boot partition",
     ))?;
     let mut initramfs = initramfs?;
-    let secure = secure_boot(st);
     if secure {
         info!("Secure Boot is on: checking the signatures");
     }
@@ -712,6 +748,8 @@ fn boot(image: efi::Handle, st: &efi::SystemTable) -> Result<core::convert::Infa
             boot_from,
             boot_partition,
             efi_system_table: st as *const efi::SystemTable as u64,
+            microcode: microcode.as_ref().map_or(0, |f| f.data as u64),
+            microcode_len: microcode.as_ref().map_or(0, |f| f.len as u64),
         })
     };
 

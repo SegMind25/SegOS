@@ -17,6 +17,7 @@
 use super::signal::{self, SigInfo, signo};
 use super::{Process, UserThread};
 use crate::abi::{Errno, KResult};
+use crate::hal::fpu;
 use crate::hal::idt::TrapFrame;
 use crate::sync::SpinLock;
 use crate::task::Task;
@@ -612,6 +613,11 @@ pub fn wait_tracees(
 /// user_regs_struct, in order.
 const NREGS: usize = 27;
 
+/// Gives a tracee x87 and SSE registers; the others stay.
+fn set_legacy(u: &UserThread, new: &[u8]) {
+    u.set_fpu_state(&u.fpu_state().with_legacy(new));
+}
+
 fn get_regs(t: &Task, u: &UserThread) -> [u64; NREGS] {
     let f = unsafe { &*frame_of(t) };
     [
@@ -890,18 +896,19 @@ pub fn ptrace(me: &UserThread, request: i64, pid: i32, addr: u64, data: u64) -> 
             Ok(0)
         }
         req::GETFPREGS => {
-            mm.copy_to(data, &u.fpu_bytes())?;
+            mm.copy_to(data, &u.fpu_state().bytes()[..fpu::LEGACY])?;
             Ok(0)
         }
         req::SETFPREGS => {
             let mut b = [0u8; 512];
             mm.copy_from(data, &mut b)?;
-            u.set_fpu_bytes(&b);
+            set_legacy(u, &b);
             Ok(0)
         }
         req::GETREGSET | req::SETREGSET => {
             const NT_PRSTATUS: u64 = 1;
             const NT_PRFPREG: u64 = 2;
+            const NT_X86_XSTATE: u64 = 0x202;
             let base: u64 = mm.read(data)?;
             let len: u64 = mm.read(data + 8)?;
             let set = request == req::SETREGSET;
@@ -936,10 +943,21 @@ pub fn ptrace(me: &UserThread, request: i64, pid: i32, addr: u64, data: u64) -> 
                 }
                 NT_PRFPREG => {
                     let n = (len as usize).min(512);
-                    let mut b = u.fpu_bytes();
+                    let mut b = u.fpu_state().bytes()[..fpu::LEGACY].to_vec();
                     if set {
                         mm.copy_from(base, &mut b[..n])?;
-                        u.set_fpu_bytes(&b);
+                        set_legacy(u, &b);
+                    } else {
+                        mm.copy_to(base, &b[..n])?;
+                    }
+                    n
+                }
+                NT_X86_XSTATE if fpu::parts() != 0 => {
+                    let mut b = u.fpu_state().for_debugger();
+                    let n = (len as usize).min(b.len());
+                    if set {
+                        mm.copy_from(base, &mut b[..n])?;
+                        u.set_fpu_state(&b);
                     } else {
                         mm.copy_to(base, &b[..n])?;
                     }

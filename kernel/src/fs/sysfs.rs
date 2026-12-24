@@ -7,6 +7,7 @@
 
 use super::{FileType, Inode};
 use crate::abi::{Errno, KResult};
+use crate::drivers::pci;
 use crate::sync::SpinLock;
 use alloc::boxed::Box;
 use alloc::format;
@@ -33,6 +34,9 @@ pub fn create() -> Arc<dyn Inode> {
     }
     for i in 0..cpus {
         let _ = dir.create(&format!("cpu{i}"), FileType::Directory, 0o755);
+    }
+    for (path, text) in crate::cpuinfo::files() {
+        put(&root, &format!("devices/system/cpu/{path}"), &text);
     }
     if crate::cpufreq::available() {
         for i in 0..cpus {
@@ -247,15 +251,78 @@ fn device(
     );
 }
 
-fn devices(root: &Arc<dyn Inode>) {
-    if let Some(d) = crate::drm::device_3d() {
-        // libdrm finds a card's nodes and Mesa its driver through the PCI
-        // device.
-        let a = d.addr;
-        let slot = format!("0000:{:02x}:{:02x}.{}", a.bus, a.dev, a.func);
-        let pci = format!("pci0000:00/{slot}");
+/// A PCI device's first 256 bytes.
+struct Config {
+    ino: u64,
+    addr: pci::Address,
+}
+
+impl Inode for Config {
+    fn file_type(&self) -> FileType {
+        FileType::Regular
+    }
+    fn ino(&self) -> u64 {
+        self.ino
+    }
+    fn perm(&self) -> u32 {
+        0o444
+    }
+    fn size(&self) -> u64 {
+        256
+    }
+    fn read_at(&self, off: u64, buf: &mut [u8]) -> KResult<usize> {
+        let n = 256u64.saturating_sub(off).min(buf.len() as u64) as usize;
+        for (i, b) in buf[..n].iter_mut().enumerate() {
+            *b = self.addr.read8(off as u8 + i as u8);
+        }
+        Ok(n)
+    }
+}
+
+/// Where `d` is below /sys/devices: behind the bridges that lead to it.
+fn pci_path(all: &[pci::Device], d: &pci::Device) -> String {
+    let mut path = String::new();
+    let mut at = d;
+    // (As many bridges as there are buses, whatever they say.)
+    for _ in 0..=u8::MAX {
+        path.insert_str(0, &format!("/{}", at.slot()));
+        let above = |b: &&pci::Device| b.bus_behind() == Some(at.addr.bus) && b.addr != at.addr;
+        match all.iter().find(above) {
+            Some(bridge) if at.addr.bus != 0 => at = bridge,
+            _ => break,
+        }
+    }
+    format!("pci0000:{:02x}{path}", at.addr.bus)
+}
+
+/// Every PCI device, with what Linux's PCI layer says of it: lspci,
+/// libdrm, Mesa and Steam look here for what is in the computer.
+fn pci_devices(root: &Arc<dyn Inode>, all: &[pci::Device]) {
+    for d in all {
+        let (a, slot) = (d.addr, d.slot());
+        let path = pci_path(all, d);
         let class = (d.class as u32) << 16 | (d.subclass as u32) << 8 | d.prog_if as u32;
-        let (sub_vendor, sub_device) = (a.read16(0x2c), a.read16(0x2e));
+        let (sub_vendor, sub_device) = match d.bus_behind() {
+            Some(_) => (0, 0),
+            None => (a.read16(0x2c), a.read16(0x2e)),
+        };
+        let modalias = format!(
+            "pci:v{:08X}d{:08X}sv{sub_vendor:08X}sd{sub_device:08X}bc{:02X}sc{:02X}i{:02X}",
+            d.vendor, d.device, d.class, d.subclass, d.prog_if
+        );
+        // Start, end and what it is, of each BAR; Linux has a line for the
+        // expansion ROM too.
+        let mut resource = String::new();
+        for bar in d.bars.into_iter().chain([None]) {
+            let (start, size, flags) = match bar {
+                Some(pci::Bar::Memory { addr, size }) => (addr, size, 0x200),
+                Some(pci::Bar::Io { port, size }) => (port as u64, size as u64, 0x100),
+                None => (0, 0, 0),
+            };
+            let end = start + size.saturating_sub(1);
+            resource.push_str(&format!("{start:#018x} {end:#018x} {flags:#018x}\n"));
+        }
+        let driver = d.driver.map_or(String::new(), |n| format!("DRIVER={n}\n"));
         for (file, value) in [
             ("vendor", format!("{:#06x}\n", d.vendor)),
             ("device", format!("{:#06x}\n", d.device)),
@@ -263,26 +330,43 @@ fn devices(root: &Arc<dyn Inode>) {
             ("subsystem_device", format!("{sub_device:#06x}\n")),
             ("revision", format!("{:#04x}\n", a.read8(8))),
             ("class", format!("{class:#08x}\n")),
+            ("irq", format!("{}\n", a.read8(0x3c))),
+            ("modalias", format!("{modalias}\n")),
+            ("resource", resource),
             (
                 "uevent",
                 format!(
-                    "DRIVER=virtio-pci\nPCI_CLASS={class:X}\nPCI_ID={:04X}:{:04X}\nPCI_SUBSYS_ID={sub_vendor:04X}:{sub_device:04X}\nPCI_SLOT_NAME={slot}\n",
+                    "{driver}PCI_CLASS={class:X}\nPCI_ID={:04X}:{:04X}\nPCI_SUBSYS_ID={sub_vendor:04X}:{sub_device:04X}\nPCI_SLOT_NAME={slot}\nMODALIAS={modalias}\n",
                     d.vendor, d.device
                 ),
             ),
         ] {
-            put(root, &format!("devices/{pci}/{file}"), &value);
+            put(root, &format!("devices/{path}/{file}"), &value);
         }
-        link(
-            root,
-            &format!("devices/{pci}/subsystem"),
-            "../../../bus/pci",
-        );
-        link(
-            root,
-            &format!("bus/pci/devices/{slot}"),
-            &format!("../../../devices/{pci}"),
-        );
+        let ino = super::new_ino();
+        let config = Arc::new(Config { ino, addr: a });
+        let _ = mkdir(root, &format!("devices/{path}")).insert("config", config);
+        let up = "../".repeat(path.split('/').count() + 1);
+        let bus = format!("{up}bus/pci");
+        link(root, &format!("devices/{path}/subsystem"), &bus);
+        let here = format!("../../../devices/{path}");
+        link(root, &format!("bus/pci/devices/{slot}"), &here);
+        if let Some(name) = d.driver {
+            let to = format!("{bus}/drivers/{name}");
+            link(root, &format!("devices/{path}/driver"), &to);
+            let here = format!("../{here}");
+            link(root, &format!("bus/pci/drivers/{name}/{slot}"), &here);
+        }
+    }
+}
+
+fn devices(root: &Arc<dyn Inode>) {
+    let all = pci::devices();
+    pci_devices(root, &all);
+    if let Some(d) = crate::drm::device_3d() {
+        // libdrm finds a card's nodes and Mesa its driver through the PCI
+        // device.
+        let pci = pci_path(&all, &d);
         for (name, minor) in [("card0", 0), ("renderD128", 128)] {
             let dev = format!("{pci}/drm/{name}");
             link(root, &format!("devices/{dev}/device"), "../..");
@@ -301,6 +385,13 @@ fn devices(root: &Arc<dyn Inode>) {
             "drm",
             Some((226, 0, "dri/card0")),
             "DEVTYPE=drm_minor\n",
+        );
+    }
+    if let Some((w, h)) = crate::drm::size() {
+        put(
+            root,
+            "class/graphics/fb0/virtual_size",
+            &format!("{w},{h}\n"),
         );
     }
     for (i, name, ev) in crate::input::devices() {

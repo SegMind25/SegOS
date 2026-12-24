@@ -12,6 +12,7 @@ mod cpio;
 mod desktop;
 mod fat;
 mod firefox;
+mod firmware;
 mod glibc;
 mod gpt;
 mod install;
@@ -62,6 +63,8 @@ environment:
   SEGOS_REUSE_ROOTFS  keep target/rootfs.img from the last build (kernel work)
   SEGOS_NO_FIREFOX    leave Firefox off the root disk
   SEGOS_NO_ARTIX      leave Artix Linux's pacman off (making it takes root)
+  SEGOS_NO_FIRMWARE   leave the processors' microcode updates and the names
+                      of PCI devices off (they come with apt-get)
   SEGOS_UPDATE_KEY    the secret key's file: the images trust updates that
                       it signed (without it they cannot update)
   SEGOS_BOOT_KEY      the Secure Boot key's file: signs the bootloader, the
@@ -70,8 +73,9 @@ environment:
   XTASK_SKIP_HOST     skip `test`'s cross-check on this Linux machine
   XTASK_SKIP_GPU      skip `test`'s virtio-gpu session (QEMU without it)
   XTASK_ONLY          skip `test`'s kernel tests and run only the shell
-                      session's commands containing this text; or, as windows,
-                      the part of `test-install` next to Windows
+                      session's commands containing this text; or, for
+                      `test-install`, only its part next to Windows
+                      (windows) or without a serial port (laptop)
 
 The image is a GPT disk with one FAT32 EFI system partition holding
 segboot, the kernel and the initramfs (userland/ built with musl); write it
@@ -333,19 +337,28 @@ fn without_debug_info(kernel: &Path) -> Result<Vec<u8>, String> {
 }
 
 /// The boot partition's files; builds the root disk too.
-fn boot_files(bootloader: &Path, kernel: &Path) -> Result<Vec<(&'static str, Vec<u8>)>, String> {
+fn boot_files(bootloader: &Path, kernel: &Path) -> Result<Vec<(String, Vec<u8>)>, String> {
     let u = userland::build()?;
     if std::env::var_os("SEGOS_REUSE_ROOTFS").is_none()
         || !root().join("target/rootfs.img").exists()
     {
         root_disk(&u)?;
     }
-    let initramfs = userland::initramfs(&u)?;
+    boot_partition(&u, bootloader, without_debug_info(kernel)?)
+}
+
+/// The boot partition's files, signed if there is a key.
+fn boot_partition(
+    u: &userland::Userland,
+    bootloader: &Path,
+    kernel: Vec<u8>,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     let mut files = vec![
-        ("EFI/BOOT/BOOTX64.EFI", read(bootloader)?),
-        ("boot/segkernel", without_debug_info(kernel)?),
-        ("boot/initramfs", initramfs),
+        ("EFI/BOOT/BOOTX64.EFI".to_string(), read(bootloader)?),
+        ("boot/segkernel".to_string(), kernel),
+        ("boot/initramfs".to_string(), userland::initramfs(u)?),
     ];
+    files.extend(firmware::microcode()?);
     secureboot::sign(&mut files)?;
     Ok(files)
 }
@@ -391,21 +404,14 @@ fn write_update(
 ) -> Result<(), String> {
     let (bootloader, kernel) = build_all(opts, false)?;
     let u = userland::build()?;
-    let mut boot = vec![
-        ("EFI/BOOT/BOOTX64.EFI", read(&bootloader)?),
-        (
-            "boot/segkernel",
-            [&without_debug_info(&kernel)?, kernel_end].concat(),
-        ),
-        ("boot/initramfs", userland::initramfs(&u)?),
-    ];
-    secureboot::sign(&mut boot)?;
+    let kernel = [&without_debug_info(&kernel)?, kernel_end].concat();
+    let boot = boot_partition(&u, &bootloader, kernel)?;
     let tree = root().join("target/rootfs");
     release::write(&tree, &boot, version, key, level, out)
 }
 
 /// A GPT disk with one EFI system partition holding `files`.
-fn disk_image(files: &[(&str, Vec<u8>)]) -> Result<Vec<u8>, String> {
+fn disk_image(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, String> {
     let sector = gpt::SECTOR as usize;
     let mut disk = vec![0u8; DISK_SECTORS as usize * sector];
     let esp = ESP_FIRST_LBA as usize * sector..(ESP_FIRST_LBA + ESP_SECTORS) as usize * sector;
@@ -594,27 +600,34 @@ fn iso(opts: &Opts) -> Result<PathBuf, String> {
 
 /// QEMU with the machine every session uses, without disks or devices
 /// but the network card.
-fn qemu_base() -> Command {
-    let ovmf = std::env::var("OVMF").unwrap_or_else(|_| {
+/// The firmware's file.
+fn firmware_image() -> String {
+    std::env::var("OVMF").unwrap_or_else(|_| {
         let known = OVMF_PATHS.iter().find(|p| Path::new(p).exists());
         known.unwrap_or(&OVMF_PATHS[0]).to_string()
-    });
+    })
+}
+
+fn qemu_base() -> Command {
+    let ovmf = firmware_image();
     // No PS/2 controller (as on most new PCs): keys and the mouse come
     // through USB.
     qemu_with(&["-M", "q35,i8042=off", "-bios", &ovmf].map(String::from))
 }
 
-/// [`qemu_base`] with another `firmware` (and board).
+/// [`qemu_base`] with another `firmware` (and board, and serial port).
 fn qemu_with(firmware: &[String]) -> Command {
     let mut cmd = Command::new("qemu-system-x86_64");
     cmd.args(firmware)
         .args(["-m", "2G", "-smp", "4", "-no-reboot"])
-        .args(["-serial", "stdio"])
         // A virtio network card on QEMU's user network (NAT; DHCP; the
         // build machine is 10.0.2.2).
         // No option ROM: the firmware would try to boot from the network.
         .args(["-netdev", "user,id=net0"])
         .args(["-device", "virtio-net-pci,netdev=net0,romfile="]);
+    if !firmware.iter().any(|a| a == "-serial") {
+        cmd.args(["-serial", "stdio"]);
+    }
     cmd
 }
 
@@ -694,6 +707,10 @@ fn qemu(img: &Path) -> Command {
     }
     if have_kvm() {
         cmd.args(["-enable-kvm", "-cpu", "host"]);
+    } else {
+        // All that QEMU can: AVX too, as today's PCs have. (Firmware that
+        // turns five levels of page tables on is not among them.)
+        cmd.args(["-cpu", "max,la57=off"]);
     }
     cmd
 }
@@ -1401,7 +1418,7 @@ fn shell_session(img: &Path) -> Result<(), String> {
         ("echo SEGOS-$((6 * 7))-OK", "SEGOS-42-OK"),
         (
             "ls /tests | grep expected | wc -l | sed 's/^/COUNT=/'",
-            "COUNT=26",
+            "COUNT=27",
         ),
         ("hello | tr a-z A-Z", "HELLO, WORLD!"),
         ("cat /proc/self/comm | tr a-z A-Z", "CAT"),
@@ -1417,6 +1434,12 @@ fn shell_session(img: &Path) -> Result<(), String> {
     // Phase 5: Ubuntu's glibc programs, dynamically linked, unmodified
     // (when the build machine could provide them; see glibc.rs).
     let rootfs = root().join("target/rootfs/usr/bin");
+    if rootfs.join("segos-hardware").exists() {
+        steps.push((
+            "segos-hardware | tr a-z A-Z | grep USB",
+            "WORKS (DRIVER: USBHID)",
+        ));
+    }
     if rootfs.join("bash").exists() {
         steps.push((
             "bash -c 'a=(x y z); echo \"BASH-${#a[@]}-$((2**10))\"'",
