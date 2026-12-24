@@ -496,6 +496,7 @@ fn root_disk(u: &userland::Userland) -> Result<PathBuf, String> {
         .map_err(|e| format!("{}: {e}", sweep.display()))?;
     desktop::add_windows(sweep.parent().unwrap())?;
     let copied = glibc::add(&tree, &firefox_libs)?;
+    glibc::host_fonts(&tree)?;
     release::mark(&tree, release::version()?, release::key()?.as_ref())?;
     artix::add(&tree)?;
     // Arch Linux's disk needs the test server (its mirror and AUR).

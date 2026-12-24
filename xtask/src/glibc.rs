@@ -257,6 +257,52 @@ fn copy(host: &str, tree: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The fonts SegOS's own programs load (the desktop, the installer, the
+/// terminal), by the names `segdesk`'s font.rs looks for.
+const OWN_FONTS: &[&str] = &[
+    "DejaVuSans",
+    "DejaVuSans-Bold",
+    "DejaVuSansMono",
+    "DejaVuSansMono-Bold",
+];
+
+/// On a build machine without Debian's packages (Arch, Fedora), the glibc
+/// layer has no fonts and the installer cannot draw: copies the DejaVu fonts
+/// from wherever the host keeps them to where Ubuntu does. Returns how many.
+pub fn host_fonts(tree: &Path) -> Result<usize, String> {
+    const HOST_DIRS: &[&str] = &[
+        "/usr/share/fonts/truetype/dejavu",
+        "/usr/share/fonts/TTF",
+        "/usr/share/fonts/dejavu",
+        "/usr/share/fonts/dejavu-sans-fonts",
+        "/usr/share/fonts/dejavu-sans-mono-fonts",
+        "/usr/share/fonts/truetype",
+    ];
+    let to = tree.join("usr/share/fonts/truetype/dejavu");
+    let mut copied = 0;
+    for name in OWN_FONTS {
+        let file = format!("{name}.ttf");
+        if to.join(&file).exists() {
+            continue;
+        }
+        let Some(src) = HOST_DIRS
+            .iter()
+            .map(|d| Path::new(d).join(&file))
+            .find(|p| p.is_file())
+        else {
+            eprintln!("xtask: no {file} on this machine: SegOS's programs will lack it");
+            continue;
+        };
+        std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+        std::fs::copy(&src, to.join(&file)).map_err(|e| format!("{}: {e}", src.display()))?;
+        copied += 1;
+    }
+    if copied > 0 {
+        eprintln!("xtask: root disk: {copied} DejaVu fonts from this machine");
+    }
+    Ok(copied)
+}
+
 /// Adds the glibc layer to `tree`, with the host files `extra` (and the
 /// libraries they load). Returns how many files were copied.
 pub fn add(tree: &Path, extra: &[String]) -> Result<usize, String> {
