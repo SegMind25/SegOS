@@ -69,12 +69,12 @@ impl CoreFont {
         }
         let px = if px == 0 { 13 } else { px.clamp(6, 200) };
         let file = match (mono, bold) {
-            (true, false) => "DejaVuSansMono.ttf",
-            (true, true) => "DejaVuSansMono-Bold.ttf",
-            (false, false) => "DejaVuSans.ttf",
-            (false, true) => "DejaVuSans-Bold.ttf",
+            (true, false) => "DejaVuSansMono",
+            (true, true) => "DejaVuSansMono-Bold",
+            (false, false) => "DejaVuSans",
+            (false, true) => "DejaVuSans-Bold",
         };
-        let font = Font::load(&format!("/usr/share/fonts/truetype/dejavu/{file}"));
+        let font = Font::named(file);
         let mut font = font.unwrap_or_else(|| Font::pixel(bold));
         // Fonts are named by the height of a line, ours by the em's.
         let em = (px as f32 / 1.17).round().max(5.0) as u16;

@@ -1,0 +1,5 @@
+# A login on the serial port, on computers whose console is there.
+type       = process
+command    = /usr/lib/segos/serial
+restart    = false
+depends-on = login.target

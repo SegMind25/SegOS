@@ -53,7 +53,8 @@ pub fn add_windows(dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-pub fn add(tree: &Path) -> Result<(), String> {
+/// Builds SegOS's programs, and puts them into the directory `dest`.
+pub fn programs(dest: &Path) -> Result<(), String> {
     let root = super::root();
     let target_dir = root.join("target/segdesk");
     let ok = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
@@ -72,8 +73,7 @@ pub fn add(tree: &Path) -> Result<(), String> {
         return Err("building the desktop failed".into());
     }
     let bin = target_dir.join("x86_64-unknown-linux-gnu/release/segdesk");
-    let dest = tree.join("usr/bin");
-    std::fs::create_dir_all(&dest).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     std::fs::copy(&bin, dest.join("segdesk")).map_err(|e| format!("{}: {e}", bin.display()))?;
     // The desktop's programs are the same one under other names.
     for name in [
@@ -95,14 +95,20 @@ pub fn add(tree: &Path) -> Result<(), String> {
         let _ = std::fs::remove_file(&link);
         std::os::unix::fs::symlink("segdesk", &link).map_err(|e| e.to_string())?;
     }
-    let bin = bin.with_file_name("segos-update");
-    std::fs::copy(&bin, dest.join("segos-update"))
-        .map_err(|e| format!("{}: {e}", bin.display()))?;
     let bin = bin.with_file_name("segauth");
     let auth = dest.join("segauth");
     std::fs::copy(&bin, &auth).map_err(|e| format!("{}: {e}", bin.display()))?;
     std::fs::set_permissions(&auth, PermissionsExt::from_mode(0o4755))
         .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+pub fn add(tree: &Path) -> Result<(), String> {
+    let dest = tree.join("usr/bin");
+    programs(&dest)?;
+    let bin = super::root().join("target/segdesk/x86_64-unknown-linux-gnu/release/segos-update");
+    std::fs::copy(&bin, dest.join("segos-update"))
+        .map_err(|e| format!("{}: {e}", bin.display()))?;
     crate::firmware::add_names(tree)?;
     // Artix Linux's packages (see artix.rs).
     std::fs::create_dir_all(tree.join("usr/local/artix")).map_err(|e| e.to_string())?;

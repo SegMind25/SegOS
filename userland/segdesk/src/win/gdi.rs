@@ -571,17 +571,8 @@ impl Faces {
                 "DejaVuSansMono",
                 "DejaVuSansMono-Bold",
             ][i];
-            let load = |n: &str| {
-                [
-                    "/usr/share/fonts/truetype/dejavu",
-                    "/usr/share/fonts/TTF",
-                    "/usr/share/fonts/dejavu",
-                ]
-                .iter()
-                .find_map(|d| Font::load(&format!("{d}/{n}.ttf")))
-            };
-            load(name)
-                .or_else(|| load(&name.replace("-Bold", "")))
+            Font::named(name)
+                .or_else(|| Font::named(&name.replace("-Bold", "")))
                 .unwrap_or_else(|| Font::pixel(bold))
         })
     }

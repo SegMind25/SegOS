@@ -1,0 +1,9 @@
+[package]
+name = "seglinux-init"
+description = "The start of SegOS's Linux edition: its initramfs, and what makes it"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish = false

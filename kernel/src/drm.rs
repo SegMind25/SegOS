@@ -15,9 +15,14 @@
 //! present, otherwise the firmware framebuffer. Where that offers virgl,
 //! the card is Linux's virtio_gpu to programs: Mesa's virgl driver draws
 //! with the host's GPU through the virtgpu ioctls (`virtgpu` below), also
-//! on the render node `/dev/dri/renderD128`, which cannot set modes.
+//! on the render node `/dev/dri/renderD128`, which cannot set modes. With
+//! Intel's graphics the card is Linux's i915 ([`intel`]).
+
+mod intel;
+pub mod sync;
 
 use crate::abi::{Errno, KResult};
+use crate::drivers::i915;
 use crate::drivers::virtio_gpu::{Gpu, Transfer};
 use crate::fs::{FileType, Inode, new_ino, poll};
 use crate::mm::vm::AddressSpace;
@@ -97,6 +102,11 @@ struct Buffer {
     on_host: bool,
     /// Its virtio-gpu resource, 0 before it has one.
     resource: Mutex<u32>,
+    /// The batches of Intel's graphics that use it.
+    used: intel::Used,
+    /// How its pixels lie there, as the program said: the kind, and the
+    /// bytes of a row.
+    tiling: Mutex<(u32, u32)>,
 }
 
 impl Buffer {
@@ -110,6 +120,8 @@ impl Buffer {
             frames: Vec::new(),
             on_host: false,
             resource: Mutex::new(0),
+            used: intel::Used::default(),
+            tiling: Mutex::new((0, 0)),
         };
         let pages = size.div_ceil(PAGE_SIZE) as usize;
         b.frames
@@ -129,9 +141,10 @@ impl Buffer {
         Ok(*id)
     }
 
-    /// Copies the picture from the host to the pages, for programs that
-    /// read them.
+    /// Has the picture in the pages, for programs that read them: waits
+    /// for who draws it, or copies it from the host.
     fn fetch(&self) -> KResult<()> {
+        self.used.wait(false, None)?;
         let Some(gpu) = GPU.get().filter(|_| self.on_host) else {
             return Ok(());
         };
@@ -189,7 +202,24 @@ impl Inode for DmaBufFile {
         // DMA_BUF_IOCTL_SYNC: nothing to flush on coherent x86, but a
         // picture on the host comes over before it is read (SYNC_READ
         // without SYNC_END).
-        if req == 0x4008_6200 {
+        if req == 0xc008_6202 {
+            // EXPORT_SYNC_FILE: the fence to wait for before it is used.
+            const WRITE: u32 = 2;
+            let mut b = [0u8; 8];
+            mm.copy_from(arg, &mut b)?;
+            let fence = self.buf.used.fence(r32(&b, 0) & WRITE != 0);
+            let fd = sync::new_sync_file(fence.into_iter().collect())?;
+            w32(&mut b, 4, fd as u32);
+            mm.copy_to(arg, &b)?;
+            Ok(0)
+        } else if req == 0x4008_6203 {
+            // IMPORT_SYNC_FILE: batches run in their order, so whoever uses
+            // it next comes after that fence anyway.
+            let mut b = [0u8; 8];
+            mm.copy_from(arg, &mut b)?;
+            sync::sync_file_fences(r32(&b, 4) as i32)?;
+            Ok(0)
+        } else if req == 0x4008_6200 {
             let mut flags = [0u8; 8];
             mm.copy_from(arg, &mut flags)?;
             if flags[0] & 0b101 == 1 {
@@ -359,6 +389,7 @@ fn show_rows(fb: &Fb, y0: u32, y1: u32) {
         return;
     }
     let Some(s) = SCREEN.get() else { return };
+    let _ = fb.buffer.used.wait(false, None);
     let w = fb.width.min(s.width) as usize;
     let h = y1.min(s.height) as usize;
     let mut row = vec![0u8; w * 4];
@@ -607,22 +638,31 @@ pub struct CardNode {
 
 /// Whether programs can draw with the GPU.
 pub fn has_3d() -> bool {
-    GPU.get().is_some_and(|g| g.has_3d())
+    i915::gpu().is_some() || GPU.get().is_some_and(|g| g.has_3d())
+}
+
+/// A GPU that draws and shows nothing itself has started.
+pub fn new_render_node() {
+    if let Ok(dri) = crate::fs::dev_dir().lookup("dri") {
+        let _ = dri.insert("renderD128", node(128));
+    }
 }
 
 /// The PCI device of the GPU that programs can draw with.
 pub fn device_3d() -> Option<crate::drivers::pci::Device> {
+    if let Some(gpu) = i915::gpu() {
+        return Some(gpu.device.clone());
+    }
     Some(GPU.get().filter(|g| g.has_3d())?.device.clone())
+}
+
+fn node(minor: u32) -> Arc<CardNode> {
+    let ino = new_ino();
+    Arc::new(CardNode { ino, minor })
 }
 
 /// Puts the device nodes into `/dev/dri`.
 pub fn add_nodes(dri: &Arc<dyn Inode>) {
-    let node = |minor| {
-        Arc::new(CardNode {
-            ino: new_ino(),
-            minor,
-        })
-    };
     let _ = dri.insert("card0", node(0));
     if has_3d() {
         let _ = dri.insert("renderD128", node(128));
@@ -651,6 +691,7 @@ impl Inode for CardNode {
             ino: self.ino,
             minor: self.minor,
             context: Mutex::new(false),
+            intel: intel::Session::default(),
             st: SpinLock::new(State::default()),
             events: SpinLock::new(VecDeque::new()),
             wait: WaitQueue::new(),
@@ -683,6 +724,7 @@ pub struct DrmFile {
     minor: u32,
     /// Whether it has a context on the host, `id`.
     context: Mutex<bool>,
+    intel: intel::Session,
     st: SpinLock<State>,
     events: SpinLock<VecDeque<[u8; 32]>>,
     wait: WaitQueue,
@@ -964,6 +1006,7 @@ impl DrmFile {
 
     fn close(&self, handle: u32) -> Option<()> {
         let b = self.st.lock().buffers.remove(&handle)?;
+        self.intel.close(&b);
         if let Some(gpu) = GPU.get().filter(|_| *self.context.lock())
             && let Ok(id) = b.resource(gpu)
         {
@@ -1307,7 +1350,13 @@ impl DrmFile {
     fn handle(&self, nr: u32, b: &mut [u8], mm: &AddressSpace) -> KResult<()> {
         let s = SCREEN.get().ok_or(Errno::ENODEV)?;
         if (0x40..0xa0).contains(&nr) {
+            if i915::gpu().is_some() {
+                return self.intel(nr - 0x40, b, mm);
+            }
             return self.virtgpu(nr - 0x40, b, mm);
+        }
+        if let Some(r) = self.intel.objects.ioctl(nr, b, mm) {
+            return r;
         }
         // A render node draws, and shares buffers, and nothing else.
         if self.minor == 128 && !matches!(nr, 0x00 | 0x09 | 0x0c | 0x2d | 0x2e) {
@@ -1318,7 +1367,9 @@ impl DrmFile {
                 // VERSION
                 // Linux's virtio_gpu is 0.1.0; with 0.0 Mesa knows not to
                 // ask for fence files, which are not there.
-                let (major, texts) = if has_3d() {
+                let (major, texts) = if i915::gpu().is_some() {
+                    (1, [&b"i915"[..], b"20201103", b"Intel Graphics"])
+                } else if has_3d() {
                     (0, [&b"virtio_gpu"[..], b"0", b"virtio GPU"])
                 } else {
                     (
@@ -1332,7 +1383,7 @@ impl DrmFile {
                 };
                 w32(b, 0, major);
                 w32(b, 4, 0);
-                w32(b, 8, 1 - major);
+                w32(b, 8, !has_3d() as u32);
                 for (i, text) in texts.iter().enumerate() {
                     let o = 16 + i * 16;
                     let cap = r64(b, o) as usize;
@@ -1363,7 +1414,9 @@ impl DrmFile {
                     0x6 => 1,        // TIMESTAMP_MONOTONIC
                     0x8 | 0x9 => 64, // CURSOR_WIDTH/HEIGHT
                     0x12 => 1,       // CRTC_IN_VBLANK_EVENT
-                    0x2 | 0x4 | 0x7 | 0x10 | 0x11 | 0x13 | 0x14 | 0x15 => 0,
+                    // SYNCOBJ, SYNCOBJ_TIMELINE
+                    0x13 | 0x14 => i915::gpu().is_some() as u64,
+                    0x2 | 0x4 | 0x7 | 0x10 | 0x11 | 0x15 => 0,
                     _ => return Err(Errno::EINVAL),
                 };
                 w64(b, 8, v);

@@ -30,11 +30,14 @@ mod icons;
 mod image;
 mod input;
 mod installer;
+mod live;
 mod lock;
+mod logind;
 mod look;
 mod monitor;
 mod news;
 mod open;
+mod pad;
 #[path = "../../../kernel/src/font.rs"]
 mod pixfont;
 mod png;
@@ -168,7 +171,7 @@ fn run(args: &[String]) -> std::io::Result<()> {
     let listener = UnixListener::bind(&path)?;
     listener.set_nonblocking(true)?;
 
-    let mut screen = drm::Screen::open("/dev/dri/card0")?;
+    let mut screen = drm::Screen::find()?;
     let mut devices = input::Devices::from_session().unwrap_or_else(input::Devices::open);
     let mut d = Desk::new(screen.w, screen.h);
     d.socket = socket.clone();
@@ -186,6 +189,13 @@ fn run(args: &[String]) -> std::io::Result<()> {
             && let Some(cmd) = args.get(i + 1)
         {
             d.spawn(cmd);
+        }
+    }
+    // What this system starts with the desktop.
+    let start = std::fs::read_to_string("/etc/segdesk/start").unwrap_or_default();
+    for l in start.lines().map(str::trim) {
+        if !l.is_empty() && !l.starts_with('#') {
+            d.spawn(l);
         }
     }
     println!("segdesk: {}x{} on {path}", screen.w, screen.h);
@@ -258,6 +268,7 @@ fn serve(
             events: POLLIN,
             revents: 0,
         }];
+        devices.look_again();
         let input_fds = devices.fds();
         for &fd in &input_fds {
             fds.push(PollFd {
@@ -310,7 +321,7 @@ fn serve(
         let (px, py) = (d.px as i32, d.py as i32);
         for (i, &fd) in input_fds.iter().enumerate() {
             if fds[1 + i].revents & POLLIN != 0 {
-                for ev in devices.read(fd).unwrap_or_default() {
+                for ev in devices.read(fd) {
                     d.input(ev);
                 }
             }

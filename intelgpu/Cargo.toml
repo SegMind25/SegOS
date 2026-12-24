@@ -1,0 +1,15 @@
+[package]
+name = "intelgpu"
+description = "Makes Intel's graphics processors run batches of commands"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+# No third-party crates, and no standard library: the kernel uses it.
+[dependencies]
+
+[features]
+# A graphics processor in software, for tests without the hardware.
+model = []

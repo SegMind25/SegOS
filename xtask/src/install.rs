@@ -35,7 +35,7 @@ impl Drop for Machine {
 }
 
 impl Machine {
-    fn start(args: &[String]) -> Result<Machine, String> {
+    pub fn start(args: &[String]) -> Result<Machine, String> {
         Self::spawn(qemu_base(), args)
     }
 
@@ -111,7 +111,7 @@ impl Machine {
     }
 
     /// Types a command and waits for `want`, which must not be in it.
-    fn run(&mut self, cmd: &str, want: &str, secs: u64) -> Result<String, String> {
+    pub fn run(&mut self, cmd: &str, want: &str, secs: u64) -> Result<String, String> {
         self.stdin
             .write_all(format!("{cmd}\n").as_bytes())
             .and_then(|()| self.stdin.flush())
@@ -122,7 +122,7 @@ impl Machine {
     }
 
     /// Types a line, and nothing more.
-    fn send(&mut self, line: &str) -> Result<(), String> {
+    pub fn send(&mut self, line: &str) -> Result<(), String> {
         self.stdin
             .write_all(format!("{line}\n").as_bytes())
             .and_then(|()| self.stdin.flush())
@@ -141,7 +141,7 @@ impl Machine {
         Err("the machine did not restart".into())
     }
 
-    fn power_off(mut self, how: &str) -> Result<(), String> {
+    pub fn power_off(mut self, how: &str) -> Result<(), String> {
         let _ = self.stdin.write_all(format!("{how}\n").as_bytes());
         let _ = self.stdin.flush();
         let start = Instant::now();

@@ -403,6 +403,12 @@ fn halt(restart: bool) {
         fn setsid() -> i32;
         fn signal(sig: i32, handler: usize) -> usize;
     }
+    // Where there is a service manager, it stops what runs in order.
+    let how = if restart { "-r" } else { "-p" };
+    let mut ask = std::process::Command::new("/usr/bin/shutdown");
+    if ask.arg(how).env_clear().status().is_ok_and(|s| s.success()) {
+        return;
+    }
     unsafe {
         // Not ended itself by the end of the terminal it was typed in.
         setsid();

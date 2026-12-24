@@ -28,7 +28,7 @@ const REPOS: [&str; 4] = ["system", "world", "galaxy", "lib32"];
 /// somebody to look at the new ones.
 const MASTER_KEYS_SHA256: &str = "26e54d22b151d9bf1ee283f8255fc693414a656834ff00e3228599c17c7fba8f";
 /// What is on the disc.
-const BASE: &[&str] = &[
+pub const BASE: &[&str] = &[
     "pacman",
     // pacman needs it, and does not say so.
     "libseccomp",
@@ -51,12 +51,12 @@ const BASE: &[&str] = &[
 /// What the tests install.
 pub const EXTRA: &[&str] = &["htop", "tree", "lib32-glibc"];
 
-fn cache() -> PathBuf {
+pub fn cache() -> PathBuf {
     root().join("target/cache/artix")
 }
 
 /// The mirror on this machine.
-fn repo() -> PathBuf {
+pub fn repo() -> PathBuf {
     cache().join("repo")
 }
 
@@ -76,31 +76,56 @@ fn get(file: &str) -> Result<PathBuf, String> {
     Err(last)
 }
 
+pub type Packages = BTreeMap<String, (&'static str, Desc)>;
+
+/// What there is in the repositories; of two with one name, the first's.
+pub fn packages() -> Result<Packages, String> {
+    let mut packages = BTreeMap::new();
+    for r in REPOS {
+        let db = get(&format!("{r}/os/x86_64/{r}.db"))?;
+        for (name, d) in read_db(&db)? {
+            packages.entry(name).or_insert((r, d));
+        }
+    }
+    Ok(packages)
+}
+
 /// `want` and all that it depends on, as files in the repositories.
-fn with_dependencies(
-    packages: &BTreeMap<String, (&str, Desc)>,
+pub fn with_dependencies(
+    packages: &Packages,
     want: &[&str],
 ) -> Result<BTreeMap<String, String>, String> {
-    let mut provided: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let place = |r: &str| REPOS.iter().position(|x| *x == r);
+    let mut provided: BTreeMap<&str, Vec<(&str, &str)>> = BTreeMap::new();
     for (name, (_, d)) in packages {
         for p in d.get("PROVIDES").into_iter().flatten() {
-            provided.entry(dep_name(p)).or_default().push(name);
+            provided.entry(dep_name(p)).or_default().push((name, p));
         }
+    }
+    for v in provided.values_mut() {
+        v.sort_by_key(|(name, _)| place(packages[*name].0));
     }
     let mut out = BTreeMap::new();
     let mut todo: Vec<&str> = want.to_vec();
     let mut seen = BTreeSet::new();
     while let Some(dep) = todo.pop() {
-        let mut name = dep_name(dep);
-        if !seen.insert(name) {
+        if !seen.insert(dep) {
             continue;
         }
+        let mut name = dep_name(dep);
         if !packages.contains_key(name) {
-            // As pacman: the first of them, without a person to ask.
-            name = provided
-                .get(name)
-                .and_then(|v| v.first())
-                .ok_or_else(|| format!("Artix has no package {name}"))?;
+            // One that is wanted anyway; else as pacman: the first that
+            // has it in this version (`libz.so=1-64`, not `1-32`), without
+            // a person to ask.
+            let all = provided.get(name).map_or(&[][..], |v| v);
+            let right = |p: &&(&str, &str)| !dep.contains(".so=") || p.1 == dep;
+            name = all
+                .iter()
+                .find(|p| right(p) && want.contains(&p.0))
+                .or_else(|| all.iter().find(right))
+                .or(all.first())
+                .ok_or_else(|| format!("Artix has no package {name}"))?
+                .0;
         }
         let (r, d) = &packages[name];
         let file = format!("{r}/os/x86_64/{}", first(d, "FILENAME"));
@@ -111,22 +136,8 @@ fn with_dependencies(
     Ok(out)
 }
 
-/// Makes `target/cache/artix/artix.tar.zst`, unless it is there.
-fn tarball() -> Result<PathBuf, String> {
-    let out = cache().join("artix.tar.zst");
-    if out.exists() {
-        return Ok(out);
-    }
-    let mut packages = BTreeMap::new();
-    for r in REPOS {
-        let db = get(&format!("{r}/os/x86_64/{r}.db"))?;
-        for (name, d) in read_db(&db)? {
-            packages.entry(name).or_insert((r, d));
-        }
-    }
-    let base = with_dependencies(&packages, BASE)?;
-    let all: Vec<&str> = BASE.iter().chain(EXTRA).copied().collect();
-    let files = with_dependencies(&packages, &all)?;
+/// Fetches packages and their signatures.
+pub fn download(files: &BTreeMap<String, String>) -> Result<(), String> {
     println!("xtask: Artix: {} packages", files.len());
     let next = std::sync::atomic::AtomicUsize::new(0);
     let list: Vec<&String> = files.values().collect();
@@ -140,11 +151,13 @@ fn tarball() -> Result<PathBuf, String> {
         };
         let threads: Vec<_> = (0..4).map(|_| s.spawn(one)).collect();
         threads.into_iter().try_for_each(|t| t.join().unwrap())
-    })?;
+    })
+}
 
-    // A pacman to install them with, unpacked by hand.
-    let work = root().join("target/artix-build");
-    as_root(&["rm", "-rf", "--one-file-system"], &[&work])?;
+/// A pacman to install packages with, in `work`/boot: the packages it
+/// takes, unpacked by hand.
+pub fn unpack(base: &BTreeMap<String, String>, work: &Path) -> Result<(), String> {
+    as_root(&["rm", "-rf", "--one-file-system"], &[work])?;
     let boot = work.join("boot");
     std::fs::create_dir_all(&boot).map_err(|e| e.to_string())?;
     for f in base.values() {
@@ -167,6 +180,22 @@ fn tarball() -> Result<PathBuf, String> {
             trusted.display()
         ));
     }
+    Ok(())
+}
+
+/// Makes `target/cache/artix/artix.tar.zst`, unless it is there.
+fn tarball() -> Result<PathBuf, String> {
+    let out = cache().join("artix.tar.zst");
+    if out.exists() {
+        return Ok(out);
+    }
+    let packages = packages()?;
+    let base = with_dependencies(&packages, BASE)?;
+    let all: Vec<&str> = BASE.iter().chain(EXTRA).copied().collect();
+    let files = with_dependencies(&packages, &all)?;
+    download(&files)?;
+    let work = root().join("target/artix-build");
+    unpack(&base, &work)?;
     let script = root().join("xtask/src/artix.sh");
     let unshare = [
         "unshare",
@@ -189,7 +218,7 @@ fn tarball() -> Result<PathBuf, String> {
     let _ = std::fs::remove_file(&part);
     as_root(
         &["tar", "--numeric-owner", "--sort=name", "--zstd", "-cf"],
-        &[&part, Path::new("-C"), &boot, Path::new("new")],
+        &[&part, Path::new("-C"), &work.join("boot"), Path::new("new")],
     )?;
     as_root(&["chmod", "0644"], &[&part])?;
     as_root(&["rm", "-rf", "--one-file-system"], &[&work])?;
@@ -202,7 +231,7 @@ fn is_root() -> Result<bool, String> {
 }
 
 /// Runs a command as root, with `sudo` (which must not ask) if need be.
-fn as_root(command: &[&str], paths: &[&Path]) -> Result<String, String> {
+pub fn as_root(command: &[&str], paths: &[&Path]) -> Result<String, String> {
     let mut c = if is_root()? {
         Command::new(command[0])
     } else {
@@ -210,8 +239,9 @@ fn as_root(command: &[&str], paths: &[&Path]) -> Result<String, String> {
         c.arg("-n").arg(command[0]);
         c
     };
-    run(c.args(&command[1..]).args(paths))
-        .map_err(|e| format!("building /artix takes root (SEGOS_NO_ARTIX=1 leaves it off): {e}"))
+    run(c.args(&command[1..]).args(paths)).map_err(|e| {
+        format!("building with pacman takes root (SEGOS_NO_ARTIX=1 leaves /artix off): {e}")
+    })
 }
 
 /// Puts `/artix` into the root file system's `tree`.

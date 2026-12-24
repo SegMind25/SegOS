@@ -63,6 +63,15 @@ impl Font {
         Font::parse(std::fs::read(path).ok()?)
     }
 
+    /// The font of this name (`DejaVuSans-Bold`), from where a system may
+    /// keep it.
+    pub fn named(name: &str) -> Option<Font> {
+        const PLACES: [&str; 4] = ["truetype/dejavu", "TTF", "dejavu", "truetype"];
+        PLACES
+            .iter()
+            .find_map(|d| Font::load(&format!("/usr/share/fonts/{d}/{name}.ttf")))
+    }
+
     pub fn parse(data: Vec<u8>) -> Option<Font> {
         let n = u16_at(&data, 4) as usize;
         let mut tables = HashMap::new();
@@ -138,7 +147,7 @@ impl Font {
         }
         let cell = (crate::pixfont::WIDTH * Font::pixel_scale(px).max(1)) as f32;
         OTHER.with_borrow_mut(|f| {
-            let load = || Font::load("/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf");
+            let load = || Font::named("DejaVuSansMono");
             let f = f.get_or_insert_with(load).as_mut()?;
             if f.glyph_index(c) == 0 {
                 return None;

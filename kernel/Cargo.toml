@@ -14,11 +14,14 @@ bench = false
 [features]
 # Run the in-kernel test suite instead of idling, then exit QEMU.
 ktest = []
+# Intel's graphics in software (`intelgpu::model`), for the tests.
+gpu-model = ["intelgpu/model"]
 
 # No third-party crates: everything the kernel runs is in this repository.
 [dependencies]
 aml = { path = "../aml" }
 bootinfo = { path = "../bootinfo" }
+intelgpu = { path = "../intelgpu" }
 microcode = { path = "../microcode" }
 
 [lints.clippy]

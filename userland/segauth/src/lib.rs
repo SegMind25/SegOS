@@ -123,6 +123,15 @@ pub fn groups(root: &str, u: &User) -> Vec<u32> {
     v
 }
 
+/// The number of the group named `name`.
+pub fn group(root: &str, name: &str) -> Option<u32> {
+    let text = read(root, "group").ok()?;
+    text.lines().find_map(|l| {
+        let mut f = l.split(':');
+        (f.next() == Some(name)).then(|| f.nth(1)?.parse().ok())?
+    })
+}
+
 /// Whether the user is in the group named `group`.
 pub fn is_member(root: &str, u: &User, group: &str) -> bool {
     let text = read(root, "group").unwrap_or_default();

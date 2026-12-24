@@ -1,0 +1,11 @@
+# The order in which disks are read: none for NVMe, which has its own;
+# fair to waiting programs on the others.
+ACTION=="add|change", KERNEL=="nvme[0-9]*n[0-9]*", ENV{DEVTYPE}=="disk", ATTR{queue/scheduler}="none"
+ACTION=="add|change", KERNEL=="sd[a-z]*|mmcblk[0-9]*", ENV{DEVTYPE}=="disk", ATTR{queue/rotational}=="0", ATTR{queue/scheduler}="mq-deadline"
+ACTION=="add|change", KERNEL=="sd[a-z]*", ENV{DEVTYPE}=="disk", ATTR{queue/rotational}=="1", ATTR{queue/scheduler}="bfq"
+
+# Game controllers, for whoever is logged in at the machine (the login
+# screen gives them the group). Not keyboards: no program may read those.
+SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}=="1", GROUP="games", MODE="0660"
+SUBSYSTEM=="hidraw", TAG=="uaccess", GROUP="games", MODE="0660"
+KERNEL=="uinput", GROUP="games", MODE="0660", OPTIONS+="static_node=uinput"

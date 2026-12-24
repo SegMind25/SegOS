@@ -213,6 +213,12 @@ fn probe(addr: Address) -> Option<Device> {
         return None;
     }
     let class = addr.read32(0x08);
+    // The model stands behind QEMU's `edu`, and is seen as an HD 5500.
+    #[cfg(feature = "gpu-model")]
+    let (id, class) = match id {
+        0x11e8_1234 => (0x1616_8086, 0x0300_0000),
+        _ => (id, class),
+    };
     Some(Device {
         addr,
         vendor: id as u16,

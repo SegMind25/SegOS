@@ -42,7 +42,16 @@ impl Battery {
 
 /// The first battery's charge, now.
 pub fn charge() -> Option<Charge> {
-    read("/sys/class/power_supply/BAT0")
+    // By name: that of the machine, not of a mouse or a headset, which
+    // say so.
+    let own = |d: &std::path::PathBuf| {
+        let is = |f: &str, what: &str| read_to_string(d.join(f)).is_ok_and(|s| s.trim() == what);
+        is("type", "Battery") && !is("scope", "Device")
+    };
+    let all = std::fs::read_dir("/sys/class/power_supply").ok()?;
+    let mut all: Vec<_> = all.flatten().map(|e| e.path()).filter(own).collect();
+    all.sort();
+    all.iter().find_map(|d| read(d.to_str()?))
 }
 
 fn read(dir: &str) -> Option<Charge> {

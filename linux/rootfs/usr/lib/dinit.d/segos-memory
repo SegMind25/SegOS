@@ -1,0 +1,6 @@
+# Swap in compressed memory: more room for games and browsers.
+type         = scripted
+command      = /usr/lib/segos/memory start
+stop-command = /usr/lib/segos/memory stop
+restart      = false
+depends-on   = local.target

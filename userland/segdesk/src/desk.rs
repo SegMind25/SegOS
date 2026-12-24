@@ -100,7 +100,7 @@ pub struct Gpu {
 impl Gpu {
     fn find() -> Option<Gpu> {
         use std::os::unix::fs::MetadataExt;
-        let dev = std::fs::metadata("/dev/dri/renderD128").ok()?.rdev();
+        let dev = std::fs::metadata(crate::drm::render_node()?).ok()?.rdev();
         let mut t = Vec::new();
         for (format, modifier, _) in FORMATS {
             t.extend_from_slice(&(format as u64).to_ne_bytes());
@@ -695,8 +695,5 @@ fn fonts(t: &crate::theme::Theme) -> (Option<Font>, Option<Font>) {
     if t.pixel {
         return (Some(Font::pixel(false)), Some(Font::pixel(true)));
     }
-    (
-        Font::load("/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-        Font::load("/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf"),
-    )
+    (Font::named("DejaVuSans"), Font::named("DejaVuSans-Bold"))
 }

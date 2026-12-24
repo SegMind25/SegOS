@@ -27,6 +27,7 @@
 use crate::disk::{self, ALIGN, Contents, SECTOR, Table};
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect};
+use crate::live::{self, Live};
 use crate::segterm::{Wl, key_bytes, memfd};
 use crate::sys::{self, POLLIN, PollFd};
 use crate::wire::{Args, Event, messages};
@@ -47,8 +48,8 @@ const PAGE_BG: u32 = 0xf4f5f7;
 const INK: u32 = 0x232629;
 const MUTED: u32 = 0x6c7380;
 const DANGER: u32 = 0xda4453;
-const SANS: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf";
-const SANS_BOLD: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf";
+const SANS: &str = "DejaVuSans";
+const SANS_BOLD: &str = "DejaVuSans-Bold";
 
 const STEPS: [&str; 9] = [
     "Welcome",
@@ -136,6 +137,9 @@ impl Place {
 /// The disk the running system came from (the live disc), from the root
 /// mount's device: `sr0p2` -> `sr0`, `sda2` -> `sda`.
 fn source_disk() -> Option<String> {
+    if let Some(live) = Live::find() {
+        return Some(live.disk);
+    }
     let mounts = std::fs::read_to_string("/proc/mounts").ok()?;
     let dev = mounts.lines().find_map(|l| {
         let mut f = l.split_whitespace();
@@ -195,16 +199,18 @@ fn source() -> io::Result<(File, [(u64, u64); 2])> {
     Ok((f, parts))
 }
 
-/// Sectors the system takes on a disk, both partitions and their
-/// alignment.
-fn needed([esp, root]: [(u64, u64); 2]) -> u64 {
-    let len = |(a, b): (u64, u64)| (b + 1 - a).next_multiple_of(ALIGN);
-    len(esp) + len(root)
+/// Sectors the boot partition and the root take on a disk, at least.
+fn sizes() -> io::Result<[u64; 2]> {
+    let sizes = match Live::find() {
+        Some(live) => [live::BOOT_BYTES, live.root_bytes()].map(|b| b / SECTOR),
+        None => source()?.1.map(|(a, b)| b + 1 - a),
+    };
+    Ok(sizes.map(|s| s.next_multiple_of(ALIGN)))
 }
 
 /// Where SegOS can go: free space first, which costs nobody anything.
 fn places() -> Vec<Place> {
-    let system = source().map_or(0, |(_, parts)| needed(parts) * SECTOR);
+    let system = sizes().map_or(0, |s| s.iter().sum::<u64>() * SECTOR);
     let (mut free, mut whole) = (Vec::new(), Vec::new());
     for disk in disks() {
         if let Contents::Table(t) = &disk.contents
@@ -337,10 +343,8 @@ fn copy(
 }
 
 pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
-    let (mut src, parts) = source()?;
-    let [esp, root] = parts;
-    let esp_sectors = esp.1 - esp.0 + 1;
-    let root_sectors = root.1 - root.0 + 1;
+    let live = Live::find();
+    let [esp_sectors, root_sectors] = sizes()?;
 
     report(p, 0.01, "Looking at the disk");
     let path = format!("/dev/{}", ch.place.disk.name);
@@ -367,35 +371,17 @@ pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
             (t, first, last)
         }
     };
-    let root_first = first + esp_sectors.next_multiple_of(ALIGN);
+    let root_first = first + esp_sectors;
     if last < root_first + root_sectors {
         return Err(io::Error::other(format!(
             "{} is too small: SegOS needs {} MB",
             ch.place.name(),
-            (needed(parts) * SECTOR) >> 20
+            ((esp_sectors + root_sectors) * SECTOR) >> 20
         )));
     }
-    copy(
-        &mut src,
-        esp.0 * SECTOR,
-        &mut dst,
-        first * SECTOR,
-        esp_sectors * SECTOR,
-        p,
-        (0.02, 0.06),
-        "Copying the boot files",
-    )?;
-    copy(
-        &mut src,
-        root.0 * SECTOR,
-        &mut dst,
-        root_first * SECTOR,
-        root_sectors * SECTOR,
-        p,
-        (0.06, 0.92),
-        "Copying the system",
-    )?;
-    dst.sync_all()?;
+    if live.is_none() {
+        copy_partitions(&mut dst, [first, root_first], p)?;
+    }
     report(p, 0.93, "Writing the partition table");
     if ch.place.free.is_none() {
         disk::write_protective_mbr(&mut dst, sectors)?;
@@ -414,7 +400,7 @@ pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
             name: "SegOS",
         },
     ];
-    let [(boot_n, boot), (root_n, _)] = table.add(&mut dst, &new)?[..] else {
+    let [(boot_n, boot), (root_n, root)] = table.add(&mut dst, &new)?[..] else {
         return Err(io::Error::other("no partitions"));
     };
     sys::ioctl_int(dst.as_raw_fd(), BLKRRPART, 0)?;
@@ -425,20 +411,45 @@ pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
     } else {
         ""
     };
-    let part = format!("{path}{sep}{root_n}");
-    grow(&part, p)?;
-    at_mount(&part, "ext4", |t| configure(t, ch))?;
-    // segboot asks which system to start if it finds this file (and
-    // another system).
-    at_mount(&format!("{path}{sep}{boot_n}"), "vfat", |t| {
-        std::fs::write(
-            format!("{t}/boot/menu"),
-            "segboot asks which system to start\n",
-        )
-    })?;
+    let part = |n: usize| format!("{path}{sep}{n}");
+    match &live {
+        None => {
+            grow(&part(root_n), p)?;
+            at_mount(&part(root_n), "ext4", |t| configure(t, ch))?;
+            // segboot asks which system to start if it finds this file (and
+            // another system).
+            at_mount(&part(boot_n), "vfat", |t| {
+                std::fs::write(
+                    format!("{t}/boot/menu"),
+                    "segboot asks which system to start\n",
+                )
+            })?;
+        }
+        Some(live) => {
+            report(p, 0.03, "Making the file systems");
+            live::run("mkfs.fat", &["-F", "32", "-n", "SEGOS", &part(boot_n)])?;
+            live::run(
+                "mke2fs",
+                &["-qF", "-t", "ext4", "-L", "SegOS", &part(root_n)],
+            )?;
+            at_mount(&part(root_n), "ext4", |t| {
+                // The boot partition first: some of the files are for it.
+                let at = format!("{t}/boot");
+                std::fs::create_dir_all(&at)?;
+                mount_at(&part(boot_n), &at, "vfat", |_| {
+                    live.copy(t, |done| {
+                        report(p, 0.05 + 0.88 * done, "Copying the system");
+                    })?;
+                    report(p, 0.94, "Setting up the new system");
+                    live::configure(t, &boot.guid, &root.guid)
+                })?;
+                configure(t, ch)
+            })?;
+        }
+    }
     // Not being able to is no failure: the user picks the disk in the
     // firmware's own menu.
-    match disk::start_first(boot_n, &boot, &gone) {
+    match live::with_variables(|| disk::start_first(boot_n, &boot, &gone)) {
         Ok(()) => p.lock().unwrap().starts = true,
         Err(e) => eprintln!("seginstall: the firmware's list of systems: {e}"),
     }
@@ -447,9 +458,40 @@ pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
     Ok(())
 }
 
+/// Copies the live disc's two partitions to where they start on `dst`.
+fn copy_partitions(dst: &mut File, to: [u64; 2], p: &Shared) -> io::Result<()> {
+    let (mut src, parts) = source()?;
+    let what = [
+        ((0.02, 0.06), "Copying the boot files"),
+        ((0.06, 0.92), "Copying the system"),
+    ];
+    for (((first, last), to), (part, what)) in parts.into_iter().zip(to).zip(what) {
+        let len = (last + 1 - first) * SECTOR;
+        copy(
+            &mut src,
+            first * SECTOR,
+            dst,
+            to * SECTOR,
+            len,
+            p,
+            part,
+            what,
+        )?;
+    }
+    dst.sync_all()
+}
+
 /// Mounts `part`, runs `work` on where it is, and unmounts it.
 fn at_mount(part: &str, ty: &str, work: impl FnOnce(&str) -> io::Result<()>) -> io::Result<()> {
-    let target = "/tmp/seginstall-target";
+    mount_at(part, "/tmp/seginstall-target", ty, work)
+}
+
+fn mount_at(
+    part: &str,
+    target: &str,
+    ty: &str,
+    work: impl FnOnce(&str) -> io::Result<()>,
+) -> io::Result<()> {
     std::fs::create_dir_all(target)?;
     let r = unsafe {
         mount(
@@ -660,8 +702,8 @@ pub fn main(args: &[String]) {
 }
 
 fn run() -> io::Result<()> {
-    let font = Font::load(SANS).ok_or(io::Error::other("no font"))?;
-    let bold = Font::load(SANS_BOLD).unwrap_or_else(|| Font::load(SANS).unwrap());
+    let font = Font::named(SANS).ok_or(io::Error::other("no font"))?;
+    let bold = Font::named(SANS_BOLD).unwrap_or_else(|| Font::named(SANS).unwrap());
     let mut app = App {
         wl: Wl::connect()?,
         ids: Ids::default(),
@@ -1339,7 +1381,11 @@ impl App {
             ),
             (
                 "Gaming mode",
-                "1000 Hz timer, real-time threads, futex_waitv for Proton",
+                if crate::gamemode::own_kernel() {
+                    "1000 Hz timer, real-time threads, futex_waitv for Proton"
+                } else {
+                    "processors at full speed, more room in memory"
+                },
             ),
             ("Your data", "ext4 root, GPT disk, UEFI boot"),
         ] {
@@ -1641,7 +1687,7 @@ impl App {
         c.circle(kx as f32, sw.y as f32 + 15.0, 12.0, 0xffff_ffff);
         self.hits.push((r, Hit::Toggle));
         let mut y = 272;
-        for (head, text) in [
+        let own = [
             (
                 "1000 Hz timer",
                 "sleeps, timers and frame pacing wake within 1 ms, not 10",
@@ -1654,7 +1700,17 @@ impl App {
                 "Proton's fsync",
                 "futex_waitv waits on many Windows events at once",
             ),
-        ] {
+        ];
+        let linux = [
+            (
+                "Full speed",
+                "the processors do not slow down between frames",
+            ),
+            ("Room for games", "swap in compressed memory, large maps"),
+            ("GameMode", "games that ask for Feral's GameMode get it"),
+        ];
+        let on_own = crate::gamemode::own_kernel();
+        for (head, text) in if on_own { own } else { linux } {
             c.circle(x as f32 + 6.0, y as f32 - 5.0, 4.0, 0x27ae60 | 0xff00_0000);
             let e = self.t(c, true, 14, x + 20, y, head, INK);
             self.t(c, false, 14, e + 8, y, text, MUTED);
@@ -1666,7 +1722,7 @@ impl App {
             x,
             y + 10,
             width,
-            "Space turns the switch on or off. Gaming mode costs a little more power: the CPUs wake ten times as often.",
+            "Space turns the switch on or off. Gaming mode costs a little more power.",
             MUTED,
         );
     }

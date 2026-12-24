@@ -576,6 +576,7 @@ pub fn reboot(magic1: u32, magic2: u32, cmd: u32) -> KResult<u64> {
         // forced power-off from BusyBox skips it, so the kernel does it).
         crate::fs::pagecache::sync_all();
         crate::block::sync_all();
+        crate::drivers::i915::shut_down();
     }
     match cmd {
         CAD_ON | CAD_OFF => Ok(0),

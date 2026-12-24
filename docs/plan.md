@@ -437,7 +437,8 @@ reaching the client, and the console back after weston exits.
   record locks (`F_SETLK`, `F_OFD_SETLK`), `fallocate`,
   `O_PATH` on symbolic links, `statx` mount ids, SYSFS_MAGIC.
 
-Not yet: drivers for AMD's and Intel's graphics cards.
+Intel's Broadwell graphics have a driver (item 18 below). Not yet: AMD's and
+NVIDIA's cards, and Intel's other generations.
 
 ## 14. Next concrete steps (Phase 8: desktop applications)
 
@@ -928,3 +929,15 @@ The demo: Firefox and Chromium run on the Wayland desktop.
     `usb.ids`. Without a serial port nothing waits for one:
     `cargo xtask test-install` starts the disc on such a machine, as
     VirtualBox makes them, and looks at its screen.
+18. **Intel graphics** (`intelgpu/`, `drivers/i915.rs`, `drm/intel.rs`;
+    done, tried on a model only): Broadwell (generation 8). Mesa's `iris`
+    sees Linux's i915 interface: buffers, a 48-bit address space for each
+    program, contexts, `execbuffer2` with fences and syncobjs. The driver
+    runs batches through the chip's execlists, one at a time, and resets the
+    engine when one hangs. The screen stays the firmware's: what programs
+    draw is copied to it. `intelgpu/src/model.rs` is the chip in software:
+    it walks the page tables, follows the commands and says what a real one
+    would refuse, but draws nothing; `XTASK_ONLY=intel cargo xtask test`
+    runs Mesa on it. The firmware variable `SegosGraphics` remembers whether
+    the PC stopped while the driver was new, so that it starts without.
+    Next: a real PC; direct scan-out; generation 9.

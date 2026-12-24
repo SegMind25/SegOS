@@ -6,6 +6,8 @@ use crate::sys::{self, Map, iowr};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
 
 const GETRESOURCES: u8 = 0xa0;
 const GETCONNECTOR: u8 = 0xa7;
@@ -44,12 +46,74 @@ fn get16(b: &[u8], o: usize) -> u16 {
     u16::from_ne_bytes(b[o..o + 2].try_into().unwrap())
 }
 
+/// What is in /dev/dri under names that start like this, in order.
+fn nodes(start: &str) -> Vec<PathBuf> {
+    let all = std::fs::read_dir("/dev/dri")
+        .into_iter()
+        .flatten()
+        .flatten();
+    let named = |p: &PathBuf| {
+        let name = p.file_name().and_then(|n| n.to_str());
+        name.is_some_and(|n| n.starts_with(start))
+    };
+    let mut all: Vec<PathBuf> = all.map(|e| e.path()).filter(named).collect();
+    all.sort();
+    all
+}
+
+/// The graphics card programs draw with: the one the screen is on, if it
+/// can, else the first that can.
+pub fn render_node() -> Option<PathBuf> {
+    // (Its nodes are in one directory of /sys.)
+    let of_screen = || {
+        let card = nodes("card").into_iter().find(|c| connected(c))?;
+        let drm = format!("/sys/class/drm/{}/device/drm", card.file_name()?.to_str()?);
+        let mut all = std::fs::read_dir(drm).ok()?.flatten();
+        let node = all.find(|e| e.file_name().to_string_lossy().starts_with("renderD"))?;
+        let node = PathBuf::from("/dev/dri").join(node.file_name());
+        node.exists().then_some(node)
+    };
+    of_screen().or_else(|| nodes("renderD").into_iter().next())
+}
+
+/// Whether /sys says that a screen is connected to this card.
+fn connected(card: &std::path::Path) -> bool {
+    let Some(name) = card.file_name().and_then(|n| n.to_str()) else {
+        return false;
+    };
+    let all = std::fs::read_dir(format!("/sys/class/drm/{name}"));
+    all.into_iter().flatten().flatten().any(|e| {
+        e.file_name().to_string_lossy().starts_with(name)
+            && std::fs::read_to_string(e.path().join("status"))
+                .is_ok_and(|s| s.trim() == "connected")
+    })
+}
+
 impl Screen {
+    /// The first card with a screen. Waits a little for one: drivers may
+    /// still be starting.
+    pub fn find() -> io::Result<Screen> {
+        let since = Instant::now();
+        loop {
+            let mut why = io::Error::other("there is no graphics card");
+            for card in nodes("card") {
+                match Screen::open(&card) {
+                    Ok(s) => return Ok(s),
+                    Err(e) => why = io::Error::new(e.kind(), format!("{}: {e}", card.display())),
+                }
+            }
+            if since.elapsed() > Duration::from_secs(10) {
+                return Err(why);
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+    }
+
     fn ioctl(&self, nr: u8, arg: &mut [u8]) -> io::Result<()> {
         sys::ioctl_bytes(self.file.as_raw_fd(), iowr(b'd', nr, arg.len()), arg)
     }
 
-    pub fn open(path: &str) -> io::Result<Screen> {
+    fn open(path: &std::path::Path) -> io::Result<Screen> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         let fd = file.as_raw_fd();
         let call = |nr: u8, arg: &mut [u8]| sys::ioctl_bytes(fd, iowr(b'd', nr, arg.len()), arg);

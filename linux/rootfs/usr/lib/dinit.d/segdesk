@@ -1,0 +1,10 @@
+# SegOS's login screen and desktop.
+type            = process
+command         = /usr/bin/segdesk --greeter
+logfile         = /var/log/segdesk.log
+restart         = true
+smooth-recovery = true
+depends-on      = login.target
+waits-for       = udev-settle
+waits-for       = dbus
+waits-for       = elogind

@@ -60,6 +60,20 @@ pub fn random_guid() -> io::Result<Guid> {
     Ok(g)
 }
 
+/// As people write it: the first three numbers are stored with their last
+/// byte first.
+pub fn guid_text(g: &Guid) -> String {
+    const ORDER: [usize; 16] = [3, 2, 1, 0, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15];
+    let mut text = String::new();
+    for (i, at) in ORDER.into_iter().enumerate() {
+        if matches!(i, 4 | 6 | 8 | 10) {
+            text.push('-');
+        }
+        text.push_str(&format!("{:02x}", g[at]));
+    }
+    text
+}
+
 fn u32_at(b: &[u8], o: usize) -> u32 {
     u32::from_le_bytes(b[o..o + 4].try_into().unwrap())
 }
@@ -587,6 +601,12 @@ mod tests {
         assert!(before[2 * 512..2 * 512 + 4 * ENTRY] == after[2 * 512..2 * 512 + 4 * ENTRY]);
         // What is left is too small a piece to be whole MiB.
         assert_eq!(t.free(), None);
+    }
+
+    #[test]
+    fn guids_as_text() {
+        let g: Guid = std::array::from_fn(|i| i as u8);
+        assert_eq!(guid_text(&g), "03020100-0504-0706-0809-0a0b0c0d0e0f");
     }
 
     #[test]

@@ -66,6 +66,7 @@ unsafe extern "C" {
     fn shmctl(id: c_int, cmd: c_int, buf: *mut c_void) -> c_int;
     fn fcntl(fd: c_int, cmd: c_int, arg: c_int) -> c_int;
     fn setsid() -> c_int;
+    fn setrlimit(what: c_int, limit: *const [u64; 2]) -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
     fn sync();
     fn reboot(cmd: c_int) -> c_int;
@@ -82,6 +83,9 @@ fn check(r: isize) -> io::Result<usize> {
 /// `_IOWR(type, nr, size)`, and friends.
 pub const fn iowr(ty: u8, nr: u8, size: usize) -> c_ulong {
     (3 << 30) | ((size as c_ulong) << 16) | ((ty as c_ulong) << 8) | nr as c_ulong
+}
+pub const fn ior(ty: u8, nr: u8, size: usize) -> c_ulong {
+    2 << 30 | (size as c_ulong) << 16 | (ty as c_ulong) << 8 | nr as c_ulong
 }
 pub const fn iow(ty: u8, nr: u8, size: usize) -> c_ulong {
     (1 << 30) | ((size as c_ulong) << 16) | ((ty as c_ulong) << 8) | nr as c_ulong
@@ -257,11 +261,33 @@ pub fn new_session() -> io::Result<()> {
 /// Turns the machine off, or restarts it: asks every program to end,
 /// waits a little and writes everything to the disk first.
 pub fn halt(restart: bool) {
+    // Where there is a service manager, it stops what runs in order.
+    let how = if restart { "-r" } else { "-p" };
+    let asked = std::process::Command::new("/usr/bin/shutdown")
+        .arg(how)
+        .status();
+    if asked.is_ok_and(|s| s.success()) {
+        std::thread::sleep(std::time::Duration::from_secs(60));
+    }
     unsafe {
         kill(-1, 15);
         std::thread::sleep(std::time::Duration::from_secs(1));
         sync();
         reboot(if restart { 0x0123_4567 } else { 0x4321_fedc });
+    }
+}
+
+/// What a session's programs may ask for: sound and games want to run in
+/// time (as real-time threads up to this priority, and nicer to them), and
+/// Windows games open very many files at once.
+pub fn session_limits() {
+    const NOFILE: c_int = 7;
+    const NICE: c_int = 13;
+    const RTPRIO: c_int = 14;
+    const FILES: [u64; 2] = [1024, 524_288];
+    for (what, limit) in [(NOFILE, FILES), (NICE, [31; 2]), (RTPRIO, [20; 2])] {
+        // (One that cannot be had is done without.)
+        unsafe { setrlimit(what, &limit) };
     }
 }
 

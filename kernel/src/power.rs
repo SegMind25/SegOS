@@ -108,6 +108,7 @@ fn power_button() {
             crate::info!("power: the power button was pressed: turning off");
             crate::fs::pagecache::sync_all();
             crate::block::sync_all();
+            crate::drivers::i915::shut_down();
             hal::acpi::power_off();
         });
         return;

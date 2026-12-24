@@ -24,7 +24,7 @@ const BLOCK: u64 = 2048;
 /// Blocks per MiB, where the images are aligned.
 const MIB_BLOCKS: u64 = 512;
 
-const README: &str = "SegOS live and install disc\r\n\
+pub const README: &str = "SegOS live and install disc\r\n\
 \r\n\
 Boot this disc (or a USB stick it was written to with dd) on a UEFI PC.\r\n\
 SegOS starts its desktop and the installer, Install SegOS.\r\n\
@@ -91,6 +91,7 @@ pub fn write(
     esp: (&Path, u64, u64),
     root: (&Path, u64, u64),
     guids: [[u8; 16]; 3],
+    about: &str,
 ) -> Result<(), String> {
     let err = |e: std::io::Error| format!("{}: {e}", out.display());
     let (esp_path, esp_off, esp_len) = esp;
@@ -152,7 +153,7 @@ pub fn write(
     // The root directory: ".", "..", then the files in name order.
     let files: [(&[u8], u32, u32); 3] = [
         (b"EFI.IMG;1", esp_at as u32, esp_len as u32),
-        (b"README.TXT;1", readme as u32, README.len() as u32),
+        (b"README.TXT;1", readme as u32, about.len() as u32),
         (b"ROOT.IMG;1", root_at as u32, root_len as u32),
     ];
     let mut dir = Vec::new();
@@ -246,7 +247,7 @@ pub fn write(
     at(&mut f, path_m, &pm)?;
 
     at(&mut f, root_dir, &dir)?;
-    at(&mut f, readme, README.as_bytes())?;
+    at(&mut f, readme, about.as_bytes())?;
 
     let mut src = File::open(esp_path).map_err(|e| format!("{}: {e}", esp_path.display()))?;
     copy(&mut src, esp_off, esp_len, &mut f, esp_at * BLOCK).map_err(err)?;

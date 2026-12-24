@@ -17,6 +17,7 @@ mod glibc;
 mod gpt;
 mod install;
 mod iso;
+mod linux;
 mod nettest;
 mod release;
 mod secureboot;
@@ -37,6 +38,10 @@ commands:
   iso       build the live and install disc (target/segos.iso): boots as
             a CD/DVD or written to a USB stick, runs the desktop and the
             installer
+  linux-iso  build the disc of the edition on the Linux kernel, with Artix
+            Linux's packages (target/segos-linux.iso; takes root)
+  test-linux build that disc, start it in QEMU, install from it, and start
+            what it installed
   run       build the image and boot it in QEMU (serial on this terminal)
   test      check the userland tests on this Linux machine, boot the kernel
             test suite in QEMU, then boot SegOS and type commands into its
@@ -73,7 +78,8 @@ environment:
   XTASK_SKIP_HOST     skip `test`'s cross-check on this Linux machine
   XTASK_SKIP_GPU      skip `test`'s virtio-gpu session (QEMU without it)
   XTASK_ONLY          skip `test`'s kernel tests and run only the shell
-                      session's commands containing this text; or, for
+                      session's commands containing this text, or the
+                      session with Intel's graphics (intel); or, for
                       `test-install`, only its part next to Windows
                       (windows) or without a serial port (laptop)
 
@@ -97,6 +103,35 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(300);
 const ESP_FIRST_LBA: u64 = 2048;
 const ESP_SECTORS: u64 = 64 * 1024 * 1024 / gpt::SECTOR;
 const DISK_SECTORS: u64 = ESP_FIRST_LBA + ESP_SECTORS + 2048;
+
+/// The kernels there are: the one people get, the one that tests itself, and
+/// the one with Intel's graphics in software.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kernel {
+    Normal,
+    Tests,
+    GpuModel,
+}
+
+impl Kernel {
+    /// Its feature, and the directory it is built in: switching features
+    /// must not rebuild the normal kernel.
+    fn feature(self) -> Option<(&'static str, &'static str)> {
+        match self {
+            Kernel::Normal => None,
+            Kernel::Tests => Some(("ktest", "target/ktest")),
+            Kernel::GpuModel => Some(("gpu-model", "target/gpu-model")),
+        }
+    }
+
+    fn image(self) -> &'static str {
+        match self {
+            Kernel::Normal => "segos.img",
+            Kernel::Tests => "segos-test.img",
+            Kernel::GpuModel => "segos-gpu.img",
+        }
+    }
+}
 
 struct Opts {
     release: bool,
@@ -129,16 +164,18 @@ fn main() -> ExitCode {
         };
     }
     let result = parse_opts(&args[1..]).and_then(|opts| match cmd.as_str() {
-        "build" => build_all(&opts, false).map(|_| ()),
-        "image" => image(&opts, false).map(|img| println!("{}", img.display())),
+        "build" => build_all(&opts, Kernel::Normal).map(|_| ()),
+        "image" => image(&opts, Kernel::Normal).map(|img| println!("{}", img.display())),
         "iso" => iso(&opts).map(|iso| println!("{}", iso.display())),
+        "test-linux" => linux::iso().and_then(|iso| linux::test(&iso)),
+        "linux-iso" => linux::iso().map(|iso| println!("{}", iso.display())),
         "test-install" => release::test_key().and_then(|key| {
             release::use_key(&key);
             iso(&opts).and_then(|iso| install::test(&iso, &opts))
         }),
         "test-secure-boot" => secureboot::test(&opts),
         "release" => release(&opts).map(|dir| println!("{}", dir.display())),
-        "run" => image(&opts, false).and_then(|img| run(&img, &opts)),
+        "run" => image(&opts, Kernel::Normal).and_then(|img| run(&img, &opts)),
         "test" => userland::build()
             .and_then(|u| {
                 // XTASK_SKIP_HOST: skip the cross-check against this Linux
@@ -155,18 +192,20 @@ fn main() -> ExitCode {
                     userland::check_on_host(&u)
                 }
             })
-            .and_then(|()| image(&opts, true))
+            .and_then(|()| image(&opts, Kernel::Tests))
             // XTASK_ONLY=<text>: no kernel tests, and only the shell
             // session's commands that contain <text> (for debugging one).
             .and_then(|img| match std::env::var_os("XTASK_ONLY") {
                 Some(_) => Ok(()),
                 None => test(&img),
             })
-            .and_then(|()| image(&opts, false))
+            .and_then(|()| image(&opts, Kernel::Normal))
             // XTASK_SKIP_GPU: skip the virtio-gpu check when the host's
             // QEMU has no virtio-gpu device (some builds leave it out).
             .and_then(|img| {
-                if std::env::var_os("XTASK_SKIP_GPU").is_some() {
+                if std::env::var_os("XTASK_ONLY").is_some_and(|o| o == "intel") {
+                    Ok(img)
+                } else if std::env::var_os("XTASK_SKIP_GPU").is_some() {
                     println!("xtask: XTASK_SKIP_GPU is set, skipping the virtio-gpu session");
                     Ok(img)
                 } else {
@@ -174,7 +213,11 @@ fn main() -> ExitCode {
                     gl_session(&img).map(|()| img)
                 }
             })
-            .and_then(|img| shell_session(&img)),
+            .and_then(|img| intel_session(&opts).map(|()| img))
+            .and_then(|img| match std::env::var_os("XTASK_ONLY") {
+                Some(only) if only == "intel" => Ok(()),
+                _ => shell_session(&img),
+            }),
         "-h" | "--help" | "help" => {
             print!("{USAGE}");
             Ok(())
@@ -265,7 +308,7 @@ fn build_bootloader(opts: &Opts) -> Result<PathBuf, String> {
         .join("segboot.efi"))
 }
 
-fn build_kernel(opts: &Opts, ktest: bool) -> Result<PathBuf, String> {
+fn build_kernel(opts: &Opts, which: Kernel) -> Result<PathBuf, String> {
     if let Some(k) = &opts.kernel {
         return Ok(k.clone());
     }
@@ -280,12 +323,11 @@ fn build_kernel(opts: &Opts, ktest: bool) -> Result<PathBuf, String> {
     if opts.release {
         cmd.arg("--release");
     }
-    if ktest {
-        // Separate target dir: switching features must not rebuild the normal kernel.
-        cmd.args(["--features", "ktest", "--target-dir", "target/ktest"]);
+    if let Some((feature, dir)) = which.feature() {
+        cmd.args(["--features", feature, "--target-dir", dir]);
     }
     status(&mut cmd)?;
-    let dir = if ktest { "target/ktest" } else { "target" };
+    let dir = which.feature().map_or("target", |f| f.1);
     Ok(root()
         .join(dir)
         .join("x86_64-unknown-none")
@@ -294,8 +336,8 @@ fn build_kernel(opts: &Opts, ktest: bool) -> Result<PathBuf, String> {
 }
 
 /// Builds segboot and the kernel; returns (bootloader, kernel).
-fn build_all(opts: &Opts, ktest: bool) -> Result<(PathBuf, PathBuf), String> {
-    Ok((build_bootloader(opts)?, build_kernel(opts, ktest)?))
+fn build_all(opts: &Opts, which: Kernel) -> Result<(PathBuf, PathBuf), String> {
+    Ok((build_bootloader(opts)?, build_kernel(opts, which)?))
 }
 
 fn random_bytes<const N: usize>() -> [u8; N] {
@@ -313,11 +355,10 @@ fn read(p: &Path) -> Result<Vec<u8>, String> {
     std::fs::read(p).map_err(|e| format!("cannot read {}: {e}", p.display()))
 }
 
-fn image(opts: &Opts, ktest: bool) -> Result<PathBuf, String> {
-    let (bootloader, kernel) = build_all(opts, ktest)?;
+fn image(opts: &Opts, which: Kernel) -> Result<PathBuf, String> {
+    let (bootloader, kernel) = build_all(opts, which)?;
     let files = boot_files(&bootloader, &kernel)?;
-    let name = if ktest { "segos-test.img" } else { "segos.img" };
-    let path = root().join("target").join(name);
+    let path = root().join("target").join(which.image());
     let disk = disk_image(&files)?;
     std::fs::write(&path, disk).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
     Ok(path)
@@ -402,7 +443,7 @@ fn write_update(
     kernel_end: &[u8],
     out: &Path,
 ) -> Result<(), String> {
-    let (bootloader, kernel) = build_all(opts, false)?;
+    let (bootloader, kernel) = build_all(opts, Kernel::Normal)?;
     let u = userland::build()?;
     let kernel = [&without_debug_info(&kernel)?, kernel_end].concat();
     let boot = boot_partition(&u, &bootloader, kernel)?;
@@ -555,7 +596,7 @@ fn own_by_root(tree: &Path, ext4: &Path) -> Result<(), String> {
 /// /init starts the desktop and the installer) with the installer in
 /// the launcher.
 fn iso(opts: &Opts) -> Result<PathBuf, String> {
-    let img = image(opts, false)?;
+    let img = image(opts, Kernel::Normal)?;
     let target = root().join("target");
     let tree = target.join("rootfs");
     release::list(&tree, release::version()?)?;
@@ -588,6 +629,7 @@ fn iso(opts: &Opts) -> Result<PathBuf, String> {
             gpt::random_guid(random_bytes()),
             gpt::random_guid(random_bytes()),
         ],
+        iso::README,
     )?;
     let _ = std::fs::remove_file(&ext4);
     let len = std::fs::metadata(&out).map_err(|e| e.to_string())?.len();
@@ -1305,6 +1347,84 @@ fn gl_boot(img: &Path) -> Result<bool, String> {
             qemu_said()
         )
     })
+}
+
+/// Boots a kernel that has an Intel graphics processor in software and runs
+/// an OpenGL program on the desktop: Mesa's driver must find the processor,
+/// and its batches must run to their ends.
+fn intel_session(opts: &Opts) -> Result<(), String> {
+    use std::io::Write;
+    if std::env::var_os("SEGOS_NO_GLIBC").is_some()
+        || std::env::var_os("XTASK_ONLY").is_some_and(|o| o != "intel")
+    {
+        println!("xtask: skipping the session with Intel's graphics");
+        return Ok(());
+    }
+    let kernel = build_kernel(opts, Kernel::GpuModel)?;
+    // (The root disk is the one of the sessions before.)
+    let files = boot_partition(
+        &userland::build()?,
+        &build_bootloader(opts)?,
+        without_debug_info(&kernel)?,
+    )?;
+    let img = root().join("target").join(Kernel::GpuModel.image());
+    std::fs::write(&img, disk_image(&files)?).map_err(|e| e.to_string())?;
+    let serial = root().join("target/intel-serial.log");
+    let file = std::fs::File::create(&serial).map_err(|e| e.to_string())?;
+    let mut child = qemu(&img)
+        // The device that the software stands behind.
+        .args(["-device", "edu", "-display", "none"])
+        .stdin(std::process::Stdio::piped())
+        .stdout(file)
+        .stderr(qemu_log()?)
+        .spawn()
+        .map_err(|e| format!("cannot start QEMU: {e}"))?;
+    let read = || String::from_utf8_lossy(&std::fs::read(&serial).unwrap_or_default()).into_owned();
+    let mut keys = child.stdin.take();
+    let mut wait = |secs: u64, needle: &str| {
+        for _ in 0..secs * 5 {
+            let said = read();
+            if let Some(l) = said.lines().find(|l| l.contains("i915 model: wrong")) {
+                return Err(l.to_string());
+            }
+            if said.contains(needle) {
+                return Ok(());
+            }
+            if child.try_wait().is_ok_and(|s| s.is_some()) {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(200));
+        }
+        Err(format!("no `{needle}` within {secs} s"))
+    };
+    let result = (|| {
+        wait(180, "root@segos:~# ")?;
+        if !read().contains("programs can draw with it") {
+            return Err("the kernel did not start the graphics".into());
+        }
+        if let Some(s) = &mut keys {
+            let _ = s.write_all(b"segdesk --run weston-simple-egl\n");
+        }
+        // Setting up takes a few; a picture each takes the rest.
+        wait(180, "i915 model: 100 batches of programs")
+    })();
+    let _ = child.kill();
+    let _ = child.wait();
+    match result {
+        Ok(()) => {
+            println!("xtask: Intel: Mesa's driver runs its batches on the model");
+            Ok(())
+        }
+        Err(e) => {
+            let log = read();
+            let from = log.char_indices().rev().nth(3000).map_or(0, |c| c.0);
+            Err(format!(
+                "session with Intel's graphics: {e}\n--- serial output (end) ---\n{}\n--- QEMU ---\n{}",
+                &log[from..],
+                qemu_said()
+            ))
+        }
+    }
 }
 
 /// Boots the normal image, waits for BusyBox's prompt on the serial port,

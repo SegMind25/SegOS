@@ -1,13 +1,12 @@
 SegOS is a light operating system written from scratch in Rust. Linux
 programs and ordinary 64-bit Windows programs run on it side by side.
 
-New in 0.1.3: SegOS starts on computers **without a serial port**, which is
-most laptops and VirtualBox (0.1.2 stopped before its first picture there),
-and from CD-ROM drives on IDE controllers. A Hardware page in the installer
-and in Settings, and the command `segos-hardware`, name what is in the
-computer and say what works. Programs can use AVX, AVX2 and AVX-512, and
-Intel's and AMD's processors get their makers' microcode updates. Sound
-works on AC97 cards too, which is what VirtualBox gives a machine.
+New in 0.1.4: SegOS's own driver for the 3D graphics in **Intel's fifth
+generation Core processors** (Broadwell: HD 5300 to 6300, Iris 6100 and
+6200), under Mesa's OpenGL. It has run on a model of the chip in software,
+**not yet on a real PC**. If the PC stops while it is tried for the first
+time, SegOS starts without it the next time; `sudo segos-hardware --3d off`
+and `on` choose by hand.
 
 **Download `segos.iso`**, write it to a USB stick or start it in a virtual
 machine, and choose *Install SegOS* in the launcher to put it on a disk.
@@ -34,8 +33,8 @@ machine, and choose *Install SegOS* in the launcher to put it on a disk.
   there is a newer SegOS.
 - Tested in virtual machines, **not yet on real PCs**: try it from the USB
   stick first, and make a backup before you install it.
-- Not there yet: drivers for AMD, Intel and NVIDIA graphics cards, Wi-Fi,
-  games with 3D graphics, 32-bit Windows programs, .NET.
+- Not there yet: drivers for AMD's, NVIDIA's and Intel's other graphics,
+  Wi-Fi, games with 3D graphics, 32-bit Windows programs, .NET.
 
 `SHA256SUMS` has the checksum: `sha256sum -c SHA256SUMS --ignore-missing`.
 

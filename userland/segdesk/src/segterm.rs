@@ -32,8 +32,8 @@ const TIOCGPTN: u64 = 0x8004_5430;
 const TIOCSPTLCK: u64 = 0x4004_5431;
 const O_NOCTTY: i32 = 0o400;
 
-const MONO: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf";
-const MONO_BOLD: &str = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf";
+const MONO: &str = "DejaVuSansMono";
+const MONO_BOLD: &str = "DejaVuSansMono-Bold";
 
 unsafe extern "C" {
     fn setsid() -> i32;
@@ -239,9 +239,9 @@ fn spawn(mut cmd: Command) -> io::Result<(File, Child)> {
 fn run(args: &[String]) -> io::Result<()> {
     // The pixel theme's bitmap font is monospaced too, and always here.
     let pixel = crate::theme::saved().pixel;
-    let (font, bold) = match Font::load(MONO) {
+    let (font, bold) = match Font::named(MONO) {
         Some(f) if !pixel => {
-            let b = Font::load(MONO_BOLD).unwrap_or_else(|| Font::load(MONO).unwrap());
+            let b = Font::named(MONO_BOLD).unwrap_or_else(|| Font::named(MONO).unwrap());
             (f, b)
         }
         _ => (Font::pixel(false), Font::pixel(true)),

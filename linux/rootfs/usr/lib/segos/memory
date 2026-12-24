@@ -1,0 +1,10 @@
+#!/bin/sh
+export PATH=/usr/bin
+if [ "$1" = stop ]; then
+	swapoff /dev/zram0 2>/dev/null
+	exit 0
+fi
+modprobe zram || exit 0
+# Half of the memory, 8 GiB at most. It takes room only as it fills.
+kb=$(awk '/^MemTotal/ { k = int($2 / 2); print (k > 8388608) ? 8388608 : k }' /proc/meminfo)
+zramctl /dev/zram0 --algorithm zstd --size "${kb}K" && mkswap -q /dev/zram0 && swapon -p 100 /dev/zram0

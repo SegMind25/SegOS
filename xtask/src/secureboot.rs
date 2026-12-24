@@ -311,7 +311,7 @@ pub fn test(opts: &super::Opts) -> Result<(), String> {
     // SAFETY: called first thing, before any thread is started.
     unsafe { std::env::set_var(KEY_VAR, &key) };
 
-    let (bootloader, kernel) = super::build_all(opts, false)?;
+    let (bootloader, kernel) = super::build_all(opts, super::Kernel::Normal)?;
     let good = super::boot_files(&bootloader, &kernel)?;
     let start = |files: &[(String, Vec<u8>)]| {
         let img = target.join("secure-boot.img");

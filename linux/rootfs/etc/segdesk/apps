@@ -1,0 +1,12 @@
+# SegOS launcher: name | command | comment
+Terminal | segterm | A command line
+Firefox | firefox | Web browser
+Steam | steam | Games
+Files | segfiles | Folders and files
+Text Editor | segedit | Write plain text
+Image Viewer | segview | Look at pictures
+Calculator | segcalc | Work out sums
+System Monitor | segmonitor | What runs and how busy it is
+Networks | segterm -e nmtui | Wi-Fi and other connections
+Settings | segsettings | Look, sound, network, users
+Update SegOS | segterm -e segos-update --ask | Install the newest version

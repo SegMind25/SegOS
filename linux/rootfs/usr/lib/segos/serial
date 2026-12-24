@@ -1,0 +1,7 @@
+#!/bin/sh
+export PATH=/usr/bin
+[ -e /etc/segos-live ] && live="--autologin segos"
+while grep -q '^ttyS0' /proc/consoles; do
+	setsid -w agetty $live --keep-baud 115200 ttyS0 vt220
+	sleep 1
+done

@@ -153,6 +153,25 @@ pub fn write_with(
     Ok(())
 }
 
+/// A GUID as people write it: its first three numbers are stored with
+/// their last byte first.
+pub fn text(g: &[u8; 16]) -> String {
+    let hex = |bytes: &[u8]| -> String { bytes.iter().map(|b| format!("{b:02x}")).collect() };
+    let turned = |mut b: Vec<u8>| {
+        b.reverse();
+        hex(&b)
+    };
+    let (a, b, c) = (&g[..4], &g[4..6], &g[6..8]);
+    format!(
+        "{}-{}-{}-{}-{}",
+        turned(a.to_vec()),
+        turned(b.to_vec()),
+        turned(c.to_vec()),
+        hex(&g[8..10]),
+        hex(&g[10..])
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

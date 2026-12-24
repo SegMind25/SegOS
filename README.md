@@ -26,9 +26,23 @@ SegOS's own (no Wine).
 - **Everything in this repository**: no third-party crates.
 
 SegOS is young. It is tested in virtual machines and has not been tested
-on real PCs yet. There are no drivers for AMD, Intel or NVIDIA graphics
-cards or for Wi-Fi, and games with 3D graphics, Microsoft Office, .NET and
+on real PCs yet. Its driver for Intel's graphics knows one
+generation (Broadwell) and has run on a model of the chip only. There are no
+drivers for AMD or NVIDIA graphics cards or for Wi-Fi, and games with 3D graphics, Microsoft Office, .NET and
 32-bit Windows programs do not run.
+
+## SegOS Linux
+
+A second edition, apart from SegOS itself: the same desktop on the **Linux
+kernel**, with [Artix Linux](https://artixlinux.org)'s packages and Linux's
+drivers. SegOS's own parts of it are in Rust: the desktop, the login screen,
+the installer, the boot loader (`linux/boot`) and the start of the system
+(`linux/init`). Its disc is `segos-linux.iso`.
+
+```bash
+cargo xtask linux-iso    # target/segos-linux.iso (as root, or with sudo)
+cargo xtask test-linux   # that, and start it, install from it in QEMU
+```
 
 ## How SegOS works
 
@@ -562,11 +576,13 @@ musl-gcc -static -O2 -o /tmp/t userland/tests/NAME.c && /tmp/t > userland/tests/
 | `kernel/src/mm/` | frame allocator with reference counts, page tables, kernel heap allocator, process address spaces with copy-on-write (`vm.rs`) |
 | `kernel/src/proc/` | processes: `fork`/`clone`, `execve` (with `#!`), exit and `wait4`, process groups and sessions, signals, the ELF loader, user faults, namespaces (user, PID, mount, network, UTS, IPC, cgroup), `ptrace`, `process_vm_*`, pidfds |
 | `kernel/src/ipc/` | System V IPC: shared memory, semaphore sets and message queues, one set of tables per IPC namespace |
+| `linux/` | SegOS Linux: its boot loader, its `/init`, and the settings of its system |
 | `kernel/src/syscall/` | the Linux system calls, by Linux number |
 | `kernel/src/fs/` | the VFS with symbolic links, tmpfs, `/dev` devices, pipes, `/proc`, cgroup v2 (`/sys/fs/cgroup`), the initramfs (cpio) unpacker |
 | `kernel/src/vdso.rs`, `vdso.s` | the clocks without a system call: a page of code that every program shares |
 | `kernel/src/tty.rs` | the console terminal: line discipline, termios, job control |
-| `kernel/src/drivers/` | PCI and MSI, virtio (block, network, GPU), Intel network cards, NVMe, AHCI, IDE, Intel HD Audio and AC97, xHCI with USB hubs, HID keyboards, mice and tablets, mass storage and network cards, UEFI variables, PS/2 keyboard |
+| `intelgpu/` | Intel's graphics processors: contexts, address spaces, the command ring, and a model of one in software for the tests |
+| `kernel/src/drivers/` | PCI and MSI, virtio (block, network, GPU), Intel graphics (`i915.rs`), Intel network cards, NVMe, AHCI, IDE, Intel HD Audio and AC97, xHCI with USB hubs, HID keyboards, mice and tablets, mass storage and network cards, UEFI variables, PS/2 keyboard |
 | `kernel/src/abi.rs` | Linux's error numbers, flags and structure layouts |
 | `kernel/src/task/` | kernel threads, scheduler and context switch, wait queues |
 | `kernel/src/sync.rs` | interrupt-safe spinlock, sleeping mutex |

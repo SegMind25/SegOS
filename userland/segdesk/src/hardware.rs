@@ -2,6 +2,7 @@
 //! any of them, from /sys and the names people collected (`pci.ids`).
 //!
 //!     segos-hardware [--all]
+//!     segos-hardware --3d on|off      from the next start
 
 use std::path::Path;
 
@@ -338,7 +339,45 @@ pub fn processor(info: &str) -> String {
     s + ")"
 }
 
+/// Where the kernel's Intel graphics driver keeps whether it is trusted
+/// (its `Trust`): a firmware variable, that outlives a PC that stops.
+const GRAPHICS: &str =
+    "/sys/firmware/efi/efivars/SegosGraphics-5e605036-1915-4d5a-8c5e-5e6057d3d3d3";
+
+/// Whether programs draw with the graphics card, from the next start.
+fn set_3d(on: bool) -> std::io::Result<()> {
+    if on {
+        // Nothing known: it is tried again.
+        return match std::fs::remove_file(GRAPHICS) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        };
+    }
+    // Its attributes first: kept, and there while the system runs.
+    let mut data = 7u32.to_le_bytes().to_vec();
+    data.extend(b"off");
+    std::fs::write(GRAPHICS, data)
+}
+
 pub fn main(args: &[String]) {
+    if let Some(i) = args.iter().position(|a| a == "--3d") {
+        let on = match args.get(i + 1).map(String::as_str) {
+            Some("on") => true,
+            Some("off") => false,
+            _ => {
+                eprintln!("usage: segos-hardware [--all] | --3d on|off");
+                std::process::exit(2);
+            }
+        };
+        match set_3d(on) {
+            Ok(()) => println!("3D is {} from the next start", args[i + 1]),
+            Err(e) => {
+                eprintln!("segos-hardware: {e} (try sudo)");
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     for i in everything(args.iter().any(|a| a == "--all")) {
         let detail = match i.detail.as_str() {
             "" => String::new(),

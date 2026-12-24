@@ -1,0 +1,9 @@
+// Administrators choose networks, and pair Bluetooth devices, without
+// being asked for their password.
+polkit.addRule(function (action, subject) {
+    if (subject.isInGroup("wheel") &&
+        (action.id.indexOf("org.freedesktop.NetworkManager.") === 0 ||
+         action.id.indexOf("org.bluez.") === 0)) {
+        return polkit.Result.YES;
+    }
+});

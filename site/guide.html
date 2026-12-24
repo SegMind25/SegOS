@@ -339,6 +339,17 @@
             <figcaption>Shows warnings</figcaption>
             <pre><code>dmesg | grep -iE "warn|error|panic"</code></pre>
           </figure></div>
+          <h3>Pictures are wrong, or 3D programs stop</h3>
+          <p>From 0.1.4 on, SegOS draws with the graphics in Intel&rsquo;s fifth
+          generation Core processors. If the computer stops while that is tried for
+          the first time, SegOS starts without it the next time. You can choose too:</p>
+          <div class="cmds"><figure class="cmd">
+            <figcaption>Without the graphics processor, from the next start</figcaption>
+            <pre><code>sudo segos-hardware --3d off</code></pre>
+          </figure><figure class="cmd">
+            <figcaption>With it again</figcaption>
+            <pre><code>sudo segos-hardware --3d on</code></pre>
+          </figure></div>
           <h3>It freezes</h3>
           <p>Hold the power button until the computer goes off, and start it again.</p>
           <h3>Tell us</h3>

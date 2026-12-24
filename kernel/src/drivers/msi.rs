@@ -64,6 +64,8 @@ impl Irq {
     pub fn wait(&self, mut done: impl FnMut() -> bool, timeout_ms: u64) -> bool {
         let give_up = crate::time::monotonic_ns() + timeout_ms * 1_000_000;
         loop {
+            // Counted before the look: an interrupt after it is not lost.
+            let seen = self.count.load(Ordering::Acquire);
             if done() {
                 return true;
             }
@@ -73,7 +75,6 @@ impl Irq {
             }
             let recheck = (now + 10_000_000).min(give_up);
             let _timer = crate::time::wake_at(recheck);
-            let seen = self.count.load(Ordering::Acquire);
             self.queue.wait_until(|| {
                 self.count.load(Ordering::Acquire) != seen || crate::time::monotonic_ns() >= recheck
             });

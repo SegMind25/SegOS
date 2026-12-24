@@ -1,0 +1,19 @@
+#!/bin/sh
+# Updates everything: the system and the programs are Artix's packages.
+case "$1" in
+--check)
+	exec checkupdates 2>/dev/null
+	;;
+"" | --ask | --apps) ;;
+*)
+	echo "usage: segos-update [--check]" >&2
+	exit 2
+	;;
+esac
+sudo pacman -Syu
+done=$?
+if [ "$1" = --ask ]; then
+	printf 'Press Enter to close this window. '
+	read -r _
+fi
+exit $done

@@ -1,0 +1,5 @@
+# What is set at each start, and what each computer makes for itself once.
+type       = scripted
+command    = /usr/lib/segos/first
+restart    = false
+depends-on = local.target

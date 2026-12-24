@@ -4,26 +4,30 @@ version = 4
 
 [[package]]
 name = "aml"
-version = "0.1.3"
+version = "0.1.4"
 
 [[package]]
 name = "bootinfo"
-version = "0.1.3"
+version = "0.1.4"
+
+[[package]]
+name = "intelgpu"
+version = "0.1.4"
 
 [[package]]
 name = "microcode"
-version = "0.1.3"
+version = "0.1.4"
 
 [[package]]
 name = "segauth"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "segsign",
 ]
 
 [[package]]
 name = "segboot"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "bootinfo",
  "microcode",
@@ -32,7 +36,7 @@ dependencies = [
 
 [[package]]
 name = "segdesk"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "segauth",
  "segupdate",
@@ -40,20 +44,29 @@ dependencies = [
 
 [[package]]
 name = "segkernel"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "aml",
  "bootinfo",
+ "intelgpu",
  "microcode",
 ]
 
 [[package]]
+name = "seglinux-boot"
+version = "0.1.4"
+
+[[package]]
+name = "seglinux-init"
+version = "0.1.4"
+
+[[package]]
 name = "segsign"
-version = "0.1.3"
+version = "0.1.4"
 
 [[package]]
 name = "segupdate"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "segauth",
  "segsign",
@@ -61,15 +74,15 @@ dependencies = [
 
 [[package]]
 name = "wifi"
-version = "0.1.3"
+version = "0.1.4"
 
 [[package]]
 name = "wintest"
-version = "0.1.3"
+version = "0.1.4"
 
 [[package]]
 name = "xtask"
-version = "0.1.3"
+version = "0.1.4"
 dependencies = [
  "segsign",
  "segupdate",

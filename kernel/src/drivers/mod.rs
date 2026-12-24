@@ -8,6 +8,7 @@ pub mod audio;
 pub mod e1000;
 pub mod hda;
 pub mod hid;
+pub mod i915;
 pub mod ide;
 pub mod msi;
 pub mod nvme;
@@ -24,7 +25,7 @@ pub mod xhci;
 
 /// The drivers of PCI devices, in the order they start: disks first, and
 /// USB's network cards before the others. A new driver needs a line here.
-const DRIVERS: [pci::Driver; 11] = [
+const DRIVERS: [pci::Driver; 12] = [
     virtio_blk::PCI,
     nvme::PCI,
     ahci::PCI,
@@ -33,6 +34,7 @@ const DRIVERS: [pci::Driver; 11] = [
     ac97::PCI,
     xhci::PCI,
     virtio_gpu::PCI,
+    i915::PCI,
     virtio_net::PCI,
     e1000::PCI,
     realtek::PCI,

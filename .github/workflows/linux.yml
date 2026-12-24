@@ -1,0 +1,68 @@
+# SegOS's Linux edition: its disc, built, started in QEMU, installed from and
+# started from the disk. When that is green on main and linux/VERSION names
+# a version that is not out yet, it is released as linux-vVERSION (never as
+# the repository's latest release: that is SegOS itself).
+name: Linux edition
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "linux/**"
+      - "boot/**"
+      - "userland/segdesk/**"
+      - "userland/segauth/**"
+      - "xtask/src/**"
+      - "Cargo.*"
+      - "rust-toolchain.toml"
+      - ".github/workflows/linux.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: linux-${{ github.ref }}
+
+permissions:
+  contents: write
+
+jobs:
+  linux:
+    name: SegOS Linux
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install QEMU, OVMF and musl
+        run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf musl-tools zstd
+      - name: Allow KVM (faster QEMU)
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+      # A new version gets the packages of its day.
+      - name: Cache the Artix Linux packages
+        uses: actions/cache@v4
+        with:
+          path: target/cache/artix/repo
+          key: linux-${{ hashFiles('xtask/src/linux.rs', 'linux/VERSION') }}
+      - name: Rust toolchain (from rust-toolchain.toml)
+        run: rustup show
+      - name: Build the disc, start it, install from it
+        run: cargo xtask test-linux
+      - uses: actions/upload-artifact@v5
+        with:
+          name: segos-linux-iso
+          path: target/segos-linux.iso
+          compression-level: 0
+          retention-days: 7
+      - name: Release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v=$(cat linux/VERSION)
+          if gh release view "linux-v$v" >/dev/null 2>&1; then
+            echo "::notice::linux-v$v is already out"; exit 0
+          fi
+          cd target && sha256sum segos-linux.iso > SHA256SUMS && cd ..
+          gh release create "linux-v$v" target/segos-linux.iso target/SHA256SUMS \
+            --target "$GITHUB_SHA" --title "SegOS Linux $v" \
+            --notes-file docs/linux-release-notes.md --latest=false

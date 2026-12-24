@@ -91,7 +91,7 @@ impl Facts {
         let disk = crate::monitor::disk_space("/".as_ref()).map_or(String::new(), |(all, free)| {
             format!("{}, {} free", size_text(all), size_text(free))
         });
-        let gpu = if std::path::Path::new("/dev/dri/renderD128").exists() {
+        let gpu = if crate::drm::render_node().is_some() {
             "Drawn by the graphics card"
         } else {
             "Drawn by the processor"
@@ -114,7 +114,7 @@ impl Facts {
                 ("Disk", disk),
                 ("3D graphics", gpu.into()),
             ],
-            gaming: read("/proc/sys/kernel/segos_gaming") == "1",
+            gaming: crate::gamemode::status(),
         }
     }
 }

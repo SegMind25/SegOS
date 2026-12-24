@@ -1,0 +1,14 @@
+# (After 60-depmod.hook, whose lists it reads.)
+[Trigger]
+Type = Path
+Operation = Install
+Operation = Upgrade
+Operation = Remove
+Target = usr/lib/modules/*/vmlinuz
+Target = boot/*-ucode.img
+Target = usr/bin/segos-initramfs
+
+[Action]
+Description = Preparing the kernel for the start...
+When = PostTransaction
+Exec = /usr/bin/segos-initramfs

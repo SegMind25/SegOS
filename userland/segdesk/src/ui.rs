@@ -618,10 +618,9 @@ impl Ui {
 }
 
 fn fonts(t: &Theme) -> (Font, Font, Font) {
-    const DIR: &str = "/usr/share/fonts/truetype/dejavu";
     let load = |name: &str, bold: bool| {
         (!t.pixel)
-            .then(|| Font::load(&format!("{DIR}/{name}.ttf")))
+            .then(|| Font::named(name))
             .flatten()
             .unwrap_or_else(|| Font::pixel(bold))
     };
