@@ -32,6 +32,7 @@
         <ul class="nav">
           <li><a href="/" aria-current="page">Home</a></li>
           <li><a href="/#download">Download</a></li>
+          <li class="wide"><a href="/#linux">Linux edition</a></li>
           <li><a href="/guide">Guide</a></li>
           <li><a href="/roadmap">Roadmap</a></li>
           <li><a href="https://github.com/SegMind25/SegOS">GitHub</a></li>
@@ -52,11 +53,8 @@
           them. The whole desktop uses about <strong>50&nbsp;MB</strong> of memory.
         </p>
         <div class="actions">
-          <a class="btn btn-primary" href="https://github.com/SegMind25/SegOS/releases/latest/download/segos.iso">Download the ISO</a>
-          <a class="btn" href="https://github.com/SegMind25/SegOS">
-            <svg viewBox="0 0 16 16" aria-hidden="true" fill="currentColor"><path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z"/></svg>
-            Source on GitHub
-          </a>
+          <a class="btn btn-primary btn-two" href="https://github.com/SegMind25/SegOS/releases/latest/download/segos.iso"><span>Download SegOS</span><small>Our own Rust kernel</small></a>
+          <a class="btn btn-two" href="#linux" data-linux><span>SegOS Linux</span><small>Linux kernel, Artix packages</small></a>
         </div>
         <p class="footnote" data-release hidden></p>
         <p class="footnote">For 64-bit PCs with UEFI. Free, MIT or Apache-2.0.</p>
@@ -144,6 +142,34 @@
       </div>
     </section>
 
+    <section id="linux" aria-labelledby="linux-title">
+      <div class="wrap split split-wide-end">
+        <div>
+          <h2 id="linux-title">SegOS Linux</h2>
+          <p>
+            A second, separate edition: the same Rust desktop, on the Linux
+            kernel and the packages of <a href="https://artixlinux.org">Artix
+            Linux</a>. It is for computers and games that need Linux&rsquo;s
+            own drivers for graphics cards and Wi-Fi.
+          </p>
+          <div class="actions">
+            <a class="btn" href="#linux" data-linux data-linux-download hidden>Download SegOS Linux</a>
+          </div>
+          <p class="notice" data-linux-soon>
+            <strong>There is nothing to download yet.</strong> The button
+            appears here when the first ISO has passed its tests.
+          </p>
+          <p class="footnote" data-linux-release hidden></p>
+        </div>
+        <dl class="facts">
+          <div><dt>Kernel</dt><dd>Linux, in the &ldquo;zen&rdquo; build made for desktops and games</dd></div>
+          <div><dt>Written in Rust</dt><dd>The boot loader, the start of the system, the desktop with its programs and the installer. The rest comes from Artix Linux as it is.</dd></div>
+          <div><dt>Graphics</dt><dd>Mesa&rsquo;s open drivers for Intel, AMD and NVIDIA</dd></div>
+          <div><dt>Programs</dt><dd><code>sudo pacman -S</code> for everything in Artix Linux, Steam too</dd></div>
+        </dl>
+      </div>
+    </section>
+
     <section id="update" aria-labelledby="up-title">
       <div class="wrap split split-wide-end">
         <div>
@@ -154,7 +180,7 @@
             clock when there is a newer version.
           </p>
           <p class="notice">
-            Versions up to 0.1.2 cannot update themselves yet: for a newer one,
+            Versions up to 0.1.3 cannot update themselves yet: for a newer one,
             use the new ISO. A USB stick is always updated that way.
           </p>
         </div>
@@ -271,6 +297,25 @@
         a.href = "https://github.com/SegMind25/SegOS#build-and-run";
         a.textContent = a.classList.contains("btn-primary") ? "ISO coming soon" : "Build it yourself";
       }
+    }).catch(() => {});
+
+    // The Linux edition's releases are apart: tagged linux-v…, never the
+    // latest. Until there is one, its button leads to what it is.
+    fetch("https://api.github.com/repos/SegMind25/SegOS/releases?per_page=30").then(async r => {
+      if (!r.ok) return;
+      const release = (await r.json()).find(x => x.tag_name.startsWith("linux-v"));
+      const iso = release?.assets.find(a => a.name.endsWith(".iso"));
+      if (!iso) return;
+      for (const a of document.querySelectorAll("[data-linux]")) {
+        a.href = iso.browser_download_url;
+        a.hidden = false;
+      }
+      document.querySelector("[data-linux-soon]").hidden = true;
+      const p = document.querySelector("[data-linux-release]");
+      const at = new Date(release.published_at).toLocaleString("en-GB",
+        { dateStyle: "long", timeStyle: "short" });
+      p.textContent = `Version ${release.tag_name.replace("linux-v", "")}, updated ${at}, ${(iso.size / 1e9).toFixed(1)} GB`;
+      p.hidden = false;
     }).catch(() => {});
   </script>
 </body>

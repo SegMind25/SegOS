@@ -131,6 +131,9 @@ h3 { font-size: 1.1rem; }
 .btn:hover { border-color: var(--muted); }
 .btn-primary { background: var(--accent); border-color: var(--accent); color: #140a04; }
 .btn-primary:hover { filter: brightness(1.08); border-color: var(--accent); }
+.btn-two { flex-direction: column; align-items: flex-start; gap: 0.1rem; min-width: 13rem; }
+.btn-two small { font-weight: 500; font-size: 0.82rem; opacity: 0.8; }
+[hidden] { display: none !important; }
 .btn svg { width: 18px; height: 18px; flex: none; }
 
 /* Sections */
@@ -331,7 +334,7 @@ pre .c { color: var(--muted); }
   .hero { padding: 3rem 0 2.25rem; }
   section { padding: 2.75rem 0; }
   .brand span { font-size: 1.05rem; }
-  .nav li:first-child, .nav li:last-child { display: none; } /* the name leads home, the footer to GitHub */
+  .nav li:first-child, .nav li:last-child, .nav .wide { display: none; } /* the name leads home, the footer to GitHub */
   .nav a { padding: 0.45rem 0.5rem; }
   .btn { flex: 1 1 auto; justify-content: center; }
   .panel { padding: 1.15rem; }
