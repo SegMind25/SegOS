@@ -5,4 +5,5 @@ export PATH=/usr/bin
 [ -s /etc/machine-id ] || dbus-uuidgen > /etc/machine-id
 # This computer's gaming mode, if it was chosen when it was installed.
 [ -e /etc/segos-gaming ] && segos-gamemode on
+/usr/lib/segos/names
 exec /usr/lib/segos/keyring

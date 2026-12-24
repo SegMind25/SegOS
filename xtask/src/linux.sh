@@ -78,6 +78,9 @@ for s in NetworkManager bluetoothd; do
 	ln -sf "../$s" "$new/etc/dinit.d/boot.d/$s"
 done
 [ -e "$new/usr/bin/init" ] || ln -s dinit-init "$new/usr/bin/init"
+# How names are looked up.
+in_new /usr/lib/segos/names
+grep -q '^hosts: files dns$' "$new/etc/nsswitch.conf"
 # The users and groups that packages ask for.
 in_new esysusers
 in_new passwd -l root

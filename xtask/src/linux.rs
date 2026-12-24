@@ -527,6 +527,11 @@ fn gears(iso: &Path) -> Result<(), String> {
         "= virgl",
         180,
     )?;
+    m.run(
+        "echo XWAYLAND-$(grep -c 'run on Xwayland' $XDG_RUNTIME_DIR/segdesk.log)-$(pidof Xwayland | wc -w)",
+        "XWAYLAND-1-1",
+        30,
+    )?;
     // Two pictures: the faces of the gears each have one colour, and they
     // turn. (The files are not compressed.)
     let print = "{\"type\":\"qcode\",\"data\":\"print\"}";

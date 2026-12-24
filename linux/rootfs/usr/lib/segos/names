@@ -1,0 +1,10 @@
+#!/bin/sh
+# Artix asks two modules for the names of computers that no package of ours
+# brings (nss-mdns). While DNS answers, that is not seen; when it does not,
+# programs are told "Device or resource busy" in place of "try again", and
+# some, Steam's among them, do not try again.
+conf=/etc/nsswitch.conf
+[ -e /usr/lib/libnss_mdns4_minimal.so.2 ] && exit 0
+if grep -q '^hosts:.*mdns' "$conf"; then
+	sed -i 's/^hosts:.*mdns.*/hosts: files dns/' "$conf"
+fi
