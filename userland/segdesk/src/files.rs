@@ -116,6 +116,7 @@ pub(crate) fn kind(name: &str) -> Icon {
         "png" | "jpg" | "jpeg" | "bmp" | "ppm" => Icon::Image,
         "htm" | "html" | "pdf" | "svg" | "gif" | "webp" => Icon::Globe,
         "wav" | "mp3" | "ogg" | "flac" => Icon::Music,
+        _ if crate::archive::stem(name).is_some() => Icon::Archive,
         _ => Icon::File,
     }
 }

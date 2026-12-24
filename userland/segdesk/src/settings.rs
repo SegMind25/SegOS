@@ -265,8 +265,7 @@ impl Settings {
     fn desktops(&mut self, ui: &mut Ui, c: &mut Column) {
         let home = ui::home().display().to_string();
         let now = sessions::chosen(&home);
-        let text = "The one with the mark starts when you log in the next time. \
-                    The login screen has the choice too, bottom left.";
+        let text = "The one in use starts at the next log in; choose there too";
         c.line(ui, "Which desktop", text, 0);
         let mut choose = None;
         for s in sessions::all() {

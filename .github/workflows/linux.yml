@@ -47,7 +47,17 @@ jobs:
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show
       - name: Build the disc, start it, install from it
-        run: cargo xtask test-linux
+        env:
+          KEY: ${{ secrets.SEGOS_UPDATE_KEY }}
+        run: |
+          if [ -n "$KEY" ]; then
+            (umask 077; printf '%s\n' "$KEY" > "$RUNNER_TEMP/update.key")
+            export SEGOS_UPDATE_KEY="$RUNNER_TEMP/update.key"
+          else
+            echo "::warning::no secret SEGOS_UPDATE_KEY: SegOS's own desktop cannot update itself from this disc"
+          fi
+          cargo xtask test-linux
+          if [ -n "$KEY" ]; then cargo xtask linux-update; fi
       - uses: actions/upload-artifact@v5
         with:
           name: segos-linux-iso
@@ -63,7 +73,18 @@ jobs:
           if gh release view "linux-v$v" >/dev/null 2>&1; then
             echo "::notice::linux-v$v is already out"; exit 0
           fi
-          cd target && sha256sum segos-linux.iso > SHA256SUMS && cd ..
-          gh release create "linux-v$v" target/segos-linux.iso target/SHA256SUMS \
+          p="segos-linux-$v-1-x86_64.pkg.tar.zst"
+          cd target && cp linux/segos-linux.pkg.tar.zst "$p"
+          sha256sum segos-linux.iso "$p" > SHA256SUMS && cd ..
+          gh release create "linux-v$v" target/segos-linux.iso "target/$p" target/SHA256SUMS \
             --target "$GITHUB_SHA" --title "SegOS Linux $v" \
             --notes-file docs/linux-release-notes.md --latest=false
+          # What segos-update looks for, always under the same name. The
+          # signed list comes last: it names the package.
+          [ -d target/linux-update ] || exit 0
+          gh release view linux-updates >/dev/null 2>&1 ||
+            gh release create linux-updates --target "$GITHUB_SHA" --latest=false \
+              --title "Updates of SegOS's desktop" \
+              --notes "For segos-update; the disc is in the newest linux-v release."
+          gh release upload linux-updates --clobber target/linux-update/*.pkg.tar.zst
+          gh release upload linux-updates --clobber target/linux-update/segos-linux.list*

@@ -1,48 +1,43 @@
 # SegOS
 
-<picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
-  <img src="docs/images/banner-light.png" alt="SegOS: one light system for Linux and Windows programs. Its desktop shows Notepad++ for Windows beside a Linux terminal.">
-</picture>
+<img src="site/assets/desktop.png" alt="The SegOS desktop with its launcher open.">
 
-A light operating system written from scratch in Rust: its own UEFI
-bootloader, kernel and desktop. **Unmodified Linux programs** run on it,
-because the kernel answers Linux's own system calls, and **ordinary 64-bit
-Windows programs** open in windows right next to them, through a layer of
-SegOS's own (no Wine).
+A light Linux system with a retro desktop **written from scratch in Rust**,
+on the Linux zen kernel, dinit and the packages of
+[Artix Linux](https://artixlinux.org).
 
 [Website](https://seglinux.vercel.app) ·
-[Download the ISO](https://github.com/SegMind25/SegOS/releases/latest) ·
-[Roadmap](docs/plan.md)
+[Download the ISO](https://github.com/SegMind25/SegOS/releases) (the newest
+`linux-v` release) · [Roadmap](https://seglinux.vercel.app/roadmap)
 
-- **Linux programs**: bash, Python, gcc, Firefox and LibreOffice as Ubuntu
-  and Mozilla build them, and [Artix Linux's packages](#install-programs-with-pacman):
-  `sudo pacman -S` in the Terminal, 32-bit ones too.
-- **Windows programs**: Notepad++, gVim and 7-Zip have been tried.
-- **A full desktop**: files, text editor, image viewer, calculator, system
-  monitor, settings, terminal, seven themes, accounts and screen lock.
-- **Light**: 15 MB of memory in use at a shell, about 50 MB with the
-  desktop and a program open.
-- **Everything in this repository**: no third-party crates.
+- **Its own desktop** (`userland/segdesk`): window manager, login screen,
+  launcher, files, text editor, image viewer, archives, calculator, system
+  monitor, settings, terminal and installer; seven themes, light and dark.
+  No third-party crates.
+- **Linux's drivers and programs**: `pacman`, Steam, Firefox, and
+  `segos-get` for Artix and the AUR.
+- **One update** for all of it: `segos-update`, or the button.
+- **Other desktops** from Settings: Plasma, Xfce, LXQt, GNOME, Sway.
 
-SegOS is young. It is tested in virtual machines and has not been tested
-on real PCs yet. Its driver for Intel's graphics knows one
-generation (Broadwell) and has run on a model of the chip only. There are no
-drivers for AMD or NVIDIA graphics cards or for Wi-Fi, and games with 3D graphics, Microsoft Office, .NET and
-32-bit Windows programs do not run.
-
-## SegOS Linux
-
-A second edition, apart from SegOS itself: the same desktop on the **Linux
-kernel**, with [Artix Linux](https://artixlinux.org)'s packages and Linux's
-drivers. SegOS's own parts of it are in Rust: the desktop, the login screen,
-the installer, the boot loader (`linux/boot`) and the start of the system
-(`linux/init`). Its disc is `segos-linux.iso`.
+SegOS is young. It is tested in virtual machines and has run on few real PCs.
 
 ```bash
-cargo xtask linux-iso    # target/segos-linux.iso (as root, or with sudo)
-cargo xtask test-linux   # that, and start it, install from it in QEMU
+cargo xtask linux-iso     # target/segos-linux.iso (as root, or with sudo)
+cargo xtask test-linux    # that, and start it, install from it in QEMU
+cargo xtask key FILE      # once: the secret key that updates are signed with
+SEGOS_UPDATE_KEY=FILE cargo xtask linux-update   # target/linux-update
 ```
+
+The workflow "Linux edition" does the same and releases it. It signs with the
+repository's secret `SEGOS_UPDATE_KEY`, which holds what is in FILE; without
+it, installed systems get Artix's updates but not SegOS's own.
+
+## The Rust kernel
+
+The repository also holds an operating system without Linux: SegOS's own
+kernel, bootloader and Windows layer, with the same desktop (`segos.iso`).
+The rest of this file is about that one. It has no drivers for Wi-Fi nor for
+AMD's and NVIDIA's graphics cards.
 
 ## How SegOS works
 

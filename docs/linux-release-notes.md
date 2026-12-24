@@ -1,6 +1,6 @@
-SegOS Linux is SegOS's desktop, written in Rust, on the **Linux kernel**
-with the packages of [Artix Linux](https://artixlinux.org). It is apart from
-SegOS itself, which has a kernel of its own (`segos.iso`).
+SegOS is a light Linux system with its own retro desktop, written in Rust,
+on the **Linux zen kernel** with the packages of
+[Artix Linux](https://artixlinux.org).
 
 **Download `segos-linux.iso`**, write it to a USB stick or start it in a
 virtual machine, and choose *Install SegOS* in the launcher to put it on a
@@ -12,18 +12,46 @@ disk.
   graphics with Mesa's open drivers.
 - On the disc: SegOS's desktop and its programs, Firefox, Steam. More with
   `sudo pacman -S NAME`.
-- Updates: *Update SegOS* in the launcher, or `segos-update`. They bring
-  Artix's packages. SegOS's own desktop comes with a new disc for now.
+- Updates: the *Update* button, *Update SegOS* in the launcher, or
+  `segos-update`: Artix's packages, the AUR's, and SegOS's own desktop.
 - Tuned for quick answers: compressed swap, BBR for the network, GameMode,
   and a gaming mode the installer offers.
 - It installs next to Windows or another Linux, into free space on the
   disk, or takes a whole disk and erases it.
-- Tested in virtual machines, **not yet on real PCs**: try it from the USB
+- Tested in virtual machines, **on few real PCs**: try it from the USB
   stick first, and make a backup before you install it.
+- Other desktops (Plasma, Xfce, LXQt, GNOME, Sway) can be added in Settings.
+  That is new and was not tried on real PCs yet.
 - **Games were not tried yet.** Wayland and X11 programs draw with the
   graphics card; for X11 ones that is new, and was tried with `glxgears` in
   a virtual machine only. What a card draws is copied to the screen, by the
   card itself where that is faster; that costs some speed.
+
+### New in 0.2.0
+
+- Wi-Fi: iwd is started at boot. The clock is set over the network.
+- pacman's keys are made completely at the first start, or by the installer.
+- Copying text no longer ends Firefox.
+- Windows snap to halves and quarters, and maximize and restore.
+- A launcher with search and pins, light and dark mode, a quick panel with
+  sound, light, Wi-Fi and Bluetooth, notifications, clipboard history,
+  keyboard layouts, pictures of a part of the screen.
+- Archives; *Get Programs* for Artix and the AUR.
+- A program that waits for the graphics card no longer holds up the desktop.
+
+### From 0.1.0
+
+0.1.0 updates Artix's packages only. Once, by hand (the checksum is that in
+this release's `SHA256SUMS`):
+
+```bash
+sudo pacman -Syu
+curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.0/segos-linux-0.2.0-1-x86_64.pkg.tar.zst
+sha256sum segos-linux-0.2.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./segos-linux-0.2.0-1-x86_64.pkg.tar.zst
+```
+
+Then restart.
 
 `SHA256SUMS` has the checksum: `sha256sum -c SHA256SUMS`.
 

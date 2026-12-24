@@ -183,7 +183,11 @@ impl App for Archive {
             false => name.into_owned(),
         };
         match done(&mut self.reading) {
-            Some(Ok(list)) => self.names = list.lines().map(String::from).collect(),
+            Some(Ok(list)) => {
+                let names = list.lines().map(|n| n.trim_start_matches("./"));
+                self.names = names.map(String::from).collect();
+                self.names.sort();
+            }
             Some(Err(e)) => self.say = e,
             None => {}
         }

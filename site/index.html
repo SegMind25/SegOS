@@ -3,14 +3,14 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>SegOS: a light operating system in Rust for Linux and Windows programs</title>
-  <meta name="description" content="SegOS is a light operating system written from scratch in Rust. It runs unmodified Linux programs and ordinary 64-bit Windows programs side by side, with its own desktop. Download the ISO and try it.">
+  <title>SegOS: a light Linux with its own Rust desktop</title>
+  <meta name="description" content="SegOS is a light Linux system based on Artix, with a retro desktop written from scratch in Rust. Linux zen kernel, dinit, pacman, Steam. Download the ISO and try it.">
   <meta name="theme-color" content="#0e0f12" media="(prefers-color-scheme: dark)">
   <meta name="theme-color" content="#f7f5f1" media="(prefers-color-scheme: light)">
   <meta property="og:type" content="website">
   <meta property="og:site_name" content="SegOS">
-  <meta property="og:title" content="SegOS: a light operating system written in Rust">
-  <meta property="og:description" content="A light operating system written from scratch in Rust. Linux programs and ordinary Windows programs run side by side, on its own desktop.">
+  <meta property="og:title" content="SegOS: a light Linux with its own Rust desktop">
+  <meta property="og:description" content="SegOS is a light Linux system based on Artix, with a retro desktop written from scratch in Rust. Linux zen kernel, dinit, pacman, Steam. Download the ISO and try it.">
   <meta property="og:image" content="/assets/og.png">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
@@ -32,7 +32,6 @@
         <ul class="nav">
           <li><a href="/" aria-current="page">Home</a></li>
           <li><a href="/#download">Download</a></li>
-          <li class="wide"><a href="/#linux">Linux edition</a></li>
           <li><a href="/guide">Guide</a></li>
           <li><a href="/roadmap">Roadmap</a></li>
           <li><a href="https://github.com/SegMind25/SegOS">GitHub</a></li>
@@ -44,17 +43,17 @@
   <main id="main">
     <div class="wrap">
       <section class="hero" aria-labelledby="hero-title">
-        <p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>Version 0.1 &middot; early release</span></p>
-        <h1 id="hero-title">One light system for Linux <em>and Windows programs</em>.</h1>
+        <p class="eyebrow"><span class="dot" aria-hidden="true"></span><span>Early release</span></p>
+        <h1 id="hero-title">Linux with a desktop <em>of its own</em>.</h1>
         <p class="lede">
-          SegOS is an operating system <strong>written from scratch in Rust</strong>:
-          its own bootloader, kernel and desktop. Unmodified Linux programs run on
-          it, and ordinary 64-bit Windows programs open in windows right next to
-          them. The whole desktop uses about <strong>50&nbsp;MB</strong> of memory.
+          SegOS is a light Linux system with a retro desktop <strong>written from
+          scratch in Rust</strong>. Underneath are the Linux zen kernel, the dinit
+          start system and the packages of Artix Linux: real drivers, Steam, and
+          thousands of programs.
         </p>
         <div class="actions">
-          <a class="btn btn-primary btn-two" href="https://github.com/SegMind25/SegOS/releases/latest/download/segos.iso"><span>Download SegOS</span><small>Our own Rust kernel</small></a>
-          <a class="btn btn-two" href="#linux" data-linux><span>SegOS Linux</span><small>Linux kernel, Artix packages</small></a>
+          <a class="btn btn-primary btn-two" data-iso href="https://github.com/SegMind25/SegOS/releases"><span>Download SegOS</span><small>ISO for a USB stick</small></a>
+          <a class="btn btn-two" href="/guide"><span>Read the guide</span><small>From the stick to every day</small></a>
         </div>
         <p class="footnote" data-release hidden></p>
         <p class="footnote">For 64-bit PCs with UEFI. Free, MIT or Apache-2.0.</p>
@@ -63,11 +62,10 @@
       <figure class="console" aria-labelledby="shot-cap">
         <div class="shot">
           <img src="/assets/desktop.png" width="1280" height="800"
-               alt="The SegOS desktop: Notepad++ for Windows with a C program in it, next to a terminal that compiled and ran it.">
+               alt="The SegOS desktop in the evening: the launcher with programs' icons, over a pixel-art sunset.">
         </div>
         <figcaption id="shot-cap">
-          Notepad++ for Windows beside SegOS&rsquo;s own Terminal, on the
-          pixel-art theme. Six more themes are in Settings.
+          The launcher on the pixel-art theme. Seven themes, each light and dark.
         </figcaption>
       </figure>
     </div>
@@ -75,24 +73,35 @@
     <section aria-labelledby="what-title">
       <div class="wrap">
         <div class="section-head">
-          <h2 id="what-title">What it runs</h2>
-          <p>Programs run as their makers built them. Nothing is ported or recompiled for SegOS.</p>
+          <h2 id="what-title">What is in it</h2>
+          <p>All you need on the first day, and nothing that runs without a reason.</p>
         </div>
         <div class="grid">
           <article class="card">
-            <h3>Linux programs</h3>
-            <p>The kernel answers Linux&rsquo;s own system calls. Firefox and LibreOffice are on the disc, with bash, Python and gcc. Install more from Artix Linux in the Terminal: <code>sudo pacman -S htop</code>.</p>
+            <h3>A desktop that keeps out of the way</h3>
+            <p>Windows snap to halves and quarters. Pin what you use to the bar, find the rest by typing. Sound, network, notifications and dark mode are one click on the clock.</p>
           </article>
           <article class="card">
-            <h3>Windows programs</h3>
-            <p>SegOS has its own Windows layer, written in Rust; there is no Wine in it. Notepad++, gVim and 7-Zip have been tried. Open an <code>.exe</code> from Files or by its name.</p>
+            <h3>Its own programs</h3>
+            <p>Files, text editor, image viewer, archives, calculator, system monitor, terminal, settings and a screen lock. Firefox and Steam are there too.</p>
           </article>
           <article class="card">
-            <h3>A full desktop</h3>
-            <p>Files, text editor, image viewer, calculator, system monitor, settings and terminal; accounts, screen lock, suspend and signed updates.</p>
+            <h3>Programs from everywhere</h3>
+            <p><em>Get Programs</em> searches Artix Linux&rsquo;s signed packages first, then the AUR. For the AUR it shows who made a package and its recipe before it runs.</p>
+          </article>
+          <article class="card">
+            <h3>One Update button</h3>
+            <p>It updates the kernel, the system, your programs and the desktop itself. Artix&rsquo;s packages and SegOS&rsquo;s own are signed, and that is checked.</p>
+          </article>
+          <article class="card">
+            <h3>Light and dark</h3>
+            <p>One switch turns the desktop and the programs that follow it. The wallpaper has a day and an evening.</p>
+          </article>
+          <article class="card">
+            <h3>Another desktop, if you like</h3>
+            <p>Settings adds KDE Plasma, Xfce, LXQt, GNOME or Sway. The login screen has the choice; SegOS&rsquo;s own always stays.</p>
           </article>
         </div>
-        <p class="notice"><strong>Not yet:</strong> games with 3D graphics, Microsoft Office, Photoshop, .NET and 32-bit Windows programs do not run. The driver for Intel graphics is new: it knows the fifth generation Core processors (HD 5500 and its family) and has not run on a real PC yet. There are no drivers for AMD or NVIDIA graphics cards or for Wi-Fi: the screen works through the firmware, and the network through a cable or over USB.</p>
       </div>
     </section>
 
@@ -107,121 +116,31 @@
             made there, or on all of it.
           </p>
           <div class="actions">
-            <a class="btn btn-primary" href="https://github.com/SegMind25/SegOS/releases/latest/download/segos.iso">segos.iso</a>
-            <a class="btn" href="https://github.com/SegMind25/SegOS/releases/latest">Checksum and notes</a>
+            <a class="btn btn-primary" data-iso href="https://github.com/SegMind25/SegOS/releases">segos-linux.iso</a>
+            <a class="btn" data-notes href="https://github.com/SegMind25/SegOS/releases">Checksum and notes</a>
           </div>
           <p class="footnote" data-release hidden></p>
           <p class="notice">
-            SegOS is tested in virtual machines and <strong>has not been tested on
-            real PCs yet</strong>. Try it from the USB
-            stick first, which changes nothing, and make a backup before you
-            install it.
+            SegOS is young. It is tested in virtual machines and has run on few
+            real PCs. Try it from the stick first, which changes nothing, and make
+            a backup before you install it.
           </p>
         </div>
         <div>
           <dl class="facts">
-            <div><dt>Computer</dt><dd>64-bit PC (x86-64) that starts with UEFI, Secure Boot turned off (or with your own key)</dd></div>
-            <div><dt>Memory</dt><dd>1&nbsp;GB is plenty for the desktop; 2&nbsp;GB or more for Firefox</dd></div>
-            <div><dt>Disk</dt><dd>4&nbsp;GB or more to install: SATA, NVMe or virtio</dd></div>
-            <div><dt>Network</dt><dd>Cable: Intel and Realtek cards, or virtio. USB: network adapters and Android phones with USB tethering</dd></div>
+            <div><dt>Computer</dt><dd>64-bit PC (x86-64) that starts with UEFI, Secure Boot turned off</dd></div>
+            <div><dt>Memory</dt><dd>2&nbsp;GB; 4&nbsp;GB or more for games</dd></div>
+            <div><dt>Disk</dt><dd>20&nbsp;GB is comfortable, 8&nbsp;GB the least</dd></div>
+            <div><dt>Hardware</dt><dd>What Linux supports: Intel, AMD and NVIDIA graphics (Mesa&rsquo;s open drivers), Wi-Fi, Bluetooth, sound</dd></div>
           </dl>
           <div class="cmds">
-            <figure class="cmd">
-              <figcaption>Write it to a USB stick on Linux. This erases the stick: replace <code>sdX</code> with its name.</figcaption>
-              <pre><code>sudo dd if=segos.iso of=/dev/sdX bs=4M status=progress conv=fsync</code></pre>
-            </figure>
+          <figure class="cmd">
+            <figcaption>Write it to a USB stick on Linux. This erases the stick: replace <code>sdX</code> with its name.</figcaption>
+            <pre><code>sudo dd if=segos-linux.iso of=/dev/sdX bs=4M status=progress conv=fsync</code></pre>
+          </figure>
             <p>On Windows, write it with <a href="https://etcher.balena.io">balenaEtcher</a>, or with <a href="https://rufus.ie">Rufus</a> in its &ldquo;DD image&rdquo; mode.</p>
-            <figure class="cmd">
-              <figcaption>Or start it in QEMU</figcaption>
-              <pre><code>qemu-system-x86_64 -machine q35 -m 2G -smp 2 -accel kvm -cpu host \
-  -bios /usr/share/ovmf/OVMF.fd -cdrom segos.iso \
-  -device qemu-xhci -device usb-kbd -device usb-tablet</code></pre>
-            </figure>
           </div>
         </div>
-      </div>
-    </section>
-
-    <section id="linux" aria-labelledby="linux-title">
-      <div class="wrap split split-wide-end">
-        <div>
-          <h2 id="linux-title">SegOS Linux</h2>
-          <p>
-            A second, separate edition: the same Rust desktop, on the Linux
-            kernel and the packages of <a href="https://artixlinux.org">Artix
-            Linux</a>. It is for computers that need Linux&rsquo;s own drivers
-            for graphics cards, Wi-Fi and Bluetooth. Steam is on the disc;
-            games were not tried yet.
-          </p>
-          <div class="actions">
-            <a class="btn" href="#linux" data-linux data-linux-download hidden>Download SegOS Linux</a>
-          </div>
-          <p class="notice" data-linux-soon>
-            <strong>There is nothing to download yet.</strong> The button
-            appears here when the first ISO has passed its tests.
-          </p>
-          <p class="footnote" data-linux-release hidden></p>
-        </div>
-        <dl class="facts">
-          <div><dt>Kernel</dt><dd>Linux, in the &ldquo;zen&rdquo; build made for desktops and games</dd></div>
-          <div><dt>Written in Rust</dt><dd>The boot loader, the start of the system, the desktop with its programs and the installer. The rest comes from Artix Linux as it is.</dd></div>
-          <div><dt>Graphics</dt><dd>Mesa&rsquo;s open drivers for Intel, AMD and NVIDIA</dd></div>
-          <div><dt>Programs</dt><dd><code>sudo pacman -S</code> for everything in Artix Linux, Steam too</dd></div>
-        </dl>
-      </div>
-    </section>
-
-    <section id="update" aria-labelledby="up-title">
-      <div class="wrap split split-wide-end">
-        <div>
-          <h2 id="up-title">Keep it up to date</h2>
-          <p>
-            An installed SegOS updates itself: no new ISO, and your files and
-            settings stay. An <strong>Update</strong> button appears next to the
-            clock when there is a newer version.
-          </p>
-          <p class="notice">
-            Versions up to 0.1.3 cannot update themselves yet: for a newer one,
-            use the new ISO. A USB stick is always updated that way.
-          </p>
-        </div>
-        <div class="cmds">
-          <figure class="cmd">
-            <figcaption>Update SegOS, then the programs installed with pacman</figcaption>
-            <pre><code>segos-update --apps</code></pre>
-          </figure>
-          <figure class="cmd">
-            <figcaption>Only look whether there is a newer version</figcaption>
-            <pre><code>segos-update --check</code></pre>
-          </figure>
-        </div>
-      </div>
-    </section>
-
-    <section aria-labelledby="light-title">
-      <div class="wrap split">
-        <div>
-          <h2 id="light-title">Light because it is small</h2>
-          <p>
-            SegOS does not carry thirty years of drivers and services. The kernel,
-            the desktop with all its programs and the Windows layer are written for
-            this system alone, use no third-party libraries, and start only what is
-            needed.
-          </p>
-          <dl class="facts">
-            <div><dt>15&nbsp;MB</dt><dd>of memory in use with the network up and a shell</dd></div>
-            <div><dt>50&nbsp;MB</dt><dd>with the desktop running and Files open</dd></div>
-            <div><dt>1&nbsp;program</dt><dd>holds the desktop, its apps and the Windows layer</dd></div>
-          </dl>
-        </div>
-        <ol class="stack" aria-label="How SegOS is built, top to bottom">
-          <li><b>Your programs</b><span>Linux: Firefox, LibreOffice, Python &middot; Windows: Notepad++, 7-Zip</span></li>
-          <li class="ours"><em class="tag">written in Rust</em><b>segwin</b><span>Windows&rsquo; libraries for Windows programs</span></li>
-          <li class="ours"><em class="tag">written in Rust</em><b>segdesk</b><span>desktop, window manager and apps, over Wayland</span></li>
-          <li class="abi">Linux system calls</li>
-          <li class="ours"><em class="tag">written in Rust</em><b>segkernel</b><span>processes, memory, files, network, drivers</span></li>
-          <li class="ours"><em class="tag">written in Rust</em><b>segboot</b><span>UEFI bootloader</span></li>
-        </ol>
       </div>
     </section>
 
@@ -231,40 +150,39 @@
           <h2 id="look-title">A closer look</h2>
         </div>
         <div class="shots">
-          <figure><img src="/assets/windows.png" width="1280" height="800" loading="lazy" alt="7-Zip's file manager for Windows showing the contents of an archive on the SegOS desktop."><figcaption>7-Zip for Windows with an archive open</figcaption></figure>
-          <figure><img src="/assets/apps.png" width="1280" height="800" loading="lazy" alt="SegOS's calculator, system monitor and settings on the desktop."><figcaption>SegOS&rsquo;s own programs</figcaption></figure>
+          <figure><img src="/assets/light.png" width="1280" height="800" loading="lazy" alt="The desktop in light mode, with the quick panel open."><figcaption>Light mode, and the quick panel behind the clock</figcaption></figure>
+          <figure><img src="/assets/apps.png" width="1280" height="800" loading="lazy" alt="Files, the calculator and the text editor side by side."><figcaption>SegOS&rsquo;s own programs</figcaption></figure>
         </div>
       </div>
     </section>
 
-    <section aria-labelledby="build-title">
-      <div class="wrap split split-wide-end">
+    <section aria-labelledby="made-title">
+      <div class="wrap split">
         <div>
-          <h2 id="build-title">Build it yourself</h2>
+          <h2 id="made-title">What we wrote, and what we did not</h2>
           <p>
-            Everything SegOS is made of is in one repository, with one build
-            command. Every change is tested by starting it in a virtual machine,
-            installing it, and using it.
+            The kernel and the packages are Linux&rsquo;s and Artix&rsquo;s, as
+            their makers release them. What makes it SegOS is written in Rust,
+            for this system alone, without third-party libraries.
           </p>
-          <p><a href="/roadmap">What is done and what comes next</a></p>
+          <p><a href="/roadmap">What works and what comes next</a></p>
         </div>
-        <div class="cmds">
-          <figure class="cmd">
-            <figcaption>On Debian or Ubuntu, with Rust installed</figcaption>
-            <pre><code>sudo apt install qemu-system-x86 ovmf musl-tools e2fsprogs git</code></pre>
-          </figure>
-          <figure class="cmd">
-            <figcaption>Build it and start it in a window</figcaption>
-            <pre><code>git clone https://github.com/SegMind25/SegOS &amp;&amp; cd SegOS &amp;&amp; cargo xtask run</code></pre>
-          </figure>
-        </div>
+        <ol class="stack" aria-label="How SegOS is built, top to bottom">
+          <li><b>Your programs</b><span>Firefox, Steam, all of Artix Linux and the AUR</span></li>
+          <li class="ours"><em class="tag">written in Rust</em><b>segdesk</b><span>desktop, login screen and apps, for Wayland and X11 programs</span></li>
+          <li class="ours"><em class="tag">written in Rust</em><b>seginstall</b><span>the installer</span></li>
+          <li><b>Artix Linux</b><span>dinit, pacman, NetworkManager, PipeWire, Mesa</span></li>
+          <li class="ours"><em class="tag">written in Rust</em><b>start and boot loader</b><span>UEFI menu, and what finds the disk</span></li>
+          <li><b>Linux zen</b><span>the kernel, in the build made for desktops and games</span></li>
+        </ol>
       </div>
     </section>
   </main>
 
+
   <footer class="site-footer">
     <div class="wrap">
-      <p>SegOS &middot; MIT or Apache-2.0</p>
+      <p>SegOS &middot; MIT or Apache-2.0 &middot; built on <a href="https://artixlinux.org">Artix Linux</a></p>
       <ul>
         <li><a href="/guide">Guide</a></li>
         <li><a href="/roadmap">Roadmap</a></li>
@@ -274,49 +192,20 @@
     </div>
   </footer>
   <script>
-    // The newest release's version, date, time and size. Until the first one is
-    // out, the buttons say so.
-    fetch("https://api.github.com/repos/SegMind25/SegOS/releases/latest").then(async r => {
-      if (r.ok) {
-        const release = await r.json();
-        // (In the visitor's own time zone.)
-        const at = new Date(release.published_at);
-        const day = at.toLocaleDateString("en-GB",
-          { day: "numeric", month: "long", year: "numeric" });
-        const time = at.toLocaleTimeString("en-GB",
-          { hour: "2-digit", minute: "2-digit", timeZoneName: "short" });
-        const iso = release.assets.find(a => a.name === "segos.iso");
-        const size = iso ? `, ${(iso.size / 1e9).toFixed(1)} GB` : "";
-        for (const p of document.querySelectorAll("[data-release]")) {
-          p.textContent = `Version ${release.tag_name.replace(/^v/, "")}, updated ${day} at ${time}${size}`;
-          p.hidden = false;
-        }
-        return;
-      }
-      if (r.status !== 404) return;
-      for (const a of document.querySelectorAll('a[href*="/releases/latest"]')) {
-        a.href = "https://github.com/SegMind25/SegOS#build-and-run";
-        a.textContent = a.classList.contains("btn-primary") ? "ISO coming soon" : "Build it yourself";
-      }
-    }).catch(() => {});
-
-    // The Linux edition's releases are apart: tagged linux-v…, never the
-    // latest. Until there is one, its button leads to what it is.
-    fetch("https://api.github.com/repos/SegMind25/SegOS/releases?per_page=30").then(async r => {
+    // The newest disc: releases tagged linux-v… hold it.
+    fetch("https://api.github.com/repos/SegMind25/SegOS/releases?per_page=50").then(async r => {
       if (!r.ok) return;
       const release = (await r.json()).find(x => x.tag_name.startsWith("linux-v"));
       const iso = release?.assets.find(a => a.name.endsWith(".iso"));
       if (!iso) return;
-      for (const a of document.querySelectorAll("[data-linux]")) {
-        a.href = iso.browser_download_url;
-        a.hidden = false;
+      for (const a of document.querySelectorAll("[data-iso]")) a.href = iso.browser_download_url;
+      for (const a of document.querySelectorAll("[data-notes]")) a.href = release.html_url;
+      // (In the visitor's own time zone.)
+      const at = new Date(release.published_at).toLocaleDateString("en-GB", { dateStyle: "long" });
+      for (const p of document.querySelectorAll("[data-release]")) {
+        p.textContent = `Version ${release.tag_name.replace("linux-v", "")}, ${at}, ${(iso.size / 1e9).toFixed(1)} GB`;
+        p.hidden = false;
       }
-      document.querySelector("[data-linux-soon]").hidden = true;
-      const p = document.querySelector("[data-linux-release]");
-      const at = new Date(release.published_at).toLocaleString("en-GB",
-        { dateStyle: "long", timeStyle: "short" });
-      p.textContent = `Version ${release.tag_name.replace("linux-v", "")}, updated ${at}, ${(iso.size / 1e9).toFixed(1)} GB`;
-      p.hidden = false;
     }).catch(() => {});
   </script>
 </body>

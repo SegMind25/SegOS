@@ -1300,7 +1300,11 @@ impl App {
             11,
             22,
             H - 22,
-            "SegOS 0.1 · from-scratch Rust kernel",
+            if crate::gamemode::own_kernel() {
+                "SegOS 0.1 · from-scratch Rust kernel"
+            } else {
+                "SegOS \u{b7} built on Artix Linux"
+            },
             0x7f8893,
         );
 
@@ -1368,7 +1372,10 @@ impl App {
             x,
             y,
             width,
-            "SegOS is an operating system with its own kernel, written from scratch in Rust, that runs Linux programs unchanged.",
+            match !crate::gamemode::own_kernel() {
+                true => "SegOS is a light Linux system, built on Artix Linux, with a desktop written from scratch in Rust.",
+                false => "SegOS is an operating system with its own kernel, written from scratch in Rust, that runs Linux programs unchanged.",
+            },
             INK,
         );
         y += 14;
@@ -1379,7 +1386,11 @@ impl App {
             ),
             (
                 "Applications",
-                "Firefox, LibreOffice and the Ubuntu userland",
+                if crate::gamemode::own_kernel() {
+                    "Firefox, LibreOffice and the Ubuntu userland"
+                } else {
+                    "Firefox, Steam, and all that Artix Linux has"
+                },
             ),
             (
                 "Gaming mode",
