@@ -79,9 +79,44 @@ from_aur() {
 	return 1
 }
 
+# What people call a program, and the name it has in the AUR.
+known() {
+	case "$1" in
+	brave | brave-browser) echo brave-bin ;;
+	chrome | google-chrome-stable) echo google-chrome ;;
+	vscode | code | visual-studio-code) echo visual-studio-code-bin ;;
+	minecraft) echo minecraft-launcher ;;
+	teams) echo teams-for-linux-bin ;;
+	slack) echo slack-desktop ;;
+	heroic) echo heroic-games-launcher-bin ;;
+	protonup) echo protonup-qt ;;
+	*) echo "$1" ;;
+	esac
+}
+
+# Discord itself is not at Artix; the AUR has two that work.
+discord() {
+	bold "Discord"
+	echo "1  Vesktop: made by others for Discord, and the better one here:"
+	echo "   it shares the screen, with sound. (Not Discord's own program.)"
+	echo "2  Discord Canary: Discord's own, its version for testing"
+	printf 'Which one? [1/2, nothing: leave] '
+	read -r answer
+	case "$answer" in
+	1) from_aur vesktop-bin ;;
+	2) from_aur discord-canary ;;
+	*) return 1 ;;
+	esac
+}
+
 get() {
 	/usr/lib/segos/keyring 2> /dev/null || sudo /usr/lib/segos/keyring || return 1
 	for name; do
+		if [ "$name" = discord ] && ! pacman -Si discord > /dev/null 2>&1; then
+			(discord) || return 1
+			continue
+		fi
+		pacman -Si -- "$name" > /dev/null 2>&1 || name=$(known "$name")
 		if pacman -Si -- "$name" > /dev/null 2>&1; then
 			sudo pacman -S --needed -- "$name" || return 1
 		else

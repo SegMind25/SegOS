@@ -114,6 +114,7 @@ const PACKAGES: &[&str] = &[
     "xdg-user-dirs",
     "xdg-desktop-portal",
     "xdg-desktop-portal-gtk",
+    "xdg-desktop-portal-wlr",
     "dconf",
     "gsettings-desktop-schemas",
     "adwaita-icon-theme",
@@ -151,6 +152,8 @@ const NEEDS: &[&str] = &[
     "pacman-contrib",
     "pciutils",
     "wireplumber",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-wlr",
     "xdg-user-dirs",
     "xdg-utils",
     "xkeyboard-config",
@@ -495,6 +498,13 @@ pub fn test(iso: &Path) -> Result<(), String> {
     m.run(
         "sudo -n /usr/lib/segos/memory stop 2>/dev/null; echo OTHER-$?",
         "OTHER-1",
+        30,
+    )?;
+    // What sharing the screen needs.
+    m.run(
+        "ls /usr/bin/segshare /usr/lib/xdg-desktop-portal-wlr \
+         /etc/xdg/xdg-desktop-portal-wlr/SegOS | wc -l | sed 's/^/SHARE-/'",
+        "SHARE-3",
         30,
     )?;
     m.run(

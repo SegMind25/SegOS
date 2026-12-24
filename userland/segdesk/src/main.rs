@@ -18,6 +18,7 @@ mod archive;
 mod battery;
 mod bus;
 mod calc;
+mod capture;
 mod clip;
 mod copier;
 mod desk;
@@ -56,6 +57,7 @@ mod radio;
 mod segterm;
 mod sessions;
 mod settings;
+mod share;
 mod shell;
 mod sys;
 mod term;
@@ -91,6 +93,7 @@ fn main() {
         "segsettings" => Some(settings::main as _),
         "segwin" => Some(win::main as _),
         "segopen" => Some(open::main as _),
+        "segshare" => Some(share::main as _),
         _ => None,
     };
     if let Some(p) = program {
@@ -295,6 +298,7 @@ fn serve(
                 d.dirty = true;
             }
         }
+        d.feed_captures();
         flush_all(d);
         let timeout = if d.dirty || d.damage.is_some() {
             FRAME.saturating_sub(last_frame.elapsed()).as_millis() as i32

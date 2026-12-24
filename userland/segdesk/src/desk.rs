@@ -84,6 +84,19 @@ pub enum Kind {
     /// Programs that bring another's window to the front, with a token.
     Activation,
     Token,
+    /// For programs that share or record the screen: the list of windows
+    /// (capture.rs), one of them, what a picture is of, and the pictures.
+    Windows,
+    WindowsStopped,
+    WindowHandle(SKey),
+    OutputSources,
+    WindowSources,
+    Source(Option<SKey>),
+    Captures,
+    PointerCapture,
+    Capture,
+    /// Of this session.
+    Frame(u32),
 }
 
 #[derive(Clone, Copy)]
@@ -728,6 +741,10 @@ pub struct Desk {
     /// The quick panel is open; and which slider is held.
     pub quick: bool,
     pub sliding: Option<crate::quick::Act>,
+    /// Who is shown the screen or a window, and how many times the screen
+    /// was drawn.
+    pub captures: Vec<crate::capture::Capture>,
+    pub drawn: u64,
     /// The program that was just started, until its window is there: since
     /// when, its icon and its name.
     pub starting: Option<(Instant, String, String)>,
@@ -839,6 +856,8 @@ impl Desk {
             quick: false,
             sliding: None,
             starting: None,
+            captures: Vec::new(),
+            drawn: 0,
             level: None,
             texts: false,
             cutting: None,
@@ -1441,6 +1460,91 @@ pub mod tests {
         t.ask(s, 6, &[]);
         assert_eq!(over(&mut t, 650, 60), Some((s, 100, 10)));
         assert_eq!(t.d.window_at(ox + 650, oy + 60), Some(0));
+    }
+
+    #[test]
+    fn pictures_of_the_screen_and_of_a_window() {
+        use std::os::fd::IntoRawFd;
+        let mut t = Tester::new();
+        let (k, _) = t.window(300, 200, None);
+        t.d.surface_mut(k).unwrap().pix.fill(0xff12_3456);
+        t.d.compose();
+        let bind = |t: &mut Tester, name: &str| {
+            let all = crate::proto::GLOBALS;
+            let n = all.iter().position(|g| g.0 == name).unwrap() as u32 + 1;
+            let id = t.id();
+            t.ask(2, 0, &[n, 0, 1, id]);
+            id
+        };
+        t.told();
+        let list = bind(&mut t, "ext_foreign_toplevel_list_v1");
+        let told = t.told();
+        let handle = told.iter().find(|m| (m.0, m.1) == (list, 0)).unwrap();
+        let handle = handle.2[0];
+        let of_screen = bind(&mut t, "ext_output_image_capture_source_manager_v1");
+        let of_window = bind(
+            &mut t,
+            "ext_foreign_toplevel_image_capture_source_manager_v1",
+        );
+        let captures = bind(&mut t, "ext_image_copy_capture_manager_v1");
+        let path = std::env::temp_dir().join(format!("segdesk-capture-{}", std::process::id()));
+        for (manager, what, w, h) in [(of_screen, 6, t.d.w, t.d.h), (of_window, handle, 300, 200)] {
+            let file = std::fs::File::options()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&path)
+                .unwrap();
+            let len = w * h * 4;
+            file.set_len(len as u64).unwrap();
+            let fd = file.into_raw_fd();
+            t.d.clients.get_mut(&k.c).unwrap().infds.push_back(fd);
+            let (pool, buffer, source) = (t.id(), t.id(), t.id());
+            t.ask(4, 0, &[pool, len as u32]);
+            t.ask(pool, 0, &[buffer, 0, w as u32, h as u32, w as u32 * 4, 1]);
+            t.ask(manager, 0, &[source, what]);
+            let session = t.id();
+            t.told();
+            t.ask(captures, 0, &[session, source, 0]);
+            let size = vec![w as u32, h as u32];
+            assert!(t.told().contains(&(session, 0, size)));
+            let shot = |t: &mut Tester| {
+                let frame = t.id();
+                t.ask(session, 0, &[frame]);
+                t.ask(frame, 1, &[buffer]);
+                t.ask(frame, 3, &[]);
+                t.d.feed_captures();
+                frame
+            };
+            let ready = |t: &mut Tester, f| t.told().iter().any(|m| (m.0, m.1) == (f, 3));
+            let frame = shot(&mut t);
+            assert!(ready(&mut t, frame));
+            assert!(t.d.shared());
+            let px = std::fs::read(&path).unwrap();
+            let (x, y) = match manager == of_window {
+                true => (0, 0),
+                false => t.d.origin(k).unwrap(),
+            };
+            let at = ((y + 100) * w + x + 100) as usize * 4;
+            assert_eq!(px[at..at + 4], 0xff12_3456u32.to_ne_bytes());
+            // The next one waits until something is drawn.
+            t.ask(frame, 0, &[]);
+            let frame = shot(&mut t);
+            assert!(!ready(&mut t, frame));
+            t.d.dirty = true;
+            t.d.compose();
+            t.d.feed_captures();
+            assert!(ready(&mut t, frame));
+            t.ask(frame, 0, &[]);
+        }
+        // A closed window's pictures end; the screen's do not.
+        t.d.unmap(k);
+        assert!(t.told().contains(&(handle, 0, vec![])));
+        assert_eq!(t.d.captures.len(), 1);
+        t.d.drop_client(k.c);
+        assert!(t.d.captures.is_empty());
+        let _ = std::fs::remove_file(path);
     }
 
     #[test]

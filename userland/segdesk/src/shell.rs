@@ -38,6 +38,8 @@ pub(crate) enum Tray {
     Network,
     Keys,
     Notes,
+    /// A program is shown the screen.
+    Shared,
 }
 
 impl Desk {
@@ -194,6 +196,9 @@ impl Desk {
         }
         if !self.notes.all().is_empty() || self.notes.quiet() {
             put(Tray::Notes, 28);
+        }
+        if self.shared() {
+            put(Tray::Shared, 28);
         }
         out
     }
@@ -373,19 +378,26 @@ impl Desk {
         self.bold = bold;
         self.frame = frame;
         self.dirty = false;
+        self.drawn += 1;
         (clip.y, clip.y + clip.h)
     }
 
     /// A surface and its subsurfaces.
     pub(crate) fn draw_tree(&self, cv: &mut Canvas, k: SKey) {
+        self.draw_tree_from(cv, k, (0, 0));
+    }
+
+    /// The same, `from` being the screen's point that `cv` begins at.
+    pub(crate) fn draw_tree_from(&self, cv: &mut Canvas, k: SKey, from: (i32, i32)) {
         let (Some(s), Some((ox, oy))) = (self.surface(k), self.origin(k)) else {
             return;
         };
         if s.w > 0 {
-            cv.blit(&s.pix, s.w, s.h, s.w, ox, oy, s.opaque);
+            let (x, y) = (ox - from.0, oy - from.1);
+            cv.blit(&s.pix, s.w, s.h, s.w, x, y, s.opaque);
         }
         for &ch in &s.children {
-            self.draw_tree(cv, SKey { c: k.c, s: ch });
+            self.draw_tree_from(cv, SKey { c: k.c, s: ch }, from);
         }
     }
 
@@ -454,6 +466,7 @@ impl Desk {
             anchor: (None, None),
         });
         self.starting = None;
+        self.window_opened(k);
         self.focus_window(Some(k));
         self.dirty = true;
     }
@@ -461,6 +474,7 @@ impl Desk {
     pub fn unmap(&mut self, k: SKey) {
         let Some(i) = self.win_index(k) else { return };
         self.wins.remove(i);
+        self.window_gone(k);
         if self.drag.is_some_and(|d| d.key == k) {
             self.drag = None;
         }

@@ -500,13 +500,18 @@ impl Desk {
                 Tray::Network if now.ssid.is_none() && now.cable => Icon::Network,
                 Tray::Network => Icon::Wifi,
                 Tray::Notes => Icon::Bell,
+                Tray::Shared => Icon::Camera,
             };
             let off = match what {
                 Tray::Network => now.ssid.is_none() && !now.cable,
                 Tray::Notes => self.notes.quiet(),
                 _ => false,
             };
-            let ink = if off { t.dim } else { t.text };
+            let ink = match what {
+                Tray::Shared => t.close,
+                _ if off => t.dim,
+                _ => t.text,
+            };
             icons::draw(cv, t.pixel, icon, x + 14, mid, 18, ink);
             if off {
                 // Not connected, or not to disturb.

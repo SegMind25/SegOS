@@ -98,6 +98,7 @@ pub fn programs(dest: &Path) -> Result<(), String> {
         "segsettings",
         "segwin",
         "segopen",
+        "segshare",
         "seginstall",
         "segos-gamemode",
         "segos-theme",

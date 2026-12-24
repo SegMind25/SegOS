@@ -28,6 +28,14 @@ disk.
   [protondb.com](https://www.protondb.com) and
   [areweanticheatyet.com](https://areweanticheatyet.com) tell which.
 
+### New in 0.2.2
+
+- The screen, or one window, can be shared: in calls in the browser, Discord
+  and recorders. SegOS asks what a program may see, and a red camera on the
+  bar shows while one looks.
+- `segos-get discord` installs Discord (two to choose from), and common names
+  work: `brave`, `chrome`, `vscode`, `minecraft`, `teams`, `slack`.
+
 ### New in 0.2.1
 
 - What a program puts on top of its window (*Restore pages?* in Brave and
@@ -56,16 +64,16 @@ disk.
 - Archives; *Get Programs* for Artix and the AUR.
 - A program that waits for the graphics card no longer holds up the desktop.
 
-### From 0.1.0 or 0.2.0
+### From an older one
 
-These update Artix's packages only. Once, by hand (the checksum is that in
+0.1.0, 0.2.0 and 0.2.1 update Artix's packages only. Once, by hand (the checksum is that in
 this release's `SHA256SUMS`):
 
 ```bash
 sudo pacman -Syu
-curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.1/segos-linux-0.2.1-1-x86_64.pkg.tar.zst
-sha256sum segos-linux-0.2.1-1-x86_64.pkg.tar.zst
-sudo pacman -U ./segos-linux-0.2.1-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.2/segos-linux-0.2.2-1-x86_64.pkg.tar.zst
+sha256sum segos-linux-0.2.2-1-x86_64.pkg.tar.zst
+sudo pacman -U ./segos-linux-0.2.2-1-x86_64.pkg.tar.zst
 sudo mv /etc/segdesk/apps.pacnew /etc/segdesk/apps
 ```
 

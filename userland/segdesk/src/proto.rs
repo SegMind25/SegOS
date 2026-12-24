@@ -14,7 +14,7 @@ pub const GLOBALS: &[(&str, u32)] = &[
     ("wl_compositor", 4),
     ("wl_shm", 1),
     ("wl_seat", 5),
-    ("wl_output", 3),
+    ("wl_output", 4),
     ("xdg_wm_base", 3),
     ("wl_data_device_manager", 3),
     ("wl_subcompositor", 1),
@@ -26,12 +26,16 @@ pub const GLOBALS: &[(&str, u32)] = &[
     ("xdg_activation_v1", 1),
     ("wp_viewporter", 1),
     ("zxdg_output_manager_v1", 3),
+    ("ext_foreign_toplevel_list_v1", 1),
+    ("ext_output_image_capture_source_manager_v1", 1),
+    ("ext_foreign_toplevel_image_capture_source_manager_v1", 1),
+    ("ext_image_copy_capture_manager_v1", 1),
     // Only offered when the GPU draws in 3D: it stays last.
     ("zwp_linux_dmabuf_v1", 4),
 ];
 
-const SHM_ARGB: u32 = 0;
-const SHM_XRGB: u32 = 1;
+pub const SHM_ARGB: u32 = 0;
+pub const SHM_XRGB: u32 = 1;
 
 impl Desk {
     pub fn add_obj(&mut self, c: Cid, id: u32, kind: Kind, ver: u32) {
@@ -40,7 +44,7 @@ impl Desk {
         }
     }
 
-    fn remove_obj(&mut self, c: Cid, id: u32) {
+    pub fn remove_obj(&mut self, c: Cid, id: u32) {
         if let Some(cl) = self.clients.get_mut(&c) {
             cl.objs.remove(&id);
         }
@@ -438,6 +442,19 @@ impl Desk {
                 }
             }
             (Kind::Viewporter | Kind::Outputs | Kind::OutputPlace, _) => self.remove_obj(c, obj),
+            (
+                Kind::Windows
+                | Kind::WindowsStopped
+                | Kind::WindowHandle(_)
+                | Kind::OutputSources
+                | Kind::WindowSources
+                | Kind::Source(_)
+                | Kind::Captures
+                | Kind::PointerCapture
+                | Kind::Capture
+                | Kind::Frame(_),
+                _,
+            ) => self.capture_request(c, obj, o.kind, op, &mut a)?,
             (Kind::Activation, 1) => {
                 let id = a.u32();
                 self.add_obj(c, id, Kind::Token, 1);
@@ -632,6 +649,7 @@ impl Desk {
                 if let Some(sf) = self.surface_mut(key(s)) {
                     sf.title = t;
                 }
+                self.window_named(key(s));
                 self.dirty = true;
             }
             (Kind::Toplevel(s), 3) => {
@@ -639,6 +657,7 @@ impl Desk {
                 if let Some(sf) = self.surface_mut(key(s)) {
                     sf.app_id = t;
                 }
+                self.window_named(key(s));
             }
             (Kind::Toplevel(s), 5) => self.begin_move(key(s)),
             (Kind::Toplevel(s), 6) => {
@@ -726,6 +745,10 @@ impl Desk {
             "xdg_activation_v1" => Kind::Activation,
             "wp_viewporter" => Kind::Viewporter,
             "zxdg_output_manager_v1" => Kind::Outputs,
+            "ext_foreign_toplevel_list_v1" => Kind::Windows,
+            "ext_output_image_capture_source_manager_v1" => Kind::OutputSources,
+            "ext_foreign_toplevel_image_capture_source_manager_v1" => Kind::WindowSources,
+            "ext_image_copy_capture_manager_v1" => Kind::Captures,
             _ => Kind::DecoManager,
         };
         self.add_obj(c, id, kind, ver);
@@ -740,6 +763,7 @@ impl Desk {
                     self.send(c, Event::new(id, 1).string("seat0"));
                 }
             }
+            Kind::Windows => self.list_windows(c, id),
             Kind::Output => {
                 let (w, h) = (self.w, self.h);
                 self.send(
@@ -757,6 +781,12 @@ impl Desk {
                 self.send(c, Event::new(id, 1).u32(3).i32(w).i32(h).i32(60_000));
                 if ver >= 2 {
                     self.send(c, Event::new(id, 3).i32(1));
+                }
+                if ver >= 4 {
+                    self.send(c, Event::new(id, 4).string("Screen"));
+                    self.send(c, Event::new(id, 5).string("SegOS"));
+                }
+                if ver >= 2 {
                     self.send(c, Event::new(id, 2));
                 }
             }
@@ -1267,6 +1297,7 @@ impl Desk {
         }
         self.clients.remove(&c);
         self.constraints.retain(|l| l.c != c);
+        self.forget_captures(c);
         if self.selection.is_some_and(|(s, _)| s == c) {
             self.selection_lost();
         }

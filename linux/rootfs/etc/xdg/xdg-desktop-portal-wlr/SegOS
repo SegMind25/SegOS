@@ -1,0 +1,5 @@
+# Programs that share the screen: segshare asks the user what they may see.
+[screencast]
+chooser_type=dmenu
+chooser_cmd=/usr/bin/segshare
+max_fps=30
