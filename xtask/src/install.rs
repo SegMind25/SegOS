@@ -503,11 +503,18 @@ pub fn test(iso: &Path, opts: &Opts) -> Result<(), String> {
 /// the console a handful.
 fn no_serial_port(iso: &Path) -> Result<(), String> {
     let ovmf = crate::firmware_image();
+    let recording = root().join("target/laptop.wav");
+    let _ = std::fs::remove_file(&recording);
+    let audio = format!(
+        "wav,id=snd0,path={},out.frequency=48000",
+        recording.display()
+    );
     let mut m = Machine::start_with(
         &["-M", "pc", "-bios", &ovmf, "-serial", "none"].map(String::from),
         &["-cdrom", &iso.display().to_string()]
             .into_iter()
-            .chain(["-smp", "3", "-vga", "std"])
+            .chain(["-smp", "3", "-vga", "std", "-audiodev", &audio])
+            .chain(["-device", "AC97,audiodev=snd0"])
             .map(String::from)
             .collect::<Vec<_>>(),
     )?;
@@ -523,11 +530,48 @@ fn no_serial_port(iso: &Path) -> Result<(), String> {
                 "xtask: install: without a serial port, from an IDE CD-ROM: the desktop after {} s ({w}x{h}, {colours} colours)",
                 start.elapsed().as_secs()
             );
-            return Ok(());
+            break;
         }
         if start.elapsed() > Duration::from_secs(300) {
             crate::show_screen();
             return Err("no serial port: no desktop within 300 s".into());
+        }
+    }
+    // Its sound card is the older kind: a tone from the terminal, first on
+    // the left, then on the right.
+    std::thread::sleep(Duration::from_secs(3));
+    crate::send_key("meta_l")?;
+    std::thread::sleep(Duration::from_secs(2));
+    crate::type_usb("terminal\n")?;
+    std::thread::sleep(Duration::from_secs(5));
+    crate::type_usb("speaker-test -t sine -f 440 -c 2 -l 1\n")?;
+    let start = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        let played = std::fs::read(&recording).unwrap_or_default();
+        let side = |n: usize| -> Vec<i16> {
+            let frames = played.get(44..).unwrap_or_default().chunks_exact(4);
+            frames
+                .map(|f| i16::from_le_bytes([f[2 * n], f[2 * n + 1]]))
+                .skip_while(|x| x.unsigned_abs() < 300)
+                .take(48000)
+                .collect()
+        };
+        let sides = [side(0), side(1)];
+        if sides.iter().all(|s| s.len() == 48000) {
+            let [l, r] = sides.map(|s| crate::amplitude(&s, 440.0));
+            println!("xtask: install: AC97 sound: 440 Hz at {l:.0} and {r:.0}");
+            // (A gap or a wrong rate would make them weaker.)
+            return if l > 15000.0 && r > 15000.0 {
+                Ok(())
+            } else {
+                Err("AC97 sound: not the tone that was played".into())
+            };
+        }
+        if start.elapsed() > Duration::from_secs(60) {
+            crate::screen_colours()?; // (as it is now)
+            crate::show_screen();
+            return Err(format!("AC97 sound: {} bytes in 60 s", played.len()));
         }
     }
 }

@@ -631,7 +631,8 @@ The demo: Firefox and Chromium run on the Wayland desktop.
    lazy unmounts; single files mounted, binds read-only on their own,
    `mount_setattr` (only "read-only" is enforced; nosuid, nodev and noexec
    are accepted and mean nothing) and `openat2` with its limits.
-3. **Sound** (done): an Intel HD Audio driver (`drivers/hda.rs`:
+3. **Sound** (done): AC97 for older PCs and VirtualBox
+   (`drivers/ac97.rs`) and an Intel HD Audio driver (`drivers/hda.rs`:
    CORB/RIRB, codecs set up for playback, the best microphone or line
    input connected to an ADC, one stream each way with an interrupt per
    5.3 ms) behind Linux's ALSA interface (`sound.rs`: `controlC0`,

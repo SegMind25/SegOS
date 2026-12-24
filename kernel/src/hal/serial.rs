@@ -12,6 +12,9 @@ use core::sync::atomic::{AtomicBool, Ordering::Relaxed};
 const COM1: u16 = 0x3f8;
 /// Whether there is one.
 static PRESENT: AtomicBool = AtomicBool::new(false);
+/// Whether it did not take the last byte (nobody reads at the other end):
+/// what is written then gets lost until it takes one again.
+static STUCK: AtomicBool = AtomicBool::new(false);
 /// How often to look whether it takes the next byte: longer than a byte
 /// takes at the slowest speed.
 const PATIENCE: u32 = 1_000_000;
@@ -59,15 +62,18 @@ impl Serial {
         if !PRESENT.load(Relaxed) {
             return;
         }
-        for _ in 0..PATIENCE {
+        let stuck = STUCK.load(Relaxed);
+        for _ in 0..if stuck { 1 } else { PATIENCE } {
             if self.input(5) & 0x20 != 0 {
                 self.out(0, byte);
+                if stuck {
+                    STUCK.store(false, Relaxed);
+                }
                 return;
             }
             core::hint::spin_loop();
         }
-        // It broke.
-        PRESENT.store(false, Relaxed);
+        STUCK.store(true, Relaxed);
     }
 }
 

@@ -10,10 +10,10 @@
 //! [`RING`] bytes and interrupt after every [`PERIOD`]; `sound.rs` mixes
 //! what programs play into the one and hands out what the other recorded.
 
+use super::audio::{self, Card, Dir, PERIOD, RING};
 use super::msi::Irq;
 use super::pci::{self, Bar};
 use crate::mm::{PAGE_SIZE, frame, paging, phys_to_virt};
-use crate::sync::SpinLock;
 use alloc::vec::Vec;
 use core::ptr::{read_volatile, write_volatile};
 
@@ -47,16 +47,6 @@ const SD_BDPU: u64 = 0x1c;
 
 /// 48 kHz, 16 bits, 2 channels.
 const FORMAT: u16 = 0x0011;
-/// Bytes in a stream's cyclic buffer, and between its interrupts.
-pub const RING: usize = 64 << 10;
-pub const PERIOD: usize = 1024;
-
-/// The two streams; the converters know them by tag, 1 and 2.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Dir {
-    Out = 0,
-    In = 1,
-}
 
 /// A stream descriptor and its cyclic buffer.
 struct Stream {
@@ -67,36 +57,20 @@ struct Stream {
     pages: Vec<u64>,
 }
 
-pub struct Hda {
+struct Hda {
     mmio: u64,
     corb: u64,
     rirb: u64,
     corb_wp: u16,
     rirb_rp: u16,
-    /// Out and In; the latter's descriptor may be missing.
+    /// Out and In (the converters know them by tag, 1 and 2); the latter's descriptor may be missing.
     streams: [Option<Stream>; 2],
     dacs: usize,
     /// The codec whose ADC records, if one does.
     adc: Option<u32>,
-    pub irq: Option<&'static Irq>,
-    pub vendor: u32,
-    pub base: u64,
-}
-
-static HDA: SpinLock<Option<Hda>> = SpinLock::new(None);
-
-pub fn present() -> bool {
-    HDA.lock().is_some()
-}
-
-/// Whether there is a microphone or a line input.
-pub fn records() -> bool {
-    HDA.lock().as_ref().is_some_and(|h| h.adc.is_some())
-}
-
-/// Runs `f` on the controller, if there is one.
-pub fn with<R>(f: impl FnOnce(&mut Hda) -> R) -> Option<R> {
-    HDA.lock().as_mut().map(f)
+    irq: Option<&'static Irq>,
+    vendor: u32,
+    base: u64,
 }
 
 fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
@@ -300,9 +274,23 @@ impl Hda {
         self.verb(cad, adc, 0x2 << 16 | FORMAT as u32);
         true
     }
+}
 
-    /// Starts a stream at the beginning of its cyclic buffer (zeroed).
-    pub fn start(&mut self, dir: Dir) {
+impl Card for Hda {
+    fn name(&self) -> (&'static str, &'static str) {
+        ("HDA Intel", "HDA")
+    }
+    fn base(&self) -> u64 {
+        self.base
+    }
+    fn irq(&self) -> Option<&'static Irq> {
+        self.irq
+    }
+    fn records(&self) -> bool {
+        self.adc.is_some()
+    }
+
+    fn start(&mut self, dir: Dir) {
         let Some(s) = &self.streams[dir as usize] else {
             return;
         };
@@ -330,15 +318,14 @@ impl Hda {
         self.w8(ctl, 1 << 1 | 1 << 2); // run, interrupt on completion
     }
 
-    pub fn stop(&mut self, dir: Dir) {
+    fn stop(&mut self, dir: Dir) {
         if let Some(s) = &self.streams[dir as usize] {
             self.w8(s.sd + SD_CTL, 0);
             self.w8(s.sd + SD_STS, 0x1c);
         }
     }
 
-    /// Acknowledges the streams' interrupts; returns whether there were any.
-    pub fn acknowledge(&mut self) -> bool {
+    fn acknowledge(&mut self) -> bool {
         let mut any = false;
         for s in self.streams.iter().flatten() {
             let sts = self.r8(s.sd + SD_STS) & 0x1c;
@@ -350,15 +337,13 @@ impl Hda {
         any
     }
 
-    /// Where the controller is in a cyclic buffer (bytes).
-    pub fn position(&self, dir: Dir) -> usize {
+    fn position(&mut self, dir: Dir) -> usize {
         let s = &self.streams[dir as usize];
         s.as_ref()
             .map_or(0, |s| self.r32(s.sd + SD_LPIB) as usize % RING)
     }
 
-    /// The pages of a cyclic buffer.
-    pub fn pages(&self, dir: Dir) -> &[u64] {
+    fn pages(&self, dir: Dir) -> &[u64] {
         self.streams[dir as usize]
             .as_ref()
             .map_or(&[], |s| &s.pages)
@@ -467,7 +452,7 @@ pub const PCI: pci::Driver = pci::Driver {
     start: |d| {
         // The first with a usable codec is the sound card; graphics cards
         // have one more, for the sound of their screens.
-        if present() {
+        if audio::present() {
             return Ok(());
         }
         let h = init_controller(d).ok_or("no usable codec")?;
@@ -484,7 +469,7 @@ pub const PCI: pci::Driver = pci::Driver {
                 "no input"
             }
         );
-        *HDA.lock() = Some(h);
+        audio::add(h);
         Ok(())
     },
 };

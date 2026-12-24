@@ -6,7 +6,8 @@ most laptops and VirtualBox (0.1.2 stopped before its first picture there),
 and from CD-ROM drives on IDE controllers. A Hardware page in the installer
 and in Settings, and the command `segos-hardware`, name what is in the
 computer and say what works. Programs can use AVX, AVX2 and AVX-512, and
-Intel's and AMD's processors get their makers' microcode updates.
+Intel's and AMD's processors get their makers' microcode updates. Sound
+works on AC97 cards too, which is what VirtualBox gives a machine.
 
 **Download `segos.iso`**, write it to a USB stick or start it in a virtual
 machine, and choose *Install SegOS* in the launcher to put it on a disk.

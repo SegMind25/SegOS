@@ -1,5 +1,5 @@
 //! Sound: Linux's ALSA interface on the HD Audio controller
-//! (`drivers/hda.rs`), as libasound (and so `aplay`, Firefox, ...) uses
+//! (`drivers/audio.rs`), as libasound (and so `aplay`, Firefox, ...) uses
 //! it: `/dev/snd/controlC0` (card and PCM information, the volume
 //! controls), `/dev/snd/pcmC0D0p` for playback and `pcmC0D0c` for capture,
 //! both interleaved S16_LE, stereo, 48 kHz.
@@ -19,7 +19,7 @@
 //! that programs map; SYNC_PTR does the same without mapping them.
 
 use crate::abi::{Errno, KResult};
-use crate::drivers::hda::{self, Dir, PERIOD, RING};
+use crate::drivers::audio::{self, Dir, PERIOD, RING};
 use crate::fs::{FileType, Inode, new_ino, poll};
 use crate::mm::vm::AddressSpace;
 use crate::mm::{PAGE_SIZE, frame, phys_to_virt};
@@ -288,7 +288,7 @@ impl Ring {
 
     /// Follows the controller; returns how far it went.
     fn follow(&mut self, dir: Dir) -> u64 {
-        let at = hda::with(|h| h.position(dir)).unwrap_or(0) & !(FRAME as usize - 1);
+        let at = audio::with(|h| h.position(dir)).unwrap_or(0) & !(FRAME as usize - 1);
         let bytes = (at + RING - self.at) % RING;
         self.at = at;
         self.clock += bytes as u64 / FRAME;
@@ -300,7 +300,7 @@ impl Ring {
     fn piece(dir: Dir, at: u64, frames: u64) -> (*mut u8, u64) {
         let off = at * FRAME % RING as u64;
         let n = (frames * FRAME).min(PAGE_SIZE - off % PAGE_SIZE);
-        let page = hda::with(|h| h.pages(dir)[(off / PAGE_SIZE) as usize]).unwrap_or(0);
+        let page = audio::with(|h| h.pages(dir)[(off / PAGE_SIZE) as usize]).unwrap_or(0);
         (
             phys_to_virt(page).wrapping_add((off % PAGE_SIZE) as usize),
             n / FRAME,
@@ -313,7 +313,7 @@ impl Ring {
             if !active {
                 return;
             }
-            hda::with(|h| h.start(Dir::Out));
+            audio::with(|h| h.start(Dir::Out));
             self.runs = true;
             self.at = 0;
             self.clock = 0;
@@ -342,7 +342,7 @@ impl Ring {
             }
         }
         if self.clock >= self.mixed && !self.subs.iter().flatten().any(|s| s.runs()) {
-            hda::with(|h| h.stop(Dir::Out));
+            audio::with(|h| h.stop(Dir::Out));
             self.runs = false;
         }
     }
@@ -390,7 +390,7 @@ impl Ring {
     fn record(&mut self) {
         if !self.runs {
             if self.subs.iter().flatten().any(|s| s.state == RUNNING) {
-                hda::with(|h| h.start(Dir::In));
+                audio::with(|h| h.start(Dir::In));
                 self.runs = true;
                 self.at = 0;
                 self.clock = 0;
@@ -418,7 +418,7 @@ impl Ring {
             at += n;
         }
         if !self.subs.iter().flatten().any(|s| s.state == RUNNING) {
-            hda::with(|h| h.stop(Dir::In));
+            audio::with(|h| h.stop(Dir::In));
             self.runs = false;
         }
     }
@@ -446,13 +446,18 @@ impl Ring {
     }
 }
 
+/// The sound card's name and its driver's.
+fn card_name() -> (&'static str, &'static str) {
+    audio::with(|c| c.name()).unwrap_or_default()
+}
+
 /// The mixer thread.
 fn mixer() {
-    let irq = hda::with(|h| h.irq).flatten();
+    let irq = audio::with(|h| h.irq()).flatten();
     loop {
         WORK.wait_until(|| ACTIVE.load(Ordering::Acquire));
         // A period is 5.3 ms; without interrupts, look that often.
-        let mut done = || hda::with(|h| h.acknowledge()).unwrap_or(false);
+        let mut done = || audio::with(|h| h.acknowledge()).unwrap_or(false);
         match irq {
             Some(irq) => {
                 irq.wait(&mut done, 6);
@@ -470,7 +475,7 @@ fn mixer() {
 
 /// Puts `/dev/snd/` into `dev` when there is a sound card.
 pub fn populate(dev: &Arc<dyn Inode>) {
-    if !hda::present() {
+    if !audio::present() {
         return;
     }
     crate::task::spawn_named("sound", mixer);
@@ -480,7 +485,7 @@ pub fn populate(dev: &Arc<dyn Inode>) {
             ("pcmC0D0p", PLAYBACK_MINOR),
             ("timer", TIMER_MINOR),
         ];
-        if hda::records() {
+        if audio::records() {
             nodes.push(("pcmC0D0c", CAPTURE_MINOR));
         }
         for (name, minor) in nodes {
@@ -568,8 +573,9 @@ fn pcm_info(size: usize, dir: Dir, sub: usize) -> Vec<u8> {
     let mut b = vec![0u8; size.max(288)];
     put32(&mut b, 4, sub as u32);
     put32(&mut b, 8, dir as u32);
-    put_str(&mut b, 16, 64, "HDA Generic");
-    put_str(&mut b, 80, 80, "HDA Generic Analog");
+    let (_, short) = card_name();
+    put_str(&mut b, 16, 64, &alloc::format!("{short} Generic"));
+    put_str(&mut b, 80, 80, &alloc::format!("{short} Generic Analog"));
     put_str(&mut b, 160, 32, &alloc::format!("subdevice #{sub}"));
     let free = |r: &Ring| r.subs.iter().filter(|s| s.is_none()).count();
     put32(&mut b, 200, SUBS as u32);
@@ -629,7 +635,7 @@ const PLAYBACK: usize = 0;
 const CAPTURE: usize = 2;
 
 fn elements() -> &'static [Element] {
-    &ELEMENTS[..if hda::records() { 4 } else { 2 }]
+    &ELEMENTS[..if audio::records() { 4 } else { 2 }]
 }
 
 /// What to multiply left and right with, in 65536ths.
@@ -803,12 +809,13 @@ impl Inode for Control {
                 // of libasound's configurations it gets; one for HDA-Intel
                 // would mix a second time.
                 let mut b = vec![0u8; size];
-                let base = hda::with(|h| h.base).unwrap_or(0);
+                let base = audio::with(|h| h.base()).unwrap_or(0);
                 put_str(&mut b, 8, 16, "Intel");
-                put_str(&mut b, 24, 16, "SegOS-HDA");
-                put_str(&mut b, 40, 32, "HDA Intel");
-                put_str(&mut b, 72, 80, &alloc::format!("HDA Intel at {base:#x}"));
-                put_str(&mut b, 168, 80, "HDA Generic");
+                let (name, short) = card_name();
+                put_str(&mut b, 24, 16, &alloc::format!("SegOS-{short}"));
+                put_str(&mut b, 40, 32, name);
+                put_str(&mut b, 72, 80, &alloc::format!("{name} at {base:#x}"));
+                put_str(&mut b, 168, 80, &alloc::format!("{short} Generic"));
                 mm.copy_to(arg, &b)?;
             }
             nr @ 0x10..=0x13 if size >= if nr == 0x10 { 24 } else { 144 } => {
@@ -861,7 +868,7 @@ impl Inode for Control {
                 }
                 let dir = match stream {
                     0 => Dir::Out,
-                    1 if hda::records() => Dir::In,
+                    1 if audio::records() => Dir::In,
                     _ => return Err(Errno::ENOENT),
                 };
                 mm.copy_to(arg, &pcm_info(size, dir, sub))?;
@@ -909,7 +916,9 @@ impl Iv {
     fn read(b: &[u8], i: usize) -> Iv {
         let off = interval_off(i);
         let (mut min, mut max) = (get32(b, off) as u64, get32(b, off + 4) as u64);
-        let flags = get32(b, off + 8);
+        // (Times are not whole numbers of µs: between 5333 and 5334 is one.)
+        let whole = i != PERIOD_TIME && i != BUFFER_TIME;
+        let flags = if whole { get32(b, off + 8) } else { 0 };
         if flags & 1 != 0 {
             min += 1;
         }
@@ -982,7 +991,7 @@ fn refine(b: &mut [u8]) -> KResult<()> {
             PERIOD_SIZE,
             Iv {
                 min: CHUNK,
-                max: 16384,
+                max: MAX_BUFFER / 2,
             },
         ),
         (PERIODS, Iv { min: 2, max: 64 }),

@@ -566,7 +566,7 @@ musl-gcc -static -O2 -o /tmp/t userland/tests/NAME.c && /tmp/t > userland/tests/
 | `kernel/src/fs/` | the VFS with symbolic links, tmpfs, `/dev` devices, pipes, `/proc`, cgroup v2 (`/sys/fs/cgroup`), the initramfs (cpio) unpacker |
 | `kernel/src/vdso.rs`, `vdso.s` | the clocks without a system call: a page of code that every program shares |
 | `kernel/src/tty.rs` | the console terminal: line discipline, termios, job control |
-| `kernel/src/drivers/` | PCI and MSI, virtio (block, network, GPU), Intel network cards, NVMe, AHCI, Intel HD Audio, xHCI with USB hubs, HID keyboards, mice and tablets, mass storage and network cards, UEFI variables, PS/2 keyboard |
+| `kernel/src/drivers/` | PCI and MSI, virtio (block, network, GPU), Intel network cards, NVMe, AHCI, IDE, Intel HD Audio and AC97, xHCI with USB hubs, HID keyboards, mice and tablets, mass storage and network cards, UEFI variables, PS/2 keyboard |
 | `kernel/src/abi.rs` | Linux's error numbers, flags and structure layouts |
 | `kernel/src/task/` | kernel threads, scheduler and context switch, wait queues |
 | `kernel/src/sync.rs` | interrupt-safe spinlock, sleeping mutex |
