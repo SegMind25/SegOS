@@ -5,17 +5,22 @@
 use crate::desk::*;
 use crate::gfx::{Canvas, Rect};
 use crate::icons::Icon;
-use crate::input::{self, BTN_LEFT, Event as InEvent, key};
+use crate::input::{self, BTN_LEFT, BTN_RIGHT, Event as InEvent, key};
+use crate::quick::Act;
 use crate::wire::Event;
 use std::time::Instant;
 
 pub const PANEL: i32 = 46;
 pub const TITLE: i32 = 32;
-const MENU_W: i32 = 620;
-const ITEM_H: i32 = 46;
-pub const MENU_HEAD: i32 = 72;
-pub const MENU_FOOT: i32 = 46;
-const TASK_W: i32 = 210;
+const MENU_W: i32 = 656;
+/// The launcher's programs: so many to a row, so high, so many rows.
+pub const ACROSS: usize = 5;
+const ITEM_H: i32 = 96;
+const MENU_ROWS: i32 = 4;
+pub const MENU_HEAD: i32 = 64;
+pub const MENU_FOOT: i32 = 56;
+const TASK_W: i32 = 200;
+const PIN_W: i32 = 44;
 
 /// The ways out at the launcher's foot.
 pub const LEAVE: [(Icon, &str); 4] = [
@@ -25,6 +30,16 @@ pub const LEAVE: [(Icon, &str); 4] = [
     (Icon::Leave, "Log out"),
 ];
 
+/// What stands left of the clock.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Tray {
+    Battery,
+    Sound,
+    Network,
+    Keys,
+    Notes,
+}
+
 impl Desk {
     /// Reads the launcher's list again if pacman has changed it.
     fn look_for_apps(&mut self) {
@@ -32,13 +47,77 @@ impl Desk {
         if stamp != self.apps_stamp {
             self.apps_stamp = stamp;
             self.apps = crate::apps::load();
+            if let Some(p) = &self.pictures {
+                p.again();
+            }
+            self.dirty = true;
+        }
+    }
+
+    /// Opens or closes the launcher.
+    fn launcher(&mut self, open: bool) {
+        self.menu_open = open;
+        self.menu_find.clear();
+        self.menu_top = 0;
+        self.menu = None;
+        if open {
+            self.close_quick();
+            self.look_for_apps();
+        }
+        self.dirty = true;
+    }
+
+    /// The program window `k` belongs to.
+    pub(crate) fn app_of(&self, k: SKey) -> Option<usize> {
+        crate::apps::of_window(&self.apps, &self.surface(k)?.app_id)
+    }
+
+    /// The program of the `i`th pin.
+    pub(crate) fn pinned(&self, i: usize) -> Option<usize> {
+        let id = self.pins.get(i)?;
+        self.apps.iter().position(|a| a.id == *id)
+    }
+
+    /// The pins on the panel (of those that are installed), and where.
+    pub(crate) fn pin_rects(&self) -> Vec<(usize, Rect)> {
+        let there = (0..self.pins.len()).filter(|&i| self.pinned(i).is_some());
+        // (Room is left for the windows.)
+        let most = ((self.w / 3) / PIN_W).max(1) as usize;
+        there
+            .take(most)
+            .enumerate()
+            .map(|(n, i)| {
+                let x = PANEL + 8 + n as i32 * PIN_W;
+                (i, Rect::new(x, self.h - PANEL + 5, PIN_W - 4, PANEL - 10))
+            })
+            .collect()
+    }
+
+    /// The newest window of a pinned program.
+    pub(crate) fn window_of_pin(&self, i: usize) -> Option<SKey> {
+        let app = self.pinned(i)?;
+        let mut wins = self.wins.iter().rev();
+        wins.find(|w| self.app_of(w.key) == Some(app))
+            .map(|w| w.key)
+    }
+
+    fn click_pin(&mut self, i: usize) {
+        let Some(app) = self.pinned(i) else { return };
+        match self.window_of_pin(i) {
+            Some(k) if self.focus == Some(k) => self.minimize(k),
+            Some(k) => self.focus_window(Some(k)),
+            None => {
+                let cmd = self.apps[app].cmd.clone();
+                self.spawn(&cmd);
+            }
         }
     }
 
     pub(crate) fn task_rects(&self) -> Vec<(usize, Rect)> {
         let mut shown: Vec<usize> = (0..self.wins.len()).collect();
         shown.sort_by_key(|&i| self.wins[i].opened);
-        let left = PANEL + 6;
+        let pins = self.pin_rects().last().map(|(_, r)| r.x + r.w + 10);
+        let left = pins.unwrap_or(PANEL + 6);
         let right = self.update_rect().map_or(self.status_left(), |r| r.x - 6);
         let n = shown.len().max(1) as i32;
         let tw = ((right - left) / n).min(TASK_W);
@@ -61,59 +140,124 @@ impl Desk {
         there.then(|| Rect::new(x, self.h - PANEL + 5, 92, PANEL - 10))
     }
 
-    /// Where the battery and the clock begin.
-    pub(crate) fn status_left(&self) -> i32 {
-        self.w
-            - if self.battery.now().is_some() {
-                192
-            } else {
-                120
-            }
+    /// What stands left of the clock: its icon or words, and where.
+    pub(crate) fn tray(&self) -> Vec<(Tray, i32)> {
+        let now = self.knobs.now();
+        let mut out = Vec::new();
+        let mut x = self.w - 112;
+        let mut put = |t, w| {
+            x -= w;
+            out.push((t, x));
+        };
+        if self.battery.now().is_some() {
+            put(Tray::Battery, 68);
+        }
+        if now.volume.is_some() {
+            put(Tray::Sound, 28);
+        }
+        if now.wifi.is_some() || now.cable {
+            put(Tray::Network, 28);
+        }
+        if self.layouts.len() > 1 {
+            put(Tray::Keys, 34);
+        }
+        if !self.notes.all().is_empty() || self.notes.quiet() {
+            put(Tray::Notes, 28);
+        }
+        out
     }
 
-    /// The launcher's programs that match what was typed in it.
+    /// Where the tray and the clock begin.
+    pub(crate) fn status_left(&self) -> i32 {
+        self.tray().last().map_or(self.w - 112, |t| t.1) - 6
+    }
+
+    /// The launcher's programs that match what was typed in it: those
+    /// whose name begins with it first.
     pub(crate) fn menu_apps(&self) -> Vec<usize> {
-        let find = self.menu_find.to_lowercase();
-        let hit = |s: &str| s.to_lowercase().contains(&find);
-        (0..self.apps.len())
-            .filter(|&i| hit(&self.apps[i].name) || hit(&self.apps[i].comment))
-            .collect()
+        let find = self.menu_find.trim().to_lowercase();
+        let rank = |a: &App| {
+            let name = a.name.to_lowercase();
+            if name.starts_with(&find) {
+                Some(0)
+            } else if name.split([' ', '-']).any(|w| w.starts_with(&find)) {
+                Some(1)
+            } else if name.contains(&find) {
+                Some(2)
+            } else {
+                let has = |s: &str| s.to_lowercase().contains(&find);
+                (has(&a.comment) || has(&a.words)).then_some(3)
+            }
+        };
+        let mut hits: Vec<(i32, usize)> = (0..self.apps.len())
+            .filter_map(|i| Some((rank(&self.apps[i])?, i)))
+            .collect();
+        hits.sort();
+        hits.into_iter().map(|h| h.1).collect()
+    }
+
+    /// How many rows of programs the launcher shows.
+    fn menu_rows(&self) -> usize {
+        let room = (self.h - PANEL - 24 - MENU_HEAD - MENU_FOOT) / ITEM_H;
+        room.clamp(1, MENU_ROWS) as usize
     }
 
     pub(crate) fn menu_rect(&self) -> Rect {
-        let rows = (self.apps.len() as i32 + 1) / 2;
-        let h = MENU_HEAD + ITEM_H * rows + MENU_FOOT + 12;
+        let h = MENU_HEAD + ITEM_H * self.menu_rows() as i32 + MENU_FOOT + 12;
         let w = MENU_W.min(self.w - 12);
-        Rect::new(6, self.h - PANEL - 6 - h, w, h)
+        Rect::new(8, self.h - PANEL - 8 - h, w, h)
     }
 
-    /// The place of the launcher's `i`th entry: two to a row.
-    pub(crate) fn menu_item_rect(&self, i: usize) -> Rect {
+    /// The place of the launcher's `i`th entry, unless it is scrolled away.
+    pub(crate) fn menu_item_rect(&self, i: usize) -> Option<Rect> {
         let m = self.menu_rect();
-        let w = (m.w - 16) / 2;
-        Rect::new(
-            m.x + 8 + (i as i32 % 2) * w,
-            m.y + MENU_HEAD + i as i32 / 2 * ITEM_H,
-            w - 4,
-            ITEM_H - 4,
-        )
+        let w = (m.w - 28) / ACROSS as i32;
+        let row = (i / ACROSS).checked_sub(self.menu_top)?;
+        (row < self.menu_rows()).then(|| {
+            Rect::new(
+                m.x + 10 + (i % ACROSS) as i32 * w,
+                m.y + MENU_HEAD + row as i32 * ITEM_H,
+                w - 4,
+                ITEM_H - 4,
+            )
+        })
     }
 
-    /// The launcher's theme button, then `LEAVE`'s.
+    /// The bar that shows how far the launcher is scrolled.
+    pub(crate) fn menu_bar(&self) -> Option<Rect> {
+        let all = self.menu_apps().len().div_ceil(ACROSS);
+        let rows = self.menu_rows();
+        (all > rows).then(|| {
+            let m = self.menu_rect();
+            let track = rows as i32 * ITEM_H - 8;
+            let h = (track * rows as i32 / all as i32).max(24);
+            let most = (all - rows) as i32;
+            let y = (track - h) * self.menu_top as i32 / most;
+            Rect::new(m.x + m.w - 12, m.y + MENU_HEAD + y, 4, h)
+        })
+    }
+
+    fn menu_scroll(&mut self, by: i32) {
+        let all = self.menu_apps().len().div_ceil(ACROSS);
+        let most = all.saturating_sub(self.menu_rows()) as i32;
+        self.menu_top = (self.menu_top as i32 + by).clamp(0, most) as usize;
+        self.update_hover();
+        self.dirty = true;
+    }
+
+    /// Scrolls so that the chosen entry is seen.
+    fn menu_show(&mut self) {
+        let row = self.menu.unwrap_or(0) / ACROSS;
+        let rows = self.menu_rows();
+        self.menu_top = self.menu_top.clamp((row + 1).saturating_sub(rows), row);
+    }
+
+    /// The launcher's dark mode button, then `LEAVE`'s.
     pub(crate) fn foot_rect(&self, i: usize) -> Rect {
         let m = self.menu_rect();
-        let theme = 150;
-        let w = (m.w - 16 - theme) / LEAVE.len() as i32;
-        let y = m.y + m.h - MENU_FOOT;
-        match i {
-            0 => Rect::new(m.x + 8, y, theme - 4, MENU_FOOT - 10),
-            _ => Rect::new(
-                m.x + 8 + theme + w * (i as i32 - 1),
-                y,
-                w - 4,
-                MENU_FOOT - 10,
-            ),
-        }
+        let n = LEAVE.len() as i32 + 1;
+        let x = m.x + m.w - 12 - (n - i as i32) * 44;
+        Rect::new(x, m.y + m.h - MENU_FOOT + 8, 38, 38)
     }
 
     /// Whether a window has one size only, as dialogs do.
@@ -183,6 +327,15 @@ impl Desk {
             }
             if self.menu_open {
                 self.draw_menu(&mut cv, font.as_mut(), bold.as_mut());
+            }
+            if let (Some(f), Some(b)) = (font.as_mut(), bold.as_mut()) {
+                self.draw_quick(&mut cv, f, b);
+            }
+            if let Some(k) = self.carried.as_ref().and_then(|c| c.icon)
+                && let Some(s) = self.surface(k)
+            {
+                let (x, y) = (self.px as i32 + 8, self.py as i32 + 8);
+                cv.blit(&s.pix, s.w, s.h, s.w, x, y, s.opaque);
             }
         }
         self.font = font;
@@ -479,32 +632,14 @@ impl Desk {
     /// The keys for the volume and the screen's light; false for others.
     fn media_key(&mut self, code: u16) -> bool {
         match code {
-            key::MUTE => self.spawn("amixer -q sset Master toggle"),
-            key::QUIETER => self.spawn("amixer -q sset Master 5%-"),
-            key::LOUDER => self.spawn("amixer -q sset Master 5%+ unmute"),
-            key::DARKER | key::BRIGHTER => {
-                if let Err(e) = crate::battery::light(code == key::BRIGHTER) {
-                    eprintln!("segdesk: the screen's light: {e}");
-                }
-            }
+            key::MUTE => self.step(Act::Mute, 0.0),
+            key::QUIETER => self.step(Act::Volume, -0.05),
+            key::LOUDER => self.step(Act::Volume, 0.05),
+            key::DARKER => self.step(Act::Light, -0.05),
+            key::BRIGHTER => self.step(Act::Light, 0.05),
             _ => return false,
         }
         true
-    }
-
-    /// Writes a picture of the screen to the user's Pictures.
-    fn screenshot(&self) {
-        let home = std::env::var("HOME").unwrap_or("/root".into());
-        let dir = format!("{home}/Pictures");
-        let secs = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_secs());
-        let file = format!("{dir}/Screenshot-{secs}.png");
-        let png = crate::png::encode(self.w as u32, self.h as u32, &self.frame);
-        match std::fs::create_dir_all(&dir).and_then(|_| std::fs::write(&file, png)) {
-            Ok(()) => println!("segdesk: {file}"),
-            Err(e) => eprintln!("segdesk: {file}: {e}"),
-        }
     }
 
     /// The size of a maximized window's contents.
@@ -584,7 +719,7 @@ impl Desk {
     }
 
     /// What the button in the title bar, and a double click on it, do.
-    fn maximize_or_not(&mut self, k: SKey) {
+    pub(crate) fn maximize_or_not(&mut self, k: SKey) {
         let is = self.win_index(k).and_then(|i| self.wins[i].snap);
         self.maximize(k, is != Some(Snap::Full));
     }
@@ -645,7 +780,7 @@ impl Desk {
                         .u32(m.depressed())
                         .u32(0)
                         .u32(m.locked())
-                        .u32(0),
+                        .u32(crate::layout::now().group()),
                 );
             }
             self.reconfigure(n);
@@ -687,7 +822,7 @@ impl Desk {
         None
     }
 
-    fn window_at(&self, x: i32, y: i32) -> Option<usize> {
+    pub(crate) fn window_at(&self, x: i32, y: i32) -> Option<usize> {
         (0..self.wins.len()).rev().find(|&i| {
             let w = &self.wins[i];
             if w.minimized {
@@ -707,7 +842,7 @@ impl Desk {
         let new = target.map(|t| t.0);
         if new != self.ptr_focus {
             // Another window, another pointer: until it says which.
-            self.held = 0;
+            self.pressed = 0;
             self.pointer = Pointer::Shape(1);
             self.cursor_changed = true;
             let serial = self.next_serial();
@@ -759,9 +894,13 @@ impl Desk {
     fn update_hover(&mut self) {
         let (x, y) = (self.px as i32, self.py as i32);
         let mut h = Hover::Nothing;
-        if self.menu_open && self.menu_rect().contains(x, y) {
+        if let Some(q) = self.quick_hover(x, y) {
+            h = q;
+        } else if self.choices.is_some() {
+        } else if self.menu_open && self.menu_rect().contains(x, y) {
+            let on = |i: usize| self.menu_item_rect(i).is_some_and(|r| r.contains(x, y));
             h = (0..self.menu_apps().len())
-                .find(|&i| self.menu_item_rect(i).contains(x, y))
+                .find(|&i| on(i))
                 .map_or(Hover::Nothing, Hover::MenuItem);
             if let Some(i) = (0..=LEAVE.len()).find(|&i| self.foot_rect(i).contains(x, y)) {
                 h = Hover::MenuFoot(i);
@@ -769,6 +908,10 @@ impl Desk {
         } else if y >= self.h - self.panel() {
             if x < PANEL {
                 h = Hover::Launcher;
+            } else if let Some((i, _)) =
+                self.pin_rects().into_iter().find(|(_, r)| r.contains(x, y))
+            {
+                h = Hover::Pin(i);
             } else if let Some((wi, _)) = self
                 .task_rects()
                 .into_iter()
@@ -777,7 +920,7 @@ impl Desk {
                 h = Hover::Task(wi);
             } else if self.update_rect().is_some_and(|r| r.contains(x, y)) {
                 h = Hover::Update;
-            } else if x > self.w - 120 {
+            } else if x > self.status_left() {
                 h = Hover::Clock;
             }
         } else if let Some(i) = self.window_at(x, y)
@@ -900,6 +1043,17 @@ impl Desk {
         if self.lock.is_some() {
             return;
         }
+        if self.sliding.is_some() {
+            return self.slide();
+        }
+        if self.cutting.is_some() {
+            self.pointer_target(None);
+            self.dirty = true;
+            return;
+        }
+        if self.carried.is_some() {
+            return self.carry_on();
+        }
         if let Some(d) = self.drag {
             if d.edges != 0 {
                 self.resize_drag();
@@ -922,7 +1076,7 @@ impl Desk {
                 (self.px, self.py) = was;
             }
         }
-        if self.held > 0
+        if self.pressed > 0
             && let Some(k) = self.ptr_focus
             && let Some((ox, oy)) = self.origin(k)
         {
@@ -931,20 +1085,30 @@ impl Desk {
             return self.pointer_target(Some((k, at.0, at.1)));
         }
         self.update_hover();
+        self.pointer_target(self.under_pointer());
+    }
+
+    /// The surface under the pointer that gets its events: none where
+    /// something of the shell is.
+    pub(crate) fn under_pointer(&self) -> Option<(SKey, f64, f64)> {
         let (x, y) = (self.px as i32, self.py as i32);
-        let over_shell =
-            y >= self.h - self.panel() || self.menu_open && self.menu_rect().contains(x, y);
-        let target = if over_shell {
-            None
-        } else {
-            self.surface_at(x, y)
-        };
+        if y >= self.h - self.panel()
+            || self.menu_open && self.menu_rect().contains(x, y)
+            || self.over_quick(x, y)
+        {
+            return None;
+        }
         // Only the content area: the title bar belongs to the shell.
-        let target = target.filter(|&(k, sx, sy)| {
+        self.surface_at(x, y).filter(|&(k, sx, sy)| {
             self.surface(k)
                 .is_some_and(|s| Rect::new(0, 0, s.w, s.h).contains(sx as i32, sy as i32))
-        });
-        self.pointer_target(target);
+        })
+    }
+
+    /// The window the pointer was over is told that it left.
+    pub(crate) fn leave_pointer(&mut self) {
+        self.pressed = 0;
+        self.pointer_target(None);
     }
 
     pub fn pointer_button(&mut self, button: u16, down: bool) {
@@ -958,6 +1122,11 @@ impl Desk {
             }
             return;
         }
+        if !down && self.carried.is_some() {
+            self.drop_carried();
+            self.pointer_motion(0.0, 0.0);
+            return;
+        }
         if !down && self.drag.is_some() && button == BTN_LEFT {
             let d = self.drag.take();
             if d.is_some_and(|d| d.moved) {
@@ -969,25 +1138,23 @@ impl Desk {
             }
             // (The window's program saw the button go down, if it asked for
             // this: the pointer comes to it anew.)
-            self.held = 0;
+            self.pressed = 0;
             self.pointer_target(None);
             self.pointer_motion(0.0, 0.0);
             return;
         }
-        if self.held > 0 {
+        if self.pressed > 0 {
             return self.client_button(button, down);
         }
         // The shell first: menu, panel, title bars.
+        if self.quick_button(button, down) || down && button == BTN_RIGHT && self.right_click() {
+            return;
+        }
         if self.menu_open {
             if down && button == BTN_LEFT {
                 match self.hover {
                     Hover::MenuItem(i) => self.menu_start(i),
-                    Hover::MenuFoot(0) => {
-                        let t = crate::theme::next(self.theme);
-                        let _ = crate::theme::save(t);
-                        self.theme_stamp = crate::theme::stamp();
-                        self.set_theme(t);
-                    }
+                    Hover::MenuFoot(0) => self.other_mode(),
                     Hover::MenuFoot(1) => {
                         self.menu_open = false;
                         self.sleep();
@@ -1014,11 +1181,14 @@ impl Desk {
             if down && button == BTN_LEFT {
                 match self.hover {
                     Hover::Launcher => {
-                        self.menu_open = true;
-                        self.look_for_apps();
-                        self.menu = None;
-                        self.menu_find.clear();
+                        self.launcher(true);
                     }
+                    Hover::Pin(i) => self.click_pin(i),
+                    Hover::Clock => {
+                        self.quick = true;
+                        self.knobs.go(crate::knobs::Do::Look);
+                    }
+                    Hover::Update => self.spawn(crate::news::UPDATE),
                     Hover::Task(i) => {
                         let k = self.wins[i].key;
                         if self.focus == Some(k) && !self.wins[i].minimized {
@@ -1094,8 +1264,8 @@ impl Desk {
     /// A button for the client under the pointer.
     fn client_button(&mut self, button: u16, down: bool) {
         if let Some(t) = self.ptr_focus {
-            let was = self.held;
-            self.held = if down { was + 1 } else { was.saturating_sub(1) };
+            let was = self.pressed;
+            self.pressed = if down { was + 1 } else { was.saturating_sub(1) };
             let serial = self.next_serial();
             let time = self.now_ms();
             let ptrs = self
@@ -1114,7 +1284,7 @@ impl Desk {
                 );
                 self.pointer_frame(t.c, p);
             }
-            if was > 0 && self.held == 0 {
+            if was > 0 && self.pressed == 0 {
                 // Now it is where it is.
                 self.pointer_motion(0.0, 0.0);
             }
@@ -1124,6 +1294,14 @@ impl Desk {
     pub fn pointer_wheel(&mut self, v: i32) {
         if self.lock.is_some() {
             return;
+        }
+        if self.menu_open && self.choices.is_none() {
+            return self.menu_scroll(-v);
+        }
+        // Over the panel's tray it turns the volume.
+        if self.hover == Hover::Clock || self.hover == Hover::Quick(Act::Volume) {
+            let by = 0.05 * v.signum() as f32;
+            return self.step(Act::Volume, by);
         }
         if let Some(t) = self.ptr_focus {
             let time = self.now_ms();
@@ -1152,7 +1330,7 @@ impl Desk {
         self.dirty = true;
     }
 
-    fn close(&mut self, k: SKey) {
+    pub(crate) fn close(&mut self, k: SKey) {
         if let Some(t) = self.surface(k).map(|s| s.toplevel) {
             self.send(k.c, Event::new(t, 1));
         }
@@ -1187,16 +1365,35 @@ impl Desk {
             if code == key::L && m.logo && self.lock_session() {
                 return;
             }
+            if code == key::ESC && self.escape() {
+                return;
+            }
+            if code == key::PRINT {
+                // All, a part, or the window.
+                let front = self.focus.and_then(|k| self.win_index(k));
+                if m.shift {
+                    self.cutting = Some(None);
+                    self.dirty = true;
+                } else if let (true, Some(i)) = (m.alt, front) {
+                    let (w, bar) = (&self.wins[i], self.title_rects(i));
+                    let g = self.surface(w.key).map_or(Rect::default(), |s| s.geo());
+                    let r = Rect::new(w.x, w.y, g.w, g.h);
+                    self.save_picture(bar.map_or(r, |b| r.union(&b.0)));
+                } else {
+                    self.save_picture(Rect::new(0, 0, self.w, self.h));
+                }
+                return;
+            }
             if self.menu_open {
                 let n = self.menu_apps().len().max(1);
                 let at = self.menu;
                 let go = |by: usize| Some(at.map_or(0, |i| (i + by) % n));
                 match code {
-                    key::ESC => self.menu_open = false,
+                    key::ESC => self.launcher(false),
                     key::RIGHT | key::TAB => self.menu = go(1),
                     key::LEFT => self.menu = go(n - 1),
-                    key::DOWN => self.menu = go(2.min(n)),
-                    key::UP => self.menu = go(n.saturating_sub(2)),
+                    key::DOWN => self.menu = go(ACROSS.min(n)),
+                    key::UP => self.menu = go(n - ACROSS % n),
                     key::ENTER => self.menu_start(self.menu.unwrap_or(0)),
                     key::BACKSPACE => {
                         self.menu_find.pop();
@@ -1204,14 +1401,13 @@ impl Desk {
                     }
                     _ => {
                         let mods = m.depressed() | m.locked();
-                        if let [c @ 0x20..0x7f] =
-                            crate::segterm::key_bytes(code as u32, mods, false)[..]
-                        {
-                            self.menu_find.push(c as char);
+                        if let Some(c) = crate::segterm::key_char(code as u32, mods) {
+                            self.menu_find.push(c);
                             self.menu = Some(0);
                         }
                     }
                 }
+                self.menu_show();
                 self.dirty = true;
                 return;
             }
@@ -1220,10 +1416,6 @@ impl Desk {
                     let k = self.wins[0].key;
                     self.focus_window(Some(k));
                 }
-                return;
-            }
-            if code == key::PRINT {
-                self.screenshot();
                 return;
             }
             if m.logo {
@@ -1242,6 +1434,19 @@ impl Desk {
                     }
                     (key::E, _) => {
                         self.spawn("segfiles");
+                        true
+                    }
+                    (key::V, _) => {
+                        self.texts = !self.texts;
+                        self.quick = false;
+                        true
+                    }
+                    (key::SPACE, _) => {
+                        self.next_layout();
+                        true
+                    }
+                    (key::S, _) => {
+                        self.cutting = Some(None);
                         true
                     }
                     (key::T, _) => {
@@ -1266,11 +1471,8 @@ impl Desk {
         } else if (code == key::LEFTMETA || code == key::RIGHTMETA) && self.logo_alone {
             // The logo key alone opens the launcher, its first entry
             // chosen for Enter.
-            self.menu_open = !self.menu_open;
-            self.look_for_apps();
+            self.launcher(!self.menu_open);
             self.menu = Some(0);
-            self.menu_find.clear();
-            self.dirty = true;
         }
         if down {
             self.keys_down.push(code as u32);
@@ -1303,10 +1505,20 @@ impl Desk {
                         .u32(m.depressed())
                         .u32(0)
                         .u32(m.locked())
-                        .u32(0),
+                        .u32(crate::layout::now().group()),
                 );
             }
         }
+    }
+
+    /// Closes what is open over the windows; false if nothing is.
+    fn escape(&mut self) -> bool {
+        let some = self.choices.is_some() || self.quick || self.texts;
+        let some = self.cutting.take().is_some() || some;
+        if some {
+            self.close_quick();
+        }
+        some
     }
 
     /// Starts the launcher's `i`th program shown.
@@ -1329,7 +1541,7 @@ impl Desk {
 
     /// Covers the session until its user's password is typed. A user
     /// without one (the live disc's root) has no lock.
-    fn lock_session(&mut self) -> bool {
+    pub(crate) fn lock_session(&mut self) -> bool {
         let Some(l) = crate::lock::Lock::session() else {
             return false;
         };
@@ -1338,6 +1550,8 @@ impl Desk {
         self.dismiss_popups();
         self.keys_down.clear();
         self.menu_open = false;
+        self.close_quick();
+        self.cutting = None;
         self.drag = None;
         println!("segdesk: locked");
         self.lock = Some(l);

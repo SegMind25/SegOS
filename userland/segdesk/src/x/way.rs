@@ -1460,7 +1460,13 @@ impl Server {
     fn keyboard_event(&mut self, op: u16, a: &mut Args) {
         let Some(way) = &mut self.way else { return };
         match op {
-            0 if !way.wl.fds.is_empty() => sys::close_fd(way.wl.fds.remove(0)),
+            0 if !way.wl.fds.is_empty() => {
+                let was = crate::layout::now().id;
+                crate::layout::from_keymap(way.wl.fds.remove(0));
+                if crate::layout::now().id != was {
+                    self.tell_new_keys();
+                }
+            }
             1 => {
                 let (serial, surface) = (a.u32(), a.u32());
                 way.serial = serial;

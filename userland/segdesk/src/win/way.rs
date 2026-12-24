@@ -308,7 +308,7 @@ fn keyboard(g: &mut Gui, op: u16, a: &mut Args) {
     let raw = match op {
         0 => {
             if !c.wl.fds.is_empty() {
-                sys::close_fd(c.wl.fds.remove(0));
+                crate::layout::from_keymap(c.wl.fds.remove(0));
             }
             return;
         }

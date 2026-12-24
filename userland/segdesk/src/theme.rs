@@ -2,9 +2,12 @@
 //! (the default) is retro 16-bit pixel art; the others take their
 //! colours from well-known Linux desktops. The choice is kept in
 //! `/etc/segdesk/theme`, which segdesk watches, so `segos-theme NAME`
-//! or the launcher's theme button changes the running desktop.
+//! or the settings change the running desktop. Each has a dark and a light
+//! side, chosen in `mode` next to it, and programs are told which it is.
 
 use crate::gfx::{lerp, rgb};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 
 pub const FILE: &str = "/etc/segdesk/theme";
 
@@ -13,6 +16,8 @@ pub struct Theme {
     pub name: &'static str,
     /// Hard edges, bevels and the bitmap font.
     pub pixel: bool,
+    /// Its light side: dark words on bright things.
+    pub light: bool,
     /// Corner radius of windows and the menu.
     pub radius: i32,
     pub accent: u32,
@@ -27,6 +32,8 @@ pub struct Theme {
     pub title_text: u32,
     pub title_text_idle: u32,
     pub menu: u32,
+    /// Behind the chosen entry of a list.
+    pub select: u32,
     /// Behind a window's content until it draws.
     pub content: u32,
     pub close: u32,
@@ -45,8 +52,54 @@ impl Theme {
             0xff_ff_ff
         }
     }
+
+    /// The light side of a dark theme: its accent, its shapes, and bright
+    /// greys with a breath of the accent.
+    fn lit(&self) -> Theme {
+        let near = |white: u32, k: u32| lerp(white, self.accent, k) & 0xff_ff_ff;
+        let base = Theme {
+            light: true,
+            ..*self
+        };
+        if self.pixel {
+            return Theme {
+                accent: P_BLUE,
+                panel: 0xc3_d2_dd,
+                text: P_INK,
+                dim: 0x4a_5c_76,
+                title: (P_SKY, 0x7c_c4_fa),
+                title_idle: (0xb4_c4_d0, 0xc8_d5_de),
+                title_text: P_INK,
+                title_text_idle: 0x4a_5c_76,
+                menu: 0xdc_e5_ec,
+                select: 0x9c_d0_f8,
+                content: P_WHITE,
+                ..base
+            };
+        }
+        Theme {
+            panel: near(0xf3_f4_f6, 10),
+            text: 0x1e_21_27,
+            dim: 0x5c_62_6c,
+            title: (near(0xeb_ed_f0, 14), near(0xe2_e4_e8, 14)),
+            title_idle: (0xf4_f5_f6, 0xee_ef_f1),
+            title_text: 0x1e_21_27,
+            title_text_idle: 0x80_86_90,
+            menu: near(0xf6_f7_f9, 8),
+            select: near(0xff_ff_ff, 80),
+            content: 0xff_ff_ff,
+            ..base
+        }
+    }
+
+    /// A little of the text's colour, over what is there: bright on dark
+    /// things, dark on bright ones.
+    pub fn veil(&self, alpha: u8) -> u32 {
+        crate::gfx::rgba(self.text, alpha)
+    }
 }
 
+#[derive(Clone, Copy)]
 pub enum Wall {
     /// A diagonal gradient with two soft glows and, optionally, a faint
     /// ribbon of light.
@@ -83,6 +136,7 @@ pub static THEMES: [Theme; 7] = [
         id: "pixel",
         name: "Pixel",
         pixel: true,
+        light: false,
         radius: 0,
         accent: P_SKY,
         panel: P_DUSK,
@@ -94,6 +148,7 @@ pub static THEMES: [Theme; 7] = [
         title_text: P_WHITE,
         title_text_idle: P_SILVER,
         menu: P_DUSK,
+        select: P_BLUE,
         content: P_INK,
         close: P_RED,
         icons: [P_ORANGE, P_GREEN, P_BLUE, P_RED, P_PLUM, P_TEAL],
@@ -103,6 +158,7 @@ pub static THEMES: [Theme; 7] = [
         id: "segos",
         name: "SegOS",
         pixel: false,
+        light: false,
         radius: 9,
         accent: 0x3d_ae_e9,
         panel: 0x1b_1e_24,
@@ -114,6 +170,7 @@ pub static THEMES: [Theme; 7] = [
         title_text: 0xe8_ea_ee,
         title_text_idle: 0x9a_a0_a8,
         menu: 0x23_27_2f,
+        select: 0x2f_34_3f,
         content: 0x20_23_29,
         close: 0xe8_4a_5f,
         icons: [
@@ -133,6 +190,7 @@ pub static THEMES: [Theme; 7] = [
         id: "ubuntu",
         name: "Ubuntu",
         pixel: false,
+        light: false,
         radius: 12,
         accent: 0xe9_54_20,
         panel: 0x1d_1d_1d,
@@ -144,6 +202,7 @@ pub static THEMES: [Theme; 7] = [
         title_text: 0xf7_f7_f7,
         title_text_idle: 0x9a_9a_9a,
         menu: 0x2c_2c_2c,
+        select: 0x36_36_36,
         content: 0x24_24_24,
         close: 0xe9_54_20,
         icons: [
@@ -163,6 +222,7 @@ pub static THEMES: [Theme; 7] = [
         id: "fedora",
         name: "Fedora",
         pixel: false,
+        light: false,
         radius: 12,
         accent: 0x35_84_e4,
         panel: 0x1e_1e_1e,
@@ -174,6 +234,7 @@ pub static THEMES: [Theme; 7] = [
         title_text: 0xff_ff_ff,
         title_text_idle: 0x91_91_91,
         menu: 0x2a_2a_2a,
+        select: 0x30_30_30,
         content: 0x24_24_24,
         close: 0xe0_1b_24,
         icons: [
@@ -193,6 +254,7 @@ pub static THEMES: [Theme; 7] = [
         id: "mint",
         name: "Mint",
         pixel: false,
+        light: false,
         radius: 6,
         accent: 0x35_a8_54,
         panel: 0x2f_2f_2f,
@@ -204,6 +266,7 @@ pub static THEMES: [Theme; 7] = [
         title_text: 0xf2_f2_f2,
         title_text_idle: 0x96_96_96,
         menu: 0x33_33_33,
+        select: 0x3a_3a_3a,
         content: 0x2a_2a_2a,
         close: 0xe8_4a_4a,
         icons: [
@@ -223,6 +286,7 @@ pub static THEMES: [Theme; 7] = [
         id: "arch",
         name: "Arch",
         pixel: false,
+        light: false,
         radius: 4,
         accent: 0x17_93_d1,
         panel: 0x0f_14_18,
@@ -234,6 +298,7 @@ pub static THEMES: [Theme; 7] = [
         title_text: 0xe6_ee_f2,
         title_text_idle: 0x7a_8a_96,
         menu: 0x16_1b_21,
+        select: 0x22_28_2f,
         content: 0x12_16_1b,
         close: 0xd6_3c_3c,
         icons: [
@@ -253,6 +318,7 @@ pub static THEMES: [Theme; 7] = [
         id: "debian",
         name: "Debian",
         pixel: false,
+        light: false,
         radius: 8,
         accent: 0xd7_0a_53,
         panel: 0x20_20_20,
@@ -264,6 +330,7 @@ pub static THEMES: [Theme; 7] = [
         title_text: 0xf5_f5_f5,
         title_text_idle: 0x95_95_95,
         menu: 0x2b_2b_2b,
+        select: 0x34_34_34,
         content: 0x25_25_25,
         close: 0xd7_0a_53,
         icons: [
@@ -281,79 +348,159 @@ pub static THEMES: [Theme; 7] = [
     },
 ];
 
-pub fn by_id(id: &str) -> Option<&'static Theme> {
-    THEMES.iter().find(|t| t.id.eq_ignore_ascii_case(id.trim()))
+/// All of them, dark or light.
+pub fn all(light: bool) -> &'static [Theme; 7] {
+    static LIGHT: OnceLock<[Theme; 7]> = OnceLock::new();
+    if light {
+        LIGHT.get_or_init(|| std::array::from_fn(|i| THEMES[i].lit()))
+    } else {
+        &THEMES
+    }
 }
 
-/// The user's own choice, which wins over the system's in [`FILE`].
-fn own_file() -> Option<std::path::PathBuf> {
+pub fn by_id(id: &str, light: bool) -> Option<&'static Theme> {
+    let mut all = all(light).iter();
+    all.find(|t| t.id.eq_ignore_ascii_case(id.trim()))
+}
+
+/// The user's own file of this name, which wins over the system's.
+fn own(name: &str) -> Option<PathBuf> {
     let home = std::env::var_os("HOME")?;
-    Some(std::path::Path::new(&home).join(".config/segdesk/theme"))
+    Some(Path::new(&home).join(".config/segdesk").join(name))
 }
 
-/// The saved choice, or Pixel.
-pub fn saved() -> &'static Theme {
-    std::env::var("SEGDESK_THEME")
-        .ok()
-        .or_else(|| std::fs::read_to_string(own_file()?).ok())
-        .or_else(|| std::fs::read_to_string(FILE).ok())
-        .and_then(|s| by_id(&s))
-        .unwrap_or(&THEMES[0])
+fn system(name: &str) -> PathBuf {
+    Path::new(FILE).with_file_name(name)
 }
 
-/// Saves the choice: root's is the system's, a user's their own.
-pub fn save(t: &Theme) -> std::io::Result<()> {
-    let own = own_file().filter(|_| segauth::caller() != 0);
-    let file = own.unwrap_or_else(|| FILE.into());
+fn read(name: &str) -> Option<String> {
+    let own = own(name).and_then(|f| std::fs::read_to_string(f).ok());
+    own.or_else(|| std::fs::read_to_string(system(name)).ok())
+}
+
+/// Saves a choice: root's is the system's, a user's their own.
+fn write(name: &str, text: &str) -> std::io::Result<()> {
+    let own = own(name).filter(|_| segauth::caller() != 0);
+    let file = own.unwrap_or_else(|| system(name));
     if let Some(dir) = file.parent() {
         std::fs::create_dir_all(dir)?;
     }
-    std::fs::write(file, format!("{}\n", t.id))
+    std::fs::write(file, format!("{text}\n"))
+}
+
+/// The saved choice, or Pixel; dark, unless light was chosen.
+pub fn saved() -> &'static Theme {
+    let light = read("mode").is_some_and(|m| m.trim() == "light");
+    std::env::var("SEGDESK_THEME")
+        .ok()
+        .or_else(|| read("theme"))
+        .and_then(|s| by_id(&s, light))
+        .unwrap_or(&all(light)[0])
+}
+
+pub fn save(t: &Theme) -> std::io::Result<()> {
+    write("theme", t.id)
+}
+
+pub fn save_light(light: bool) -> std::io::Result<()> {
+    write("mode", if light { "light" } else { "dark" })
+}
+
+/// Tells programs that are not SegOS's own whether it is light or dark:
+/// GTK's by their settings, and with these all that ask the desktop's
+/// portal (browsers, Electron's and Qt's).
+pub fn tell(t: &Theme) {
+    let Some(home) = std::env::var_os("HOME") else {
+        return;
+    };
+    let dark = !t.light;
+    for version in ["gtk-3.0", "gtk-4.0"] {
+        let dir = Path::new(&home).join(".config").join(version);
+        let file = dir.join("settings.ini");
+        let was = std::fs::read_to_string(&file).unwrap_or_default();
+        let now = with_dark(&was, dark);
+        if now != was && std::fs::create_dir_all(&dir).is_ok() {
+            let _ = std::fs::write(&file, now);
+        }
+    }
+    let (scheme, gtk) = if dark {
+        ("prefer-dark", "Adwaita-dark")
+    } else {
+        ("prefer-light", "Adwaita")
+    };
+    for (key, value) in [("color-scheme", scheme), ("gtk-theme", gtk)] {
+        let _ = std::process::Command::new("gsettings")
+            .args(["set", "org.gnome.desktop.interface", key, value])
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
+}
+
+/// GTK's settings with only this one changed.
+fn with_dark(was: &str, dark: bool) -> String {
+    const KEY: &str = "gtk-application-prefer-dark-theme";
+    let line = format!("{KEY}={}", dark as u8);
+    let mut out: Vec<&str> = was
+        .lines()
+        .filter(|l| !l.trim_start().starts_with(KEY))
+        .collect();
+    match out.iter().position(|l| l.trim() == "[Settings]") {
+        Some(i) => out.insert(i + 1, &line),
+        None => out.extend(["[Settings]", &line]),
+    }
+    out.join("\n") + "\n"
 }
 
 /// Minutes the local time is ahead of UTC.
 pub fn offset() -> i64 {
-    let own = own_file().map(|f| f.with_file_name("timezone"));
-    [own, Some("/etc/segdesk/timezone".into())]
-        .into_iter()
-        .flatten()
-        .find_map(|f| std::fs::read_to_string(f).ok()?.trim().parse().ok())
-        .unwrap_or(0)
+    let at = |f: PathBuf| std::fs::read_to_string(f).ok()?.trim().parse().ok();
+    let own = own("timezone").and_then(at);
+    own.or_else(|| at(system("timezone"))).unwrap_or(0)
 }
 
 pub fn save_offset(minutes: i64) -> std::io::Result<()> {
-    let own = own_file().filter(|_| segauth::caller() != 0);
-    let file = own
-        .unwrap_or_else(|| FILE.into())
-        .with_file_name("timezone");
-    if let Some(dir) = file.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    std::fs::write(file, format!("{minutes}\n"))
+    write("timezone", &minutes.to_string())
 }
 
 /// The theme after `t`, for the launcher's button.
 pub fn next(t: &Theme) -> &'static Theme {
     let i = THEMES.iter().position(|x| x.id == t.id).unwrap_or(0);
-    &THEMES[(i + 1) % THEMES.len()]
+    &all(t.light)[(i + 1) % THEMES.len()]
 }
 
 /// When the saved choices (the user's, the system's) last changed.
-pub type Stamp = [Option<std::time::SystemTime>; 2];
+pub type Stamp = [Option<std::time::SystemTime>; 4];
 
 pub fn stamp() -> Stamp {
-    [own_file(), Some(FILE.into())].map(|f| std::fs::metadata(f?).ok()?.modified().ok())
+    [
+        own("theme"),
+        own("mode"),
+        Some(system("theme")),
+        Some(system("mode")),
+    ]
+    .map(|f| std::fs::metadata(f?).ok()?.modified().ok())
 }
 
 pub fn wallpaper(t: &Theme, w: i32, h: i32) -> Vec<u32> {
-    match &t.wall {
+    match t.wall {
         Wall::Glow {
             from,
             to,
-            glows,
+            mut glows,
             ribbon,
-        } => glow(w, h, *from, *to, glows, *ribbon),
-        Wall::Pixel => pixel_scene(w, h),
+        } => {
+            if !t.light {
+                return glow(w, h, from, to, &glows, ribbon);
+            }
+            // By day: the same lights in a bright sky.
+            for g in &mut glows {
+                g.3 = lerp(g.3, 0xff_ff_ff, 90) & 0xff_ff_ff;
+                g.4 *= 0.9;
+            }
+            let sky = |k| lerp(0xf4_f6_fa, t.accent, k) & 0xff_ff_ff;
+            glow(w, h, sky(24), sky(70), &glows, ribbon)
+        }
+        Wall::Pixel => pixel_scene(w, h, t.light),
     }
 }
 
@@ -437,15 +584,30 @@ fn ridge(x: f32, seed: f32, size: f32) -> f32 {
 
 /// Draws the pixel-art scene at a quarter of the screen's size, then
 /// scales it up by whole pixels.
-pub fn pixel_scene(w: i32, h: i32) -> Vec<u32> {
+pub fn pixel_scene(w: i32, h: i32, day: bool) -> Vec<u32> {
     const K: i32 = 4;
     let (lw, lh) = ((w + K - 1) / K, (h + K - 1) / K);
     let mut s = vec![P_INK; (lw * lh).max(0) as usize];
     let horizon = lh * 60 / 100;
-    let sky = [P_INK, P_NAVY, P_PLUM, P_RED, P_ORANGE, P_YELLOW];
+    let sky = if day {
+        [P_BLUE, P_SKY, P_SKY, P_CYAN, P_CYAN, P_WHITE]
+    } else {
+        [P_INK, P_NAVY, P_PLUM, P_RED, P_ORANGE, P_YELLOW]
+    };
+    let water = if day {
+        [P_CYAN, P_SKY, P_SKY, P_BLUE]
+    } else {
+        [P_RED, P_PLUM, P_NAVY, P_INK]
+    };
+    // The sun's edge; clouds from below; the light on the near bank's foot.
+    let (rim, under, foot) = if day {
+        (P_WHITE, P_SILVER, P_TEAL)
+    } else {
+        (P_ORANGE, P_ORANGE, P_INK)
+    };
     let (sun_x, sun_y, sun_r) = (
         lw as f32 * 0.68,
-        horizon as f32 - lh as f32 * 0.19,
+        horizon as f32 - lh as f32 * if day { 0.38 } else { 0.19 },
         lh as f32 * 0.14,
     );
     for y in 0..lh {
@@ -456,7 +618,7 @@ pub fn pixel_scene(w: i32, h: i32) -> Vec<u32> {
                 let t = (y as f32 / horizon as f32).powf(1.15);
                 s[i] = banded(&sky, t, x, y);
                 // Stars in the dark part.
-                if t < 0.28 && hash(x, y).is_multiple_of(97) {
+                if !day && t < 0.28 && hash(x, y).is_multiple_of(97) {
                     s[i] = if hash(y, x).is_multiple_of(3) {
                         P_CYAN
                     } else {
@@ -469,21 +631,21 @@ pub fn pixel_scene(w: i32, h: i32) -> Vec<u32> {
                 if d < sun_r {
                     // Stripes across its lower half, wider towards the foot.
                     let rel = (y as f32 + 0.5 - sun_y) / sun_r;
-                    let gap = rel > 0.0 && (y % 5) < (rel * 3.5) as i32;
+                    let gap = !day && rel > 0.0 && (y % 5) < (rel * 3.5) as i32;
                     if !gap {
-                        s[i] = if d > sun_r - 1.5 { P_ORANGE } else { P_YELLOW };
+                        s[i] = if d > sun_r - 1.5 { rim } else { P_YELLOW };
                     }
                 }
             } else {
                 // The lake: the sky upside down, darker, with ripples.
                 let t = (y - horizon) as f32 / (lh - horizon) as f32;
-                s[i] = banded(&[P_RED, P_PLUM, P_NAVY, P_INK], t, x, y);
+                s[i] = banded(&water, t, x, y);
                 let dx = (x as f32 - sun_x).abs();
                 let wid = sun_r * (1.0 - t * 0.6);
                 if dx < wid && (y + (x / 7)) % 3 == 0 && !hash(x / 3, y).is_multiple_of(4) {
-                    s[i] = if dx < wid * 0.5 { P_YELLOW } else { P_ORANGE };
+                    s[i] = if dx < wid * 0.5 { P_YELLOW } else { rim };
                 } else if hash(x / 5, y).is_multiple_of(61) && y % 2 == 0 {
-                    s[i] = P_SLATE;
+                    s[i] = if day { P_WHITE } else { P_SLATE };
                 }
             }
         }
@@ -520,9 +682,11 @@ pub fn pixel_scene(w: i32, h: i32) -> Vec<u32> {
                 let (fx, fy) = (x as f32 + 0.5, y as f32 + 0.5);
                 if inside(fx, fy) {
                     let col = if !inside(fx, fy + 2.0) {
-                        P_ORANGE
+                        under
                     } else if !inside(fx, fy - 1.5) {
                         P_WHITE
+                    } else if day {
+                        0xe3_ec_f2
                     } else {
                         P_YELLOW
                     };
@@ -536,9 +700,14 @@ pub fn pixel_scene(w: i32, h: i32) -> Vec<u32> {
         }
     }
     // Mountains: a far range and a near one, lit on their left slopes.
+    let (far, near) = if day {
+        ((0x7f_a5_c8, P_WHITE), (P_TEAL, P_GREEN))
+    } else {
+        ((P_PLUM, P_RED), (P_DUSK, P_SLATE))
+    };
     let ranges = [
-        (1.3, lh as f32 * 0.20, P_PLUM, P_RED),
-        (4.2, lh as f32 * 0.11, P_DUSK, P_SLATE),
+        (1.3, lh as f32 * 0.20, far.0, far.1),
+        (4.2, lh as f32 * 0.11, near.0, near.1),
     ];
     for &(seed, size, body, lit) in &ranges {
         for x in 0..lw {
@@ -572,7 +741,7 @@ pub fn pixel_scene(w: i32, h: i32) -> Vec<u32> {
             } else if y < top + 3 {
                 P_GREEN
             } else if dither(x, y, ((y - top) as f32 / 12.0).min(1.0)) {
-                P_INK
+                foot
             } else {
                 P_TEAL
             };
@@ -612,12 +781,20 @@ pub fn pixel_scene(w: i32, h: i32) -> Vec<u32> {
     px
 }
 
-/// `segos-theme [list | NAME | next]`: shows or changes the desktop's
-/// theme.
+/// `segos-theme [list | NAME | next | light | dark]`: shows or changes the
+/// desktop's theme.
 pub fn main(args: &[String]) {
     let current = saved();
     match args.get(1).map(String::as_str) {
-        None | Some("status") => println!("{}", current.id),
+        None | Some("status") => {
+            println!(
+                "{} {}",
+                current.id,
+                if current.light { "light" } else { "dark" }
+            );
+        }
+        // The desktop's own call: other programs follow its looks.
+        Some("--tell") => tell(current),
         Some("list") => {
             for t in &THEMES {
                 let mark = if t.id == current.id { "*" } else { " " };
@@ -625,20 +802,76 @@ pub fn main(args: &[String]) {
             }
         }
         Some(name) => {
-            let t = if name == "next" {
-                Some(next(current))
-            } else {
-                by_id(name)
+            let r = match name {
+                "light" | "dark" => save_light(name == "light").map(|()| name),
+                "next" => save(next(current)).map(|()| next(current).name),
+                _ => match by_id(name, false) {
+                    Some(t) => save(t).map(|()| t.name),
+                    None => {
+                        eprintln!("segos-theme: no theme {name:?}; `segos-theme list` shows them");
+                        std::process::exit(2);
+                    }
+                },
             };
-            let Some(t) = t else {
-                eprintln!("segos-theme: no theme {name:?}; `segos-theme list` shows them");
-                std::process::exit(2);
-            };
-            if let Err(e) = save(t) {
-                eprintln!("segos-theme: cannot save it: {e}");
-                std::process::exit(1);
+            match r {
+                Ok(name) => println!("theme: {name}"),
+                Err(e) => {
+                    eprintln!("segos-theme: cannot save it: {e}");
+                    std::process::exit(1);
+                }
             }
-            println!("theme: {}", t.name);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// How bright a colour is, as WCAG counts it.
+    fn bright(c: u32) -> f32 {
+        let one = |s: u32| {
+            let v = (c >> s & 0xff) as f32 / 255.0;
+            if v <= 0.04045 {
+                v / 12.92
+            } else {
+                ((v + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * one(16) + 0.7152 * one(8) + 0.0722 * one(0)
+    }
+
+    fn contrast(a: u32, b: u32) -> f32 {
+        let (a, b) = (bright(a), bright(b));
+        (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn words_can_be_read_in_every_theme() {
+        for t in all(false).iter().chain(all(true)) {
+            for (what, ink, paper) in [
+                ("panel", t.text, t.panel),
+                ("menu", t.text, t.menu),
+                ("page", t.text, t.content),
+                ("chosen", t.text, t.select),
+                ("title", t.title_text, t.title.0),
+            ] {
+                let c = contrast(ink, paper);
+                assert!(c > 4.5, "{} light={} {what}: {c}", t.id, t.light);
+            }
+            for paper in [t.panel, t.menu, t.content] {
+                assert!(contrast(t.dim, paper) > 3.0, "{} {} dim", t.id, t.light);
+            }
+        }
+    }
+
+    #[test]
+    fn gtk_settings_keep_the_rest() {
+        let was = "[Settings]\ngtk-font-name=Sans 11\ngtk-application-prefer-dark-theme=0\n";
+        let now = with_dark(was, true);
+        assert!(now.contains("gtk-font-name=Sans 11\n"));
+        assert!(now.contains("dark-theme=1") && !now.contains("dark-theme=0"));
+        assert_eq!(with_dark(&now, true), now);
+        assert!(with_dark("", false).starts_with("[Settings]\n"));
     }
 }

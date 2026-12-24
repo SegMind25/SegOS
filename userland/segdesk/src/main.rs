@@ -15,6 +15,7 @@
 
 mod apps;
 mod battery;
+mod bus;
 mod calc;
 mod clip;
 mod copier;
@@ -28,22 +29,29 @@ mod gamemode;
 mod gfx;
 mod greeter;
 mod hardware;
+mod held;
 mod icons;
 mod image;
 mod input;
 mod installer;
+mod knobs;
+mod layout;
 mod live;
 mod lock;
 mod logind;
 mod look;
 mod monitor;
 mod news;
+mod notes;
 mod open;
 mod pad;
+mod pictures;
 #[path = "../../../kernel/src/font.rs"]
 mod pixfont;
 mod png;
 mod proto;
+mod quick;
+mod radio;
 mod segterm;
 mod settings;
 mod shell;
@@ -117,12 +125,12 @@ fn main() {
             .and_then(|s| s.split_once('x'))
             .and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?)))
             .unwrap_or((1280, 800));
+        let has = |o: &str| args.iter().any(|a| a == o);
         let theme = args
             .iter()
             .position(|a| a == "--theme")
             .and_then(|i| args.get(i + 1))
-            .and_then(|n| theme::by_id(n));
-        let has = |o: &str| args.iter().any(|a| a == o);
+            .and_then(|n| theme::by_id(n, has("--light")));
         snapshot(&out, w, h, has("--menu"), has("--login"), theme);
         return;
     }
@@ -186,9 +194,6 @@ fn run(args: &[String]) -> std::io::Result<()> {
     d.socket = socket.clone();
     d.runtime_dir = runtime.clone();
     d.log = args.iter().any(|a| a == "--log");
-    d.start_bus();
-    news::watch(&d.news);
-    d.cursor_changed = true;
     match x::Door::open() {
         Ok(door) => {
             eprintln!("segdesk: X11 programs on {}", door.display);
@@ -196,6 +201,12 @@ fn run(args: &[String]) -> std::io::Result<()> {
         }
         Err(e) => eprintln!("segdesk: X11 programs cannot run: {e}"),
     }
+    // (After X11's sockets: what it starts itself must know of them.)
+    d.start_bus();
+    d.start_helpers();
+    d.tell_theme();
+    news::watch(&d.news);
+    d.cursor_changed = true;
     for (i, a) in args.iter().enumerate() {
         if a == "--run"
             && let Some(cmd) = args.get(i + 1)
@@ -244,6 +255,13 @@ fn serve(
         }
         d.check_theme();
         d.dirty |= d.battery.look();
+        d.dirty |= d.notes.tick();
+        if d.level
+            .is_some_and(|(t, _)| t.elapsed() > quick::LEVEL_TIME)
+        {
+            d.level = None;
+            d.dirty = true;
+        }
         d.check_constraints();
         if d.cursor_changed {
             d.cursor_changed = false;
@@ -319,8 +337,18 @@ fn serve(
                 revents: 0,
             });
         }
+        let wake = fds.len();
+        fds.push(PollFd {
+            fd: d.wake.0.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        });
         sys::wait(&mut fds, timeout)?;
-        if fds[x11..].iter().any(|f| f.revents & POLLIN != 0)
+        if fds[wake].revents & POLLIN != 0 {
+            let _ = std::io::Read::read(&mut &d.wake.0, &mut [0; 256]);
+            d.dirty = true;
+        }
+        if fds[x11..wake].iter().any(|f| f.revents & POLLIN != 0)
             && let Some(x) = &mut d.x11
             && let Err(e) = x.start(&d.socket, &d.runtime_dir)
         {

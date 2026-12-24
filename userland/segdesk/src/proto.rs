@@ -30,7 +30,7 @@ const SHM_ARGB: u32 = 0;
 const SHM_XRGB: u32 = 1;
 
 impl Desk {
-    fn add_obj(&mut self, c: Cid, id: u32, kind: Kind, ver: u32) {
+    pub fn add_obj(&mut self, c: Cid, id: u32, kind: Kind, ver: u32) {
         if let Some(cl) = self.clients.get_mut(&c) {
             cl.objs.insert(id, Obj { kind, ver });
         }
@@ -293,15 +293,31 @@ impl Desk {
             (Kind::DataSource, 1) => {
                 if let Some(cl) = self.clients.get_mut(&c) {
                     cl.sources.remove(&obj);
+                    cl.source_actions.remove(&obj);
                 }
                 self.remove_obj(c, obj);
                 if self.selection == Some((c, obj)) {
-                    self.select(None);
+                    self.selection_lost();
                 }
+                let mine = |d: &crate::held::Carried| (d.c, d.source) == (c, obj);
+                if self.carried.as_ref().is_some_and(mine) {
+                    self.drop_carried();
+                }
+            }
+            (Kind::DataSource, 2) => {
+                let actions = a.u32();
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.source_actions.insert(obj, actions);
+                }
+            }
+            (Kind::DataDevice, 0) => {
+                let (source, _origin, icon) = (a.u32(), a.u32(), a.u32());
+                self.carry(c, source, icon);
             }
             (Kind::DataDevice, 1) => {
                 let source = a.u32();
                 self.select((source != 0).then_some((c, source)));
+                self.keep_selection();
             }
             (Kind::DataDevice, 2) => {
                 if let Some(cl) = self.clients.get_mut(&c) {
@@ -317,6 +333,7 @@ impl Desk {
                     .and_then(|cl| cl.infds.pop_front())
                     .ok_or("receive without a file descriptor")?;
                 match self.clients.get_mut(&sc) {
+                    _ if sc == crate::held::DESK => self.give(fd),
                     Some(from) if from.sources.contains_key(&source) => {
                         from.send(Event::new(source, 1).string(&mime));
                         from.outfds.push(fd);
@@ -325,7 +342,20 @@ impl Desk {
                     _ => crate::sys::close_fd(fd),
                 }
             }
-            (Kind::DataOffer(..), 2) => self.remove_obj(c, obj),
+            (Kind::DataOffer(..), 0) => {
+                let _serial = a.u32();
+                let mime = a.string();
+                self.carried_taken(c, obj, mime.is_some(), mime.as_deref());
+            }
+            (Kind::DataOffer(..), 2) => {
+                self.carried_done(c, obj, false);
+                self.remove_obj(c, obj);
+            }
+            (Kind::DataOffer(..), 3) => self.carried_done(c, obj, true),
+            (Kind::DataOffer(..), 4) => {
+                let (wants, best) = (a.u32(), a.u32());
+                self.carried_actions(c, obj, wants, best);
+            }
             (Kind::DataOffer(..), _) => {}
             (Kind::Dmabuf, 1) => {
                 let id = a.u32();
@@ -616,16 +646,30 @@ impl Desk {
         }
     }
 
+    pub fn send_keymap(&mut self, c: Cid, id: u32) {
+        use std::os::fd::{BorrowedFd, IntoRawFd};
+        let Some((fd, size)) = self.keymap else {
+            return;
+        };
+        // One of its own: ours may change before it is sent.
+        // SAFETY: `keymap`'s descriptor is open.
+        let Ok(fd) = unsafe { BorrowedFd::borrow_raw(fd) }.try_clone_to_owned() else {
+            return;
+        };
+        let fd = fd.into_raw_fd();
+        if let Some(cl) = self.clients.get_mut(&c) {
+            cl.send(Event::new(id, 0).u32(1).u32(size));
+            cl.outfds.push(fd);
+            cl.closefds.push(fd);
+        }
+    }
+
     fn new_keyboard(&mut self, c: Cid, id: u32, ver: u32) {
-        let keymap = self.keymap;
+        self.send_keymap(c, id);
         let Some(cl) = self.clients.get_mut(&c) else {
             return;
         };
         cl.keyboards.push(id);
-        if let Some((fd, size)) = keymap {
-            cl.send(Event::new(id, 0).u32(1).u32(size));
-            cl.outfds.push(fd);
-        }
         if ver >= 4 {
             cl.send(Event::new(id, 5).i32(30).i32(500));
         }
@@ -642,7 +686,7 @@ impl Desk {
                         .u32(m.depressed())
                         .u32(0)
                         .u32(m.locked())
-                        .u32(0),
+                        .u32(crate::layout::now().group()),
                 );
             }
         }
@@ -790,7 +834,7 @@ impl Desk {
     }
 
     /// A new object id of the desktop's own for client `c`.
-    fn server_id(&mut self, c: Cid) -> u32 {
+    pub fn server_id(&mut self, c: Cid) -> u32 {
         self.clients.get_mut(&c).map_or(0, |cl| {
             cl.next_server_id += 1;
             cl.next_server_id - 1
@@ -799,7 +843,7 @@ impl Desk {
 
     /// Makes `source` the clipboard, and tells the window with the
     /// keyboard.
-    fn select(&mut self, source: Option<(Cid, u32)>) {
+    pub fn select(&mut self, source: Option<(Cid, u32)>) {
         if let Some((oc, os)) = self.selection
             && source != self.selection
             && self
@@ -822,6 +866,10 @@ impl Desk {
             None => return,
         };
         let held = self.selection.and_then(|(sc, s)| {
+            if sc == crate::held::DESK {
+                let now = self.held.lock().unwrap().now.as_ref()?.types.clone();
+                return Some((sc, s, now));
+            }
             let mimes = self.clients.get(&sc)?.sources.get(&s)?.clone();
             Some((sc, s, mimes))
         });
@@ -971,7 +1019,7 @@ impl Desk {
         self.unlink_sub(k);
         if self.ptr_focus == Some(k) {
             self.ptr_focus = None;
-            self.held = 0;
+            self.pressed = 0;
         }
         if matches!(self.pointer, Pointer::Surface(p, ..) if p == k) {
             self.pointer = Pointer::Shape(1);
@@ -1037,7 +1085,14 @@ impl Desk {
         self.clients.remove(&c);
         self.constraints.retain(|l| l.c != c);
         if self.selection.is_some_and(|(s, _)| s == c) {
-            self.select(None);
+            self.selection_lost();
+        }
+        if let Some(d) = &mut self.carried {
+            if d.c == c {
+                self.drop_carried();
+            } else if d.over.is_some_and(|k| k.c == c) {
+                d.over = None;
+            }
         }
         self.dirty = true;
     }

@@ -229,6 +229,8 @@ pub struct Client {
     pub data_devices: Vec<u32>,
     /// Clipboard sources and the types they offer.
     pub sources: HashMap<u32, Vec<String>>,
+    /// What may be done with those that are dragged.
+    pub source_actions: HashMap<u32, u32>,
     /// Planes given to dma-buf params: fd, offset, stride.
     pub planes: HashMap<u32, Vec<(RawFd, u32, u32, u64)>>,
     pub objs: HashMap<u32, Obj>,
@@ -262,6 +264,7 @@ impl Client {
             next_server_id: SERVER_IDS,
             data_devices: Vec::new(),
             sources: HashMap::new(),
+            source_actions: HashMap::new(),
             planes: HashMap::new(),
             objs,
             surfaces: HashMap::new(),
@@ -439,6 +442,14 @@ pub struct App {
     pub name: String,
     pub cmd: String,
     pub comment: String,
+    /// More to find it by.
+    pub words: String,
+    /// Its icon, by name or file.
+    pub icon: String,
+    /// What its windows call themselves, if they say it.
+    pub class: String,
+    /// Its `.desktop` file, without the ending.
+    pub id: String,
 }
 
 #[derive(Clone, Copy)]
@@ -474,6 +485,13 @@ pub struct Desk {
     pub drag: Option<Drag>,
     /// The client and data source the clipboard holds.
     pub selection: Option<(Cid, u32)>,
+    /// What was copied last, kept by the desktop.
+    pub held: crate::held::Shared,
+    /// What is dragged with the pointer.
+    pub carried: Option<crate::held::Carried>,
+    /// What was dropped and is still being taken: by whom, their offer;
+    /// whose, their source.
+    pub dropped: Option<(Cid, u32, Cid, u32)>,
     pub gpu: Option<Gpu>,
     /// Gets the pictures out of its memory.
     pub copier: crate::copier::Copier,
@@ -495,7 +513,7 @@ pub struct Desk {
     /// When the saved theme was last read, to see it change.
     pub theme_stamp: crate::theme::Stamp,
     /// The buttons that were pressed on `ptr_focus` and are still down.
-    pub held: u32,
+    pub pressed: u32,
     pub pointer: Pointer,
     pub constraints: Vec<Constraint>,
     /// The sockets X11 programs connect to, and the server for them.
@@ -509,6 +527,9 @@ pub struct Desk {
     pub damage: Option<Rect>,
     pub start: Instant,
     pub keymap: Option<(RawFd, u32)>,
+    /// The chosen keyboard layouts, and when they were.
+    pub layouts: Vec<usize>,
+    pub layouts_stamp: Option<std::time::SystemTime>,
     pub children: Vec<Child>,
     /// The programs' session bus (D-Bus) and its address.
     bus: Option<(Child, String)>,
@@ -527,6 +548,28 @@ pub struct Desk {
     pub battery: crate::battery::Battery,
     /// There is a newer SegOS (`news.rs`).
     pub news: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The volume, the network and the like.
+    pub knobs: crate::knobs::Knobs,
+    pub notes: crate::notes::Notes,
+    /// Programs' icons, once there is somebody to look for them.
+    pub pictures: Option<crate::pictures::Pictures>,
+    /// The pinned programs, by their ids.
+    pub pins: Vec<String>,
+    /// How far the launcher is scrolled, in rows.
+    pub menu_top: usize,
+    /// The menu of a right click.
+    pub choices: Option<crate::quick::Choices>,
+    /// The quick panel is open; and which slider is held.
+    pub quick: bool,
+    pub sliding: Option<crate::quick::Act>,
+    /// The volume or the light, shown large for a moment after a key.
+    pub level: Option<(Instant, crate::quick::Act)>,
+    /// The clipboard's last texts are shown.
+    pub texts: bool,
+    /// A part of the screen is being chosen for a picture: from where.
+    pub cutting: Option<Option<(i32, i32)>>,
+    /// Threads write to it when there is something new.
+    pub wake: (UnixStream, UnixStream),
     pub last_click: Option<(Instant, SKey)>,
     pub log: bool,
 }
@@ -542,7 +585,12 @@ pub enum Hover {
     Close(SKey),
     Maximize(SKey),
     Minimize(SKey),
+    /// The volume, the network and the clock: they open the quick panel.
     Clock,
+    Pin(usize),
+    /// Something of the quick panel or of a right click's menu.
+    Quick(crate::quick::Act),
+    Choice(usize),
     /// "There is a newer SegOS."
     Update,
 }
@@ -569,6 +617,9 @@ impl Desk {
             py: h as f64 / 2.0,
             drag: None,
             selection: None,
+            held: Default::default(),
+            carried: None,
+            dropped: None,
             gpu,
             copier,
             serial: 1,
@@ -586,7 +637,7 @@ impl Desk {
             theme,
             theme_stamp: crate::theme::stamp(),
             cursor_changed: false,
-            held: 0,
+            pressed: 0,
             pointer: Pointer::Shape(1),
             constraints: Vec::new(),
             x11: None,
@@ -595,6 +646,8 @@ impl Desk {
             damage: None,
             start: Instant::now(),
             keymap: None,
+            layouts: crate::layout::chosen(),
+            layouts_stamp: crate::layout::stamp(),
             children: Vec::new(),
             bus: None,
             socket: String::new(),
@@ -607,18 +660,106 @@ impl Desk {
             hover: Hover::Nothing,
             battery: crate::battery::Battery::new(),
             news: Default::default(),
+            knobs: crate::knobs::Knobs::none(),
+            notes: Default::default(),
+            pictures: None,
+            pins: Vec::new(),
+            menu_top: 0,
+            choices: None,
+            quick: false,
+            sliding: None,
+            level: None,
+            texts: false,
+            cutting: None,
+            wake: UnixStream::pair().expect("a pair of sockets"),
             last_click: None,
             log: false,
         };
-        d.keymap = sys::memfd_with(KEYMAP.as_bytes())
-            .ok()
-            .map(|fd| (fd, KEYMAP.len() as u32));
+        for s in [&d.wake.0, &d.wake.1] {
+            let _ = s.set_nonblocking(true);
+        }
+        d.pins = crate::apps::pins(&d.apps);
+        crate::layout::set(d.layouts[0]);
+        d.make_keymap();
         d
+    }
+
+    fn make_keymap(&mut self) {
+        let text = crate::layout::now().keymap();
+        if let Some((fd, _)) = self.keymap.take() {
+            sys::close_fd(fd);
+        }
+        let fd = sys::memfd_with(text.as_bytes()).ok();
+        self.keymap = fd.map(|fd| (fd, text.len() as u32));
+    }
+
+    /// Has the keyboard type as this layout says, for all programs.
+    pub fn set_layout(&mut self, i: usize) {
+        crate::layout::set(i);
+        self.make_keymap();
+        let all: Vec<(Cid, u32)> = self
+            .clients
+            .iter()
+            .flat_map(|(&c, cl)| cl.keyboards.iter().map(move |&k| (c, k)))
+            .collect();
+        for (c, kb) in all {
+            self.send_keymap(c, kb);
+            if self.focus.is_some_and(|f| f.c == c) {
+                let serial = self.next_serial();
+                let m = self.mods;
+                let e = Event::new(kb, 4).u32(serial).u32(m.depressed()).u32(0);
+                self.send(c, e.u32(m.locked()).u32(crate::layout::now().group()));
+            }
+        }
+        self.dirty = true;
+    }
+
+    /// The next of the chosen layouts.
+    pub fn next_layout(&mut self) {
+        let now = crate::layout::index(crate::layout::now().id);
+        let at = self.layouts.iter().position(|l| Some(*l) == now);
+        let i = at.map_or(0, |a| (a + 1) % self.layouts.len());
+        self.set_layout(self.layouts[i]);
+    }
+
+    /// Takes up layouts chosen in the settings since the last look.
+    fn check_layouts(&mut self) {
+        let stamp = crate::layout::stamp();
+        if stamp != self.layouts_stamp {
+            self.layouts_stamp = stamp;
+            self.layouts = crate::layout::chosen();
+            self.set_layout(self.layouts[0]);
+        }
+    }
+
+    /// Starts the threads that ask and listen for the desktop. Not on the
+    /// login screen, which forks.
+    pub fn start_helpers(&mut self) {
+        let wake = || {
+            let w = self.wake.1.try_clone();
+            move || {
+                if let Ok(mut w) = w.as_ref() {
+                    // (Full: it is awake.)
+                    let _ = std::io::Write::write(&mut w, b"!");
+                }
+            }
+        };
+        self.knobs = crate::knobs::Knobs::new(wake());
+        self.pictures = Some(crate::pictures::Pictures::new(wake()));
+        let outside = std::env::var("DBUS_SESSION_BUS_ADDRESS").ok();
+        let address = self.bus.as_ref().map(|b| b.1.clone()).or(outside);
+        let path = address.and_then(|a| {
+            let path = a.split("unix:path=").nth(1)?;
+            Some(path.split([',', ';']).next()?.to_string())
+        });
+        if let Some(path) = path {
+            self.notes.watch(path, wake());
+        }
     }
 
     /// Switches to theme `t`: fonts, wallpaper and pointer.
     pub fn set_theme(&mut self, t: &'static crate::theme::Theme) {
-        if t.id == self.theme.id {
+        if (t.id, t.light) == (self.theme.id, self.theme.light) {
             return;
         }
         self.theme = t;
@@ -630,11 +771,18 @@ impl Desk {
 
     /// Takes up a theme saved by `segos-theme` since the last look.
     pub fn check_theme(&mut self) {
+        self.check_layouts();
         let stamp = crate::theme::stamp();
         if stamp != self.theme_stamp {
             self.theme_stamp = stamp;
             self.set_theme(crate::theme::saved());
+            self.tell_theme();
         }
+    }
+
+    /// Has other programs follow the desktop's looks.
+    pub fn tell_theme(&mut self) {
+        self.spawn("exec segos-theme --tell");
     }
 
     pub fn now_ms(&self) -> u32 {
@@ -730,8 +878,11 @@ impl Desk {
         let bus = std::process::Command::new(DAEMON)
             .args(["--session", "--nofork", "--nopidfile", "--address"])
             .arg(&address)
+            // (For what it starts itself, as the portal.)
             .env("WAYLAND_DISPLAY", &self.socket)
             .env("XDG_RUNTIME_DIR", &self.runtime_dir)
+            .env("XDG_CURRENT_DESKTOP", "SegOS")
+            .env("DISPLAY", self.x11.as_ref().map_or("", |x| &x.display))
             .stdin(std::process::Stdio::null())
             .spawn();
         match bus {
@@ -785,15 +936,6 @@ impl Desk {
         }
     }
 }
-
-/// The keyboard layout clients are given: US, from the system's xkb data.
-const KEYMAP: &str = "xkb_keymap {
-    xkb_keycodes { include \"evdev+aliases(qwerty)\" };
-    xkb_types { include \"complete\" };
-    xkb_compat { include \"complete\" };
-    xkb_symbols { include \"pc+us+inet(evdev)\" };
-    xkb_geometry { include \"pc(pc105)\" };
-};\0";
 
 /// The shell's regular and bold fonts for theme `t`.
 fn fonts(t: &crate::theme::Theme) -> (Option<Font>, Option<Font>) {

@@ -4,7 +4,10 @@
 use crate::gfx::{Rect, rgb};
 use crate::hardware::{Item, everything};
 use crate::icons::Icon;
-use crate::theme::{self, THEMES};
+use crate::knobs::{self, output};
+use crate::layout;
+use crate::radio::Radio;
+use crate::theme;
 use crate::ui::{self, App, Look, Ui, size_text};
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -12,10 +15,12 @@ use std::time::{Duration, Instant};
 const SIDE: i32 = 180;
 const PICTURE: (i32, i32) = (150, 94);
 
-const PAGES: [(Icon, &str); 8] = [
+const PAGES: [(Icon, &str); 10] = [
     (Icon::Palette, "Appearance"),
     (Icon::Sound, "Sound"),
-    (Icon::Network, "Network"),
+    (Icon::Wifi, "Network"),
+    (Icon::Bluetooth, "Bluetooth"),
+    (Icon::Keyboard, "Keyboard"),
     (Icon::User, "Users"),
     (Icon::Power, "Power"),
     (Icon::Clock, "Date and time"),
@@ -23,26 +28,11 @@ const PAGES: [(Icon, &str); 8] = [
     (Icon::Info, "About"),
 ];
 
-/// What a command printed, or None if it failed.
-fn output(cmd: &str, args: &[&str]) -> Option<String> {
-    let o = Command::new(cmd).args(args).output().ok()?;
-    o.status
-        .success()
-        .then(|| String::from_utf8_lossy(&o.stdout).into_owned())
-}
-
 fn read(f: &str) -> String {
     std::fs::read_to_string(f)
         .unwrap_or_default()
         .trim()
         .to_string()
-}
-
-/// The volume (0 to 1), if there is a sound card.
-fn volume() -> Option<f32> {
-    let s = output("amixer", &["sget", "Master"])?;
-    let (a, _) = s.split_once("%]")?;
-    Some(a.rsplit('[').next()?.parse::<f32>().ok()? / 100.0)
 }
 
 /// Each network device: its name, its state and its addresses.
@@ -72,6 +62,8 @@ fn network() -> Vec<(String, String)> {
 
 struct Facts {
     volume: Option<f32>,
+    muted: bool,
+    light: Option<f32>,
     network: Vec<(String, String)>,
     names: String,
     about: Vec<(&'static str, String)>,
@@ -96,8 +88,11 @@ impl Facts {
         } else {
             "Drawn by the processor"
         };
+        let sound = knobs::volume();
         Facts {
-            volume: volume(),
+            volume: sound.map(|s| s.0),
+            muted: sound.is_some_and(|s| s.1),
+            light: crate::battery::light_now(),
             network: network(),
             names: read("/etc/resolv.conf")
                 .lines()
@@ -121,7 +116,9 @@ impl Facts {
 
 struct Settings {
     page: usize,
-    pictures: Vec<Vec<u32>>,
+    /// The themes' pictures, and whether they are the light ones.
+    pictures: Option<(bool, Vec<Vec<u32>>)>,
+    radio: Radio,
     /// What is in this computer, once somebody asks.
     devices: Option<Vec<Item>>,
     facts: Facts,
@@ -143,29 +140,27 @@ pub fn main(args: &[String]) {
     let mut s = Settings {
         page: page.unwrap_or(0),
         devices: None,
-        pictures: THEMES
-            .iter()
-            .map(|t| theme::wallpaper(t, PICTURE.0, PICTURE.1))
-            .collect(),
+        pictures: None,
+        radio: Radio::default(),
         facts: Facts::read(),
         looked: Instant::now(),
         off: 0,
         say: None,
     };
-    ui::run("segsettings", args, 760, 520, &mut s);
+    ui::run("segsettings", args, 800, 560, &mut s);
 }
 
 /// Where a page's next thing goes.
-struct Column {
-    x: i32,
-    y: i32,
-    w: i32,
+pub struct Column {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
 }
 
 impl Column {
     /// A box with a name, a line under it, and room for a control at its
     /// right; returns where that starts.
-    fn line(&mut self, ui: &mut Ui, name: &str, text: &str, room: i32) -> Rect {
+    pub fn line(&mut self, ui: &mut Ui, name: &str, text: &str, room: i32) -> Rect {
         let r = Rect::new(self.x, self.y, self.w, 58);
         self.y += 58 + 12;
         ui.card(r);
@@ -176,7 +171,7 @@ impl Column {
         Rect::new(r.x + r.w - 16 - room, r.y, room, r.h)
     }
 
-    fn button(&mut self, ui: &mut Ui, name: &str, text: &str, label: &str) -> bool {
+    pub fn button(&mut self, ui: &mut Ui, name: &str, text: &str, label: &str) -> bool {
         let r = self.line(ui, name, text, 120);
         ui.button(Rect::new(r.x, r.y + 14, r.w, 30), label, Look::Plain)
     }
@@ -195,9 +190,27 @@ impl Settings {
 
     fn appearance(&mut self, ui: &mut Ui, c: &mut Column) {
         let t = ui.t;
+        let r = c.line(
+            ui,
+            "Dark mode",
+            "For SegOS and for the programs that follow it.",
+            42,
+        );
+        if ui.toggle(r.x, r.y + 18, !t.light)
+            && let Err(e) = theme::save_light(!t.light)
+        {
+            self.say = Some(e.to_string());
+        }
+        c.y += 8;
+        let all = theme::all(t.light);
+        if self.pictures.as_ref().is_none_or(|p| p.0 != t.light) {
+            let draw = |t| theme::wallpaper(t, PICTURE.0, PICTURE.1);
+            self.pictures = Some((t.light, all.iter().map(draw).collect()));
+        }
+        let pictures = self.pictures.as_ref().map_or(&[][..], |p| &p.1);
         let (pw, ph) = PICTURE;
         let across = (c.w / (pw + 18)).max(1);
-        for (i, th) in THEMES.iter().enumerate() {
+        for (i, th) in all.iter().enumerate() {
             let x = c.x + (i as i32 % across) * (pw + 18);
             let y = c.y + (i as i32 / across) * (ph + 42);
             let r = Rect::new(x, y, pw, ph);
@@ -208,7 +221,7 @@ impl Settings {
                 ui.canvas().round_rect(r.grow(4), rad, rgb(col));
             }
             let mut cv = ui.canvas();
-            cv.blit(&self.pictures[i], pw, ph, pw, x, y, true);
+            cv.blit(&pictures[i], pw, ph, pw, x, y, true);
             // A small panel and window in its colours.
             cv.fill(Rect::new(x, y + ph - 10, pw, 10), rgb(th.panel));
             cv.fill(Rect::new(x + 3, y + ph - 7, 4, 4), rgb(th.accent));
@@ -223,7 +236,7 @@ impl Settings {
                 self.say = Some(e.to_string());
             }
         }
-        c.y += ((THEMES.len() as i32 + across - 1) / across) * (ph + 42);
+        c.y += ((all.len() as i32 + across - 1) / across) * (ph + 42);
     }
 
     fn sound(&mut self, ui: &mut Ui, c: &mut Column) {
@@ -236,12 +249,53 @@ impl Settings {
         let moved = ui.slider(5, Rect::new(r.x, r.y + 18, r.w, 22), &mut v);
         if moved && self.facts.volume != Some(v) {
             self.facts.volume = Some(v);
-            let level = format!("{:.0}%", v * 100.0);
-            let _ = output("amixer", &["-q", "sset", "Master", &level]);
+            knobs::set_volume(v);
+        }
+        let r = c.line(ui, "Sound", "Off, nothing is heard.", 42);
+        if ui.toggle(r.x, r.y + 18, !self.facts.muted) {
+            self.facts.muted = !self.facts.muted;
+            knobs::set_muted(self.facts.muted);
+        }
+    }
+
+    fn keyboard(&mut self, ui: &mut Ui, c: &mut Column) {
+        let mut chosen = layout::chosen();
+        let text = "Super and the space bar change between those that are on.";
+        c.line(ui, "Keyboard layouts", text, 0);
+        for (i, l) in layout::ALL.iter().enumerate() {
+            let at = chosen.iter().position(|&x| x == i);
+            let text = match at {
+                Some(0) => "Used when you log in",
+                Some(_) => "On",
+                None => "",
+            };
+            let r = c.line(ui, l.name, text, 150);
+            let first = Rect::new(r.x, r.y + 14, 92, 30);
+            let mut new = None;
+            if at.is_some_and(|a| a > 0) && ui.button(first, "Use first", Look::Plain) {
+                chosen.retain(|&x| x != i);
+                chosen.insert(0, i);
+                new = Some(());
+            }
+            if ui.toggle(r.x + 108, r.y + 18, at.is_some()) {
+                match at {
+                    // (One there must be.)
+                    Some(_) if chosen.len() > 1 => chosen.retain(|&x| x != i),
+                    Some(_) => {}
+                    None => chosen.push(i),
+                }
+                new = Some(());
+            }
+            if new.is_some()
+                && let Err(e) = layout::save(&chosen)
+            {
+                self.say = Some(e.to_string());
+            }
         }
     }
 
     fn network(&mut self, ui: &mut Ui, c: &mut Column) {
+        self.radio.wifi(ui, c);
         if self.facts.network.is_empty() {
             c.line(ui, "No network card", "SegOS found none it can use.", 0);
         }
@@ -251,7 +305,12 @@ impl Settings {
             } else {
                 &addr
             };
-            c.line(ui, &format!("Cable ({name})"), text, 0);
+            let kind = match std::path::Path::new("/sys/class/net").join(&name) {
+                d if d.join("wireless").exists() || d.join("phy80211").exists() => "Wi-Fi",
+                _ if name.starts_with('e') => "Cable",
+                _ => "Connection",
+            };
+            c.line(ui, &format!("{kind} ({name})"), text, 0);
         }
         if !self.facts.names.is_empty() {
             c.line(ui, "Name servers", &self.facts.names.clone(), 0);
@@ -285,6 +344,19 @@ impl Settings {
             42,
         );
         let on = self.facts.gaming;
+        let gaming = r;
+        if let Some(mut v) = self.facts.light {
+            let text = format!("{:.0} %", v * 100.0);
+            let r = c.line(ui, "The screen's light", &text, 260);
+            let moved = ui.slider(6, Rect::new(r.x, r.y + 18, r.w, 22), &mut v);
+            if moved && self.facts.light != Some(v) {
+                self.facts.light = Some(v.max(0.05));
+                if let Err(e) = crate::battery::set_light(v.max(0.05)) {
+                    self.say = Some(e.to_string());
+                }
+            }
+        }
+        let r = gaming;
         if ui.toggle(r.x, r.y + 18, on) {
             let to = if on { "off" } else { "on" };
             let ok = Command::new("segos-gamemode").arg(to).output();
@@ -385,7 +457,7 @@ impl Settings {
 
 impl App for Settings {
     fn every(&self) -> Option<Duration> {
-        Some(Duration::from_secs(1))
+        Some(Duration::from_millis(500))
     }
 
     fn frame(&mut self, ui: &mut Ui) {
@@ -395,7 +467,8 @@ impl App for Settings {
             self.facts = Facts::read();
             self.looked = Instant::now();
         }
-        let masked = self.say.is_some().then(|| ui.mask());
+        let covered = self.say.is_some() || self.radio.asks();
+        let masked = covered.then(|| ui.mask());
         ui.fill(Rect::new(0, 0, ui.w, ui.h), ui.bg());
         ui.fill(Rect::new(0, 0, SIDE, ui.h), ui.side());
         for (i, (icon, name)) in PAGES.iter().enumerate() {
@@ -419,10 +492,12 @@ impl App for Settings {
             0 => self.appearance(ui, &mut c),
             1 => self.sound(ui, &mut c),
             2 => self.network(ui, &mut c),
-            3 => self.users(ui, &mut c),
-            4 => self.power(ui, &mut c),
-            5 => self.time(ui, &mut c),
-            6 => self.hardware(ui, &mut c),
+            3 => self.radio.bluetooth(ui, &mut c),
+            4 => self.keyboard(ui, &mut c),
+            5 => self.users(ui, &mut c),
+            6 => self.power(ui, &mut c),
+            7 => self.time(ui, &mut c),
+            8 => self.hardware(ui, &mut c),
             _ => self.about(ui, &mut c),
         }
         let len = c.y + self.off + 14;
@@ -430,6 +505,9 @@ impl App for Settings {
         ui.clip = Rect::new(0, 0, ui.w, ui.h);
         if let Some(m) = masked {
             ui.unmask(m);
+            if self.radio.ask(ui) || self.say.is_none() {
+                return;
+            }
             let s = self.say.clone().unwrap_or_default();
             if ui
                 .ask("That did not work", &s, &[("OK", Look::Main)])

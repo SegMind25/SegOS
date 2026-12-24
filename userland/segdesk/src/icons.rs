@@ -44,6 +44,16 @@ pub enum Icon {
     Paste,
     Rotate,
     Fit,
+    Wifi,
+    Bluetooth,
+    Sun,
+    Muted,
+    Keyboard,
+    Lock,
+    Bell,
+    Camera,
+    Archive,
+    Store,
 }
 
 /// The icon of a program: by its launcher name or its app id.
@@ -68,6 +78,12 @@ pub fn of_app(name: &str) -> Option<Icon> {
         Icon::Image
     } else if has(&["firefox", "browser"]) {
         Icon::Globe
+    } else if has(&["network"]) {
+        Icon::Wifi
+    } else if has(&["archive", "segarchive"]) {
+        Icon::Archive
+    } else if has(&["get programs", "segstore"]) {
+        Icon::Store
     } else if has(&["install"]) {
         Icon::Install
     } else {
@@ -88,7 +104,9 @@ pub fn draw(cv: &mut Canvas, pixel: bool, icon: Icon, cx: i32, cy: i32, size: i3
         shape(&mut p, icon);
         return;
     }
-    let n = (size / 2).max(8);
+    // The small signs in dots of one pixel, or they are only blots.
+    let dot = if size < 24 { 1 } else { 2 };
+    let n = (size / dot).max(8);
     let mut px = vec![0u32; (n * n) as usize];
     let mut small = Canvas::new(n, n, &mut px);
     let mut p = Pen {
@@ -101,8 +119,9 @@ pub fn draw(cv: &mut Canvas, pixel: bool, icon: Icon, cx: i32, cy: i32, size: i3
     shape(&mut p, icon);
     for y in 0..n {
         for x in 0..n {
-            if px[(y * n + x) as usize] >> 24 > 135 {
-                cv.fill(Rect::new(cx - n + 2 * x, cy - n + 2 * y, 2, 2), rgb(ink));
+            if px[(y * n + x) as usize] >> 24 > 120 {
+                let (x, y) = (dot * x - n * dot / 2, dot * y - n * dot / 2);
+                cv.fill(Rect::new(cx + x, cy + y, dot, dot), rgb(ink));
             }
         }
     }
@@ -272,6 +291,63 @@ fn shape(p: &mut Pen, icon: Icon) {
             p.path(&[4, 9, 8, 9, 13, 5, 13, 19, 8, 15, 4, 15, 4, 9]);
             p.arc(13.0, 12.0, 4.0, -0.14, 0.14);
             p.arc(13.0, 12.0, 8.0, -0.14, 0.14);
+        }
+        Icon::Wifi => {
+            p.arc(12.0, 19.0, 14.0, 0.62, 0.88);
+            p.arc(12.0, 19.0, 9.0, 0.62, 0.88);
+            p.dot(12.0, 18.0, 2.2);
+        }
+        Icon::Bluetooth => p.path(&[7, 7, 17, 16, 12, 21, 12, 3, 17, 8, 7, 17]),
+        Icon::Sun => {
+            p.ring(12.0, 12.0, 4.0);
+            for q in [
+                [12, 2, 12, 4],
+                [12, 20, 12, 22],
+                [2, 12, 4, 12],
+                [20, 12, 22, 12],
+                [5, 5, 6, 6],
+                [18, 18, 19, 19],
+                [5, 19, 6, 18],
+                [18, 6, 19, 5],
+            ] {
+                p.path(&q);
+            }
+        }
+        Icon::Muted => {
+            p.path(&[4, 9, 8, 9, 13, 5, 13, 19, 8, 15, 4, 15, 4, 9]);
+            p.path(&[16, 9, 22, 15]);
+            p.path(&[22, 9, 16, 15]);
+        }
+        Icon::Keyboard => {
+            p.path(&[2, 6, 22, 6, 22, 18, 2, 18, 2, 6]);
+            p.path(&[8, 15, 16, 15]);
+            for x in [6.0, 10.0, 14.0, 18.0] {
+                p.dot(x, 10.5, 1.2);
+            }
+        }
+        Icon::Lock => {
+            p.path(&[5, 11, 19, 11, 19, 21, 5, 21, 5, 11]);
+            p.path(&[8, 11, 8, 7, 10, 4, 14, 4, 16, 7, 16, 11]);
+            p.dot(12.0, 16.0, 1.6);
+        }
+        Icon::Bell => {
+            p.path(&[
+                4, 18, 6, 15, 6, 10, 9, 5, 15, 5, 18, 10, 18, 15, 20, 18, 4, 18,
+            ]);
+            p.path(&[10, 21, 14, 21]);
+        }
+        Icon::Camera => {
+            p.path(&[3, 7, 8, 7, 10, 4, 14, 4, 16, 7, 21, 7, 21, 19, 3, 19, 3, 7]);
+            p.ring(12.0, 13.0, 3.6);
+        }
+        Icon::Archive => {
+            p.path(&[4, 4, 20, 4, 20, 9, 4, 9, 4, 4]);
+            p.path(&[5, 9, 5, 20, 19, 20, 19, 9]);
+            p.path(&[10, 13, 14, 13]);
+        }
+        Icon::Store => {
+            p.path(&[4, 8, 20, 8, 19, 21, 5, 21, 4, 8]);
+            p.path(&[8, 11, 8, 6, 10, 3, 14, 3, 16, 6, 16, 11]);
         }
         Icon::Network => {
             p.path(&[9, 3, 15, 3, 15, 8, 9, 8, 9, 3]);

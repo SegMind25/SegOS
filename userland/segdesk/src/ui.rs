@@ -8,7 +8,7 @@ use crate::font::Font;
 use crate::gfx::{Canvas, Rect, lerp, rgb, rgba};
 use crate::icons::{self, Icon};
 use crate::look;
-use crate::segterm::{Wl, key_bytes, keypad, memfd};
+use crate::segterm::{Wl, key_bytes, key_char, keypad, memfd};
 use crate::sys::{self, POLLIN, PollFd};
 use crate::theme::Theme;
 use crate::wire::{Args, Event, messages};
@@ -336,7 +336,7 @@ impl Ui {
         if t.pixel {
             look::outline(&mut c, r.grow(2), 2, rgb(crate::theme::P_INK));
             let f = if over {
-                lerp(face, 0xff_ff_ff, 30)
+                lerp(face, if t.light { t.text } else { 0xff_ff_ff }, 30)
             } else {
                 face
             };
@@ -344,7 +344,7 @@ impl Ui {
         } else {
             let k = if sunken { 10 } else { 28 };
             let f = if over {
-                lerp(face, 0xff_ff_ff, k)
+                lerp(face, if t.light { t.text } else { 0xff_ff_ff }, k)
             } else {
                 face
             };
@@ -381,7 +381,7 @@ impl Ui {
         let mut c = self.canvas();
         if selected {
             if t.pixel {
-                look::bevel(&mut c, r, t.title.0, false);
+                look::bevel(&mut c, r, t.select, false);
             } else {
                 c.round_rect(r, t.radius.min(7), rgba(t.accent, 90));
             }
@@ -740,10 +740,10 @@ pub fn run(name: &str, args: &[String], w: i32, h: i32, app: &mut dyn App) {
 /// The key press an event of key `code` is, with the modifiers' mask.
 fn key_of(code: u32, mods: u32) -> Key {
     let code = keypad(code, mods);
-    let bytes = key_bytes(code, mods & 0x13, false);
-    let ch = match bytes[..] {
-        [b @ 0x20..0x7f] => Some(b as char),
-        _ => None,
+    // (With Control it is the key's letter, on any keyboard.)
+    let ch = match mods & 4 {
+        0 => key_char(code, mods),
+        _ => crate::layout::typed(code, mods),
     };
     Key {
         code,
@@ -905,7 +905,7 @@ impl Window<'_> {
 
     fn keyboard(&mut self, op: u16, a: &mut Args) {
         match op {
-            0 if !self.wl.fds.is_empty() => sys::close_fd(self.wl.fds.remove(0)),
+            0 if !self.wl.fds.is_empty() => crate::layout::from_keymap(self.wl.fds.remove(0)),
             2 => self.repeat = None,
             3 => {
                 let (serial, _time, code, state) = (a.u32(), a.u32(), a.u32(), a.u32());

@@ -438,7 +438,7 @@ impl App {
             match op {
                 0 => {
                     if !self.wl.fds.is_empty() {
-                        sys::close_fd(self.wl.fds.remove(0));
+                        crate::layout::from_keymap(self.wl.fds.remove(0));
                     }
                 }
                 1 => {
@@ -851,6 +851,13 @@ pub(crate) fn memfd(len: usize) -> io::Result<RawFd> {
     Ok(std::os::fd::IntoRawFd::into_raw_fd(f))
 }
 
+/// The character a key types, if it types one.
+pub(crate) fn key_char(key: u32, mods: u32) -> Option<char> {
+    let bytes = key_bytes(key, mods & !0xc, false);
+    let c = std::str::from_utf8(&bytes).ok()?.chars().next()?;
+    (!c.is_control()).then_some(c)
+}
+
 /// The key that a keypad's key is without Num Lock: an arrow, Home, ...
 pub(crate) fn keypad(key: u32, mods: u32) -> u32 {
     const PLAIN: [u32; 13] = [102, 103, 104, 74, 105, 0, 106, 78, 107, 108, 109, 110, 111];
@@ -860,16 +867,13 @@ pub(crate) fn keypad(key: u32, mods: u32) -> u32 {
     }
 }
 
-/// What a key sends (a US keyboard), with the modifiers' mask (Shift 1,
-/// Caps Lock 2, Control 4, Alt 8).
+/// What a key sends, with the modifiers' mask (Shift 1, Caps Lock 2,
+/// Control 4, Alt 8, Num Lock 16, AltGr 128).
 pub(crate) fn key_bytes(key: u32, mods: u32, app_cursor: bool) -> Vec<u8> {
     let key = keypad(key, mods);
     let shift = mods & 1 != 0;
-    let caps = mods & 2 != 0;
     let ctrl = mods & 4 != 0;
     let alt = mods & 8 != 0;
-    const PLAIN: &[u8] = b"\0\x1b1234567890-=\x7f\tqwertyuiop[]\r\0asdfghjkl;'`\0\\zxcvbnm,./";
-    const SHIFTED: &[u8] = b"\0\x1b!@#$%^&*()_+\x7f\tQWERTYUIOP{}\r\0ASDFGHJKL:\"~\0|ZXCVBNM<>?";
     let csi = |s: &str| format!("\x1b[{s}").into_bytes();
     let ss3 = |c: char| {
         if app_cursor {
@@ -932,21 +936,21 @@ pub(crate) fn key_bytes(key: u32, mods: u32, app_cursor: bool) -> Vec<u8> {
         78 => b"+".to_vec(),
         // The keypad's digits and point.
         71..=83 => vec![b"789-456+1230."[(key - 71) as usize]],
-        k if (k as usize) < PLAIN.len() && PLAIN[k as usize] != 0 => {
-            let mut c = if shift {
-                SHIFTED[k as usize]
-            } else {
-                PLAIN[k as usize]
-            };
-            if caps && c.is_ascii_alphabetic() {
-                c = if shift {
-                    c.to_ascii_lowercase()
-                } else {
-                    c.to_ascii_uppercase()
+        // Those that type nothing but these on every keyboard.
+        1 => vec![0x1b],
+        14 => vec![0x7f],
+        15 => vec![b'\t'],
+        28 => vec![b'\r'],
+        k => match crate::layout::typed(k, mods) {
+            Some(c) if ctrl => {
+                // (AZERTY's digits have Shift: the key counts.)
+                let c = match k {
+                    2..=11 if !c.is_ascii_alphanumeric() && !"@[\\]^_-/?".contains(c) => {
+                        b"1234567890"[(k - 2) as usize]
+                    }
+                    _ => c as u32 as u8,
                 };
-            }
-            if ctrl {
-                c = match c {
+                vec![match c {
                     b'a'..=b'z' | b'A'..=b'Z' => c.to_ascii_lowercase() - b'a' + 1,
                     b'@' | b'2' | b' ' => 0,
                     b'[' | b'3' => 0x1b,
@@ -957,13 +961,13 @@ pub(crate) fn key_bytes(key: u32, mods: u32, app_cursor: bool) -> Vec<u8> {
                     b'/' => 0x1f,
                     b'8' | b'?' => 0x7f,
                     _ => c,
-                };
+                }]
             }
-            vec![c]
-        }
-        _ => Vec::new(),
+            Some(c) => c.to_string().into_bytes(),
+            None => Vec::new(),
+        },
     };
-    if alt && out.len() == 1 {
+    if alt && matches!(out[..], [_]) {
         out.insert(0, 0x1b);
     }
     out
@@ -989,5 +993,8 @@ mod tests {
         assert_eq!(key_bytes(2, 1, false), b"!");
         assert_eq!(key_bytes(43, 0, false), b"\\");
         assert_eq!(key_bytes(41, 1, false), b"~");
+        // The keypad, with Num Lock and without.
+        assert_eq!(key_bytes(79, 16, false), b"1");
+        assert_eq!(key_bytes(72, 0, false), b"\x1b[A");
     }
 }

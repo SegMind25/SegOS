@@ -6,6 +6,7 @@ use crate::desk::*;
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect, over, rgb, rgba};
 use crate::icons::{self, Icon};
+use crate::shell::Tray;
 use crate::shell::{LEAVE, MENU_FOOT, MENU_HEAD, PANEL};
 use crate::theme::{P_INK, P_SLATE, P_WHITE, Theme};
 
@@ -320,7 +321,7 @@ impl Desk {
             cv.fill(Rect::new(0, y + P, self.w, P), rgb(P_SLATE));
         } else {
             cv.fill(Rect::new(0, y, self.w, PANEL), rgba(t.panel, t.panel_alpha));
-            cv.fill(Rect::new(0, y, self.w, 1), rgba(0xff_ff_ff, 22));
+            cv.fill(Rect::new(0, y, self.w, 1), t.veil(22));
         }
         // The launcher.
         let lr = Rect::new(4, y + 4, PANEL - 8, PANEL - 8);
@@ -335,11 +336,7 @@ impl Desk {
                 );
             }
         } else if lit {
-            cv.round_rect(
-                lr,
-                8,
-                rgba(0xff_ff_ff, if self.menu_open { 40 } else { 24 }),
-            );
+            cv.round_rect(lr, 8, t.veil(if self.menu_open { 40 } else { 24 }));
         }
         mark(
             cv,
@@ -348,8 +345,35 @@ impl Desk {
             lr.y + lr.h / 2 + if t.pixel { 1 } else { 0 },
             t.panel,
         );
-        // One button per window.
         let mut font = font;
+        // The pinned programs; a mark under those that run.
+        for (i, r) in self.pin_rects() {
+            let (Some(app), Some(f)) = (self.pinned(i), font.as_deref_mut()) else {
+                continue;
+            };
+            let k = self.window_of_pin(i);
+            let front = k.is_some() && k == self.focus;
+            if t.pixel {
+                let r = Rect::new(r.x, r.y + 2, r.w, r.h - 2);
+                if self.hover == Hover::Pin(i) {
+                    bevel(cv, r, t.select, false);
+                }
+            } else if self.hover == Hover::Pin(i) {
+                cv.round_rect(r, 8, t.veil(24));
+            }
+            let a = &self.apps[app];
+            let at = (r.x + r.w / 2, r.y + r.h / 2);
+            self.draw_icon(cv, f, at, 26, &a.icon, &a.name);
+            if k.is_some() {
+                let w = if front { 18 } else { 6 };
+                let mark = Rect::new(at.0 - w / 2, r.y + r.h - 2, w, 3);
+                cv.fill(mark, rgb(if front { t.accent } else { t.dim }));
+            }
+        }
+        if let Some((_, r)) = self.pin_rects().last() {
+            cv.fill(Rect::new(r.x + r.w + 6, y + 12, 2, PANEL - 24), t.veil(50));
+        }
+        // One button per window.
         for (wi, r) in self.task_rects() {
             let win = &self.wins[wi];
             let Some(s) = self.surface(win.key) else {
@@ -371,17 +395,17 @@ impl Desk {
                     bevel(cv, r, t.panel, false);
                 }
             } else if active {
-                cv.round_rect(r, 6, rgba(0xff_ff_ff, 34));
+                cv.round_rect(r, 6, t.veil(34));
                 cv.fill(
                     Rect::new(r.x + 6, r.y + r.h - 3, r.w - 12, 3),
                     rgb(t.accent),
                 );
             } else if hover {
-                cv.round_rect(r, 6, rgba(0xff_ff_ff, 20));
+                cv.round_rect(r, 6, t.veil(20));
             } else if !win.minimized {
                 cv.fill(
                     Rect::new(r.x + r.w / 2 - 8, r.y + r.h - 3, 16, 3),
-                    rgba(0xff_ff_ff, 90),
+                    t.veil(90),
                 );
             }
             let name = if s.app_id.is_empty() {
@@ -390,7 +414,10 @@ impl Desk {
                 &s.app_id
             };
             if let Some(f) = font.as_deref_mut() {
-                icon(cv, t, f, r.x + 18, r.y + r.h / 2 + 1, 22, name);
+                let app = self.app_of(win.key).map(|a| &self.apps[a]);
+                let own = app.map_or("", |a| a.icon.as_str());
+                let name = app.map_or(name, |a| &a.name);
+                self.draw_icon(cv, f, (r.x + 18, r.y + r.h / 2 + 1), 22, own, name);
                 let title = if s.title.is_empty() {
                     "Window"
                 } else {
@@ -414,31 +441,79 @@ impl Desk {
             let x = r.x + (r.w - f.width(text, 13)) / 2;
             cv.text(f, 13, x, r.y + r.h / 2 + 5, text, rgb(t.on_accent()));
         }
-        // The battery: how full, and in green while it charges.
-        if let (Some(c), Some(f)) = (self.battery.now(), font.as_deref_mut()) {
-            let (x, y) = (self.status_left() + 8, y + PANEL / 2 - 6);
-            let col = match c {
-                c if c.charging => 0x3f_b9_50,
-                c if c.percent <= 15 => 0xe5_48_4d,
-                _ => t.text,
+        // The tray, which opens the quick panel.
+        if self.hover == Hover::Clock || self.quick {
+            let r = Rect::new(
+                self.status_left(),
+                y + 6,
+                self.w - 6 - self.status_left(),
+                36,
+            );
+            if t.pixel {
+                bevel(cv, r, t.select, self.quick);
+            } else {
+                cv.round_rect(r, 8, t.veil(24));
+            }
+        }
+        let now = self.knobs.now();
+        let mid = y + PANEL / 2 + 1;
+        for (what, x) in self.tray() {
+            let icon = match what {
+                Tray::Battery => {
+                    let (Some(c), Some(f)) = (self.battery.now(), font.as_deref_mut()) else {
+                        continue;
+                    };
+                    let (x, y) = (x + 2, mid - 6);
+                    let col = match c {
+                        c if c.charging => 0x3f_b9_50,
+                        c if c.percent <= 15 => 0xe5_48_4d,
+                        _ => t.text,
+                    };
+                    outline(cv, Rect::new(x, y, 24, 12), 1, rgb(t.text));
+                    cv.fill(Rect::new(x + 24, y + 4, 2, 4), rgb(t.text));
+                    let w = (20 * c.percent.min(100) as i32 / 100).max(1);
+                    cv.fill(Rect::new(x + 2, y + 2, w, 8), rgb(col));
+                    let text = format!("{}%", c.percent);
+                    cv.text(f, 11, x + 31, y + 10, &text, rgb(t.text));
+                    continue;
+                }
+                Tray::Keys => {
+                    let id = crate::layout::now().id;
+                    let id = if id == "ara" { "ar" } else { id }.to_uppercase();
+                    if let Some(f) = font.as_deref_mut() {
+                        cv.text(f, 12, x + 6, mid + 5, &id, rgb(t.text));
+                    }
+                    continue;
+                }
+                Tray::Sound if now.muted || now.volume == Some(0.0) => Icon::Muted,
+                Tray::Sound => Icon::Sound,
+                Tray::Network if now.ssid.is_none() && now.cable => Icon::Network,
+                Tray::Network => Icon::Wifi,
+                Tray::Notes => Icon::Bell,
             };
-            outline(cv, Rect::new(x, y, 24, 12), 1, rgb(t.text));
-            cv.fill(Rect::new(x + 24, y + 4, 2, 4), rgb(t.text));
-            let w = (20 * c.percent.min(100) as i32 / 100).max(1);
-            cv.fill(Rect::new(x + 2, y + 2, w, 8), rgb(col));
-            let text = format!("{}%", c.percent);
-            cv.text(f, 11, x + 31, y + 10, &text, rgb(t.text));
+            let off = match what {
+                Tray::Network => now.ssid.is_none() && !now.cable,
+                Tray::Notes => self.notes.quiet(),
+                _ => false,
+            };
+            let ink = if off { t.dim } else { t.text };
+            icons::draw(cv, t.pixel, icon, x + 14, mid, 18, ink);
+            if off {
+                // Not connected, or not to disturb.
+                let (cx, cy) = (x as f32 + 14.0, mid as f32);
+                cv.line(cx - 8.0, cy + 8.0, cx + 8.0, cy - 8.0, 2.0, rgb(t.close));
+            }
         }
         // The clock.
         let (hh, mm, date) = crate::shell::clock();
         if let Some(f) = bold {
             let s = format!("{hh:02}:{mm:02}");
             let tw = f.width(&s, 15);
-            cv.text(f, 15, self.w - 64 - tw / 2, y + 22, &s, rgb(t.text));
+            cv.text(f, 15, self.w - 60 - tw / 2, y + 21, &s, rgb(t.text));
         }
         if let Some(f) = font {
             let dw = f.width(&date, 10);
-            cv.text(f, 10, self.w - 64 - dw / 2, y + 39, &date, rgb(t.dim));
+            cv.text(f, 10, self.w - 60 - dw / 2, y + 37, &date, rgb(t.dim));
         }
     }
 
@@ -448,149 +523,106 @@ impl Desk {
         font: Option<&mut Font>,
         bold: Option<&mut Font>,
     ) {
+        let (Some(font), Some(bold)) = (font, bold) else {
+            return;
+        };
         let t = self.theme;
         let m = self.menu_rect();
+        crate::lock::plate(cv, t, m);
+        // What is typed looks for a program.
+        let r = Rect::new(m.x + 14, m.y + 14, m.w - 28, 38);
         if t.pixel {
-            cv.fill(Rect::new(m.x + 8, m.y + 8, m.w, m.h), rgba(0, 110));
-            outline(cv, m.grow(P), P, rgb(P_INK));
-            bevel(cv, m, t.menu, false);
-            let head = Rect::new(m.x + P, m.y + P, m.w - 2 * P, MENU_HEAD - 12);
-            bevel(cv, head, t.title.0, false);
+            outline(cv, r.grow(P), P, rgb(P_INK));
+            cv.fill(r, rgb(t.content));
         } else {
-            cv.shadow(m, 16, 140);
-            cv.round_rect(m, t.radius + 3, rgba(t.menu, 248));
-            cv.round_rect(
-                Rect::new(m.x, m.y, m.w, MENU_HEAD - 8),
-                t.radius + 3,
-                rgba(t.accent, 40),
-            );
-            cv.fill(
-                Rect::new(m.x, m.y + MENU_HEAD - 20, m.w, 12),
-                rgba(t.menu, 248),
-            );
+            cv.round_rect(r, 10, t.veil(18));
         }
-        let mut font = font;
-        if let Some(f) = bold {
-            let first = self.user.chars().next().unwrap_or('?');
-            let first = first.to_uppercase().to_string();
-            if t.pixel {
-                let r = Rect::new(m.x + 18, m.y + 14, 34, 34);
-                outline(cv, r.grow(P), P, rgb(P_INK));
-                bevel(cv, r, t.accent, false);
-                let rw = f.width(&first, 13);
-                cv.text(f, 13, r.x + 17 - rw / 2, r.y + 24, &first, rgb(P_WHITE));
-            } else {
-                cv.circle(m.x as f32 + 36.0, m.y as f32 + 32.0, 20.0, rgb(t.accent));
-                let rw = f.width(&first, 18);
-                cv.text(f, 18, m.x + 36 - rw / 2, m.y + 39, &first, rgb(0xff_ff_ff));
-            }
-            cv.text_fit(f, 15, m.x + 68, m.y + 29, &self.user, m.w - 80, rgb(t.text));
-        }
-        if let Some(f) = font.as_deref_mut() {
-            cv.text(f, 11, m.x + 68, m.y + 47, "SegOS desktop", rgb(t.dim));
-            // What is typed looks for a program.
-            let r = Rect::new(m.x + m.w - 226, m.y + 14, 212, 32);
-            if t.pixel {
-                outline(cv, r.grow(P), P, rgb(P_INK));
-                bevel(cv, r, darken(t.menu, 80), true);
-            } else {
-                cv.round_rect(r, 8, rgba(0, 90));
-            }
-            let c = if self.menu_find.is_empty() {
-                t.dim
-            } else {
-                t.text
-            };
-            icons::draw(cv, t.pixel, Icon::Search, r.x + 16, r.y + 16, 16, t.dim);
-            let find = if self.menu_find.is_empty() {
-                "Type to search"
-            } else {
-                &self.menu_find
-            };
-            let base = r.y + if t.pixel { 22 } else { 21 };
-            cv.text_fit(f, 12, r.x + 32, base, find, r.w - 40, rgb(c));
+        icons::draw(cv, t.pixel, Icon::Search, r.x + 20, r.y + 19, 18, t.dim);
+        let (find, c) = if self.menu_find.is_empty() {
+            ("Search for a program", t.dim)
+        } else {
+            (self.menu_find.as_str(), t.text)
+        };
+        let base = r.y + if t.pixel { 25 } else { 24 };
+        cv.text_fit(font, 13, r.x + 40, base, find, r.w - 56, rgb(c));
+        if !self.menu_find.is_empty() {
+            let x = r.x + 42 + font.width(find, 13).min(r.w - 60);
+            cv.fill(Rect::new(x, r.y + 10, 2, 18), rgb(t.accent));
         }
         let apps = self.menu_apps();
-        if apps.is_empty()
-            && let Some(f) = font.as_deref_mut()
-        {
-            let r = self.menu_item_rect(0);
-            cv.text(
-                f,
-                13,
-                r.x + 12,
-                r.y + 26,
-                "No program is called that",
-                rgb(t.dim),
-            );
+        if apps.is_empty() {
+            let (x, y) = (m.x + 22, m.y + MENU_HEAD + 28);
+            cv.text(font, 13, x, y, "No program is called that", rgb(t.dim));
         }
         for (i, app) in apps.iter().map(|&a| &self.apps[a]).enumerate() {
-            let r = self.menu_item_rect(i);
+            let Some(r) = self.menu_item_rect(i) else {
+                continue;
+            };
             if self.hover == Hover::MenuItem(i) || self.menu == Some(i) {
                 if t.pixel {
-                    bevel(cv, r, t.title.0, false);
+                    bevel(cv, r, t.select, false);
                 } else {
-                    cv.round_rect(r, (t.radius - 1).max(0), rgba(t.accent, 70));
+                    cv.round_rect(r, t.radius.min(10), rgba(t.accent, 70));
                 }
             }
-            if let Some(f) = font.as_deref_mut() {
-                icon(
-                    cv,
-                    t,
-                    f,
-                    r.x + 22,
-                    r.y + r.h / 2,
-                    if t.pixel { 26 } else { 30 },
-                    &app.name,
-                );
-                cv.text_fit(f, 13, r.x + 48, r.y + 18, &app.name, r.w - 56, rgb(t.text));
-                cv.text_fit(
-                    f,
-                    10,
-                    r.x + 48,
-                    r.y + 35,
-                    &app.comment,
-                    r.w - 56,
-                    rgb(t.dim),
-                );
-            }
+            let at = (r.x + r.w / 2, r.y + 36);
+            self.draw_icon(cv, bold, at, 44, &app.icon, &app.name);
+            let w = font.width(&app.name, 12).min(r.w - 10);
+            let x = r.x + (r.w - w) / 2;
+            cv.text_fit(font, 12, x, r.y + 80, &app.name, r.w - 10, rgb(t.text));
         }
-        let foot = Rect::new(
-            m.x + 6,
-            m.y + m.h - MENU_FOOT - 6,
-            m.w - 12,
-            if t.pixel { P } else { 1 },
-        );
-        cv.fill(
-            foot,
-            if t.pixel {
-                rgb(P_INK)
-            } else {
-                rgba(0xff_ff_ff, 20)
-            },
-        );
-        // The theme, and the ways out.
+        if let Some(r) = self.menu_bar() {
+            cv.round_rect(r, if t.pixel { 0 } else { 2 }, t.veil(90));
+        }
+        // Whose desktop it is, what the pointer is on, and the ways out.
+        let y = m.y + m.h - MENU_FOOT;
+        if t.pixel {
+            cv.fill(Rect::new(m.x + P, y, m.w - 2 * P, P), rgb(P_INK));
+        } else {
+            cv.fill(Rect::new(m.x + 14, y, m.w - 28, 1), t.veil(26));
+        }
+        let first = self.user.chars().next().unwrap_or('?');
+        let first = first.to_uppercase().to_string();
+        let r = Rect::new(m.x + 16, y + 11, 32, 32);
+        if t.pixel {
+            outline(cv, r.grow(P), P, rgb(P_INK));
+            bevel(cv, r, t.accent, false);
+        } else {
+            cv.circle(r.x as f32 + 16.0, r.y as f32 + 16.0, 16.0, rgb(t.accent));
+        }
+        let w = bold.width(&first, 14);
+        let ink = rgb(t.on_accent());
+        cv.text(bold, 14, r.x + 16 - w / 2, r.y + 22, &first, ink);
+        let room = self.foot_rect(0).x - r.x - 56;
+        cv.text_fit(bold, 13, r.x + 44, y + 25, &self.user, room, rgb(t.text));
+        let hint = match self.hover {
+            Hover::MenuItem(i) => apps.get(i).map(|&a| self.apps[a].comment.as_str()),
+            Hover::MenuFoot(0) if t.light => Some("Dark mode"),
+            Hover::MenuFoot(0) => Some("Light mode"),
+            Hover::MenuFoot(i) => Some(LEAVE[i - 1].1),
+            _ => None,
+        };
+        let hint = hint.filter(|h| !h.is_empty()).unwrap_or("SegOS desktop");
+        cv.text_fit(font, 11, r.x + 44, y + 42, hint, room, rgb(t.dim));
         for i in 0..=LEAVE.len() {
             let r = self.foot_rect(i);
             let over = self.hover == Hover::MenuFoot(i);
-            let danger = i == LEAVE.len() || i == 3;
-            let lit = if danger { t.close } else { t.accent };
-            if over && t.pixel {
-                bevel(cv, r, if danger { t.close } else { t.title.0 }, false);
-            } else if over {
-                cv.round_rect(r, 8, rgba(lit, 80));
+            let danger = i >= 3;
+            if over {
+                let lit = if danger { t.close } else { t.accent };
+                if t.pixel {
+                    bevel(cv, r, if danger { lit } else { t.select }, false);
+                } else {
+                    cv.round_rect(r, 9, rgba(lit, 90));
+                }
             }
-            let theme = format!("Theme: {}", t.name);
-            let (icon, name) = match i {
-                0 => (Icon::Palette, theme.as_str()),
-                _ => LEAVE[i - 1],
+            let icon = match i {
+                // (The moon is sleep's.)
+                0 => Icon::Sun,
+                _ => LEAVE[i - 1].0,
             };
-            let cy = r.y + r.h / 2;
-            icons::draw(cv, t.pixel, icon, r.x + 16, cy, 16, t.text);
-            if let Some(f) = font.as_deref_mut() {
-                let base = cy + if t.pixel { 6 } else { 4 };
-                cv.text_fit(f, 11, r.x + 29, base, name, r.w - 31, rgb(t.text));
-            }
+            let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
+            icons::draw(cv, t.pixel, icon, cx, cy, 20, t.text);
         }
     }
 }

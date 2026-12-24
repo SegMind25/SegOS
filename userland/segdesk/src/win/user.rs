@@ -753,11 +753,15 @@ fn virtual_key(code: u32) -> u32 {
 
 /// The character a key types, with the modifiers' mask of Wayland's.
 fn typed(code: u32, mods: u32) -> Option<u16> {
-    let b = crate::segterm::key_bytes(code, mods & 0x17, false);
+    let b = crate::segterm::key_bytes(code, mods & 0x97, false);
     match (code, &b[..]) {
         (14, _) => Some(if mods & 4 != 0 { 0x7f } else { 8 }),
         (28 | 96, _) => Some(13),
         (_, [b]) if *b != 0x7f => Some(*b as u16),
+        (_, [_, ..]) if b[0] >= 0x80 => {
+            let c = std::str::from_utf8(&b).ok()?.chars().next()?;
+            u16::try_from(c as u32).ok()
+        }
         _ => None,
     }
 }

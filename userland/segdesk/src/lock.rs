@@ -136,10 +136,10 @@ impl Lock {
             key::UP if n > 1 => self.select((self.sel + n - 1) % n),
             key::DOWN | key::TAB if n > 1 => self.select((self.sel + 1) % n),
             _ => {
-                if let [b @ 0x20..0x7f] = crate::segterm::key_bytes(code as u32, mods, false)[..]
+                if let Some(c) = crate::segterm::key_char(code as u32, mods)
                     && self.typed.len() < 256
                 {
-                    self.typed.push(b as char);
+                    self.typed.push(c);
                     self.message = "";
                 }
             }
@@ -287,7 +287,7 @@ impl Lock {
                 let r = Rect::new(card.x + 24, y, CARD_W - 48, ROW_H - 6);
                 if i == self.sel {
                     if t.pixel {
-                        bevel(cv, r, t.title.0, false);
+                        bevel(cv, r, t.select, false);
                     } else {
                         cv.round_rect(r, 8, rgba(t.accent, 90));
                     }
@@ -358,7 +358,7 @@ pub fn shown(u: &User) -> &str {
 }
 
 /// The card's background, as the launcher menu's.
-fn plate(cv: &mut Canvas, t: &Theme, r: Rect) {
+pub(crate) fn plate(cv: &mut Canvas, t: &Theme, r: Rect) {
     if t.pixel {
         cv.fill(Rect::new(r.x + 8, r.y + 8, r.w, r.h), rgba(0, 110));
         outline(cv, r.grow(2), 2, rgb(P_INK));
@@ -370,6 +370,11 @@ fn plate(cv: &mut Canvas, t: &Theme, r: Rect) {
 }
 
 fn button(cv: &mut Canvas, t: &Theme, f: &mut Font, r: Rect, label: &str, face: u32) {
+    let ink = if face == t.accent {
+        t.on_accent()
+    } else {
+        t.text
+    };
     if t.pixel {
         outline(cv, r.grow(2), 2, rgb(P_INK));
         bevel(cv, r, face, false);
@@ -378,5 +383,5 @@ fn button(cv: &mut Canvas, t: &Theme, f: &mut Font, r: Rect, label: &str, face: 
     }
     let tw = f.width(label, 13);
     let y = r.y + r.h / 2 + if t.pixel { 6 } else { 5 };
-    cv.text(f, 13, r.x + (r.w - tw) / 2, y, label, rgb(0xff_ff_ff));
+    cv.text(f, 13, r.x + (r.w - tw) / 2, y, label, rgb(ink));
 }

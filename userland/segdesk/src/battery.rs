@@ -63,37 +63,33 @@ fn read(dir: &str) -> Option<Charge> {
         charging: matches!(status.trim(), "Charging" | "Full" | "Not charging"),
     })
 }
-/// Makes a laptop's screen a step brighter or darker, never dark.
-pub fn light(brighter: bool) -> std::io::Result<()> {
-    for e in std::fs::read_dir("/sys/class/backlight")? {
-        let dir = e?.path();
-        let read = |name: &str| -> std::io::Result<i64> {
-            let text = std::fs::read_to_string(dir.join(name))?;
-            text.trim().parse().map_err(std::io::Error::other)
-        };
-        let to = light_step(read("brightness")?, read("max_brightness")?, brighter);
-        std::fs::write(dir.join("brightness"), to.to_string())?;
+
+/// A laptop's screens: the files with their light now and at most.
+fn screens() -> Vec<(std::path::PathBuf, i64, i64)> {
+    let dirs = std::fs::read_dir("/sys/class/backlight");
+    let read = |f: std::path::PathBuf| read_to_string(f).ok()?.trim().parse::<i64>().ok();
+    dirs.into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| {
+            let file = e.path().join("brightness");
+            let most = read(e.path().join("max_brightness"))?;
+            Some((file.clone(), read(file)?, most.max(1)))
+        })
+        .collect()
+}
+
+/// The screen's light, 0 to 1, if it can be changed.
+pub fn light_now() -> Option<f32> {
+    let (_, now, most) = screens().pop()?;
+    Some(now as f32 / most as f32)
+}
+
+pub fn set_light(to: f32) -> std::io::Result<()> {
+    for (file, _, most) in screens() {
+        // Never dark.
+        let v = (to * most as f32) as i64;
+        std::fs::write(file, v.clamp((most / 20).max(1), most).to_string())?;
     }
     Ok(())
-}
-
-/// The next of twenty steps, no less than the first of them.
-fn light_step(now: i64, most: i64, brighter: bool) -> i64 {
-    let step = (most / 20).max(1);
-    let to = if brighter { now + step } else { now - step };
-    to.clamp(step, most.max(step))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_screen_never_goes_dark() {
-        assert_eq!(light_step(500, 1000, true), 550);
-        assert_eq!(light_step(60, 1000, false), 50);
-        assert_eq!(light_step(50, 1000, false), 50);
-        assert_eq!(light_step(990, 1000, true), 1000);
-        assert_eq!(light_step(1, 7, false), 1);
-    }
 }

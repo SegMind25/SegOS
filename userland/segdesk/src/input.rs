@@ -353,6 +353,9 @@ pub mod key {
     pub const D: u16 = 32;
     pub const E: u16 = 18;
     pub const T: u16 = 20;
+    pub const S: u16 = 31;
+    pub const V: u16 = 47;
+    pub const SPACE: u16 = 57;
     pub const PRINT: u16 = 99;
     pub const MUTE: u16 = 113;
     pub const QUIETER: u16 = 114;
@@ -379,7 +382,7 @@ pub mod key {
 
 /// Modifier state, as Wayland's wl_keyboard.modifiers reports it (the
 /// usual xkb masks: Shift 1, Lock 2, Control 4, Mod1 8, Mod2 (Num Lock) 16,
-/// Mod4 64).
+/// Mod4 64, Mod5 (AltGr) 128).
 #[derive(Clone, Copy, PartialEq)]
 pub struct Mods {
     pub shift: bool,
@@ -388,6 +391,8 @@ pub struct Mods {
     pub logo: bool,
     pub caps: bool,
     pub num: bool,
+    /// The right Alt key, where a layout has signs on it.
+    pub alt_gr: bool,
 }
 
 impl Default for Mods {
@@ -400,6 +405,7 @@ impl Default for Mods {
             logo: false,
             caps: false,
             num: true,
+            alt_gr: false,
         }
     }
 }
@@ -411,6 +417,9 @@ impl Mods {
         match code {
             key::LEFTSHIFT | key::RIGHTSHIFT => self.shift = down,
             key::LEFTCTRL | key::RIGHTCTRL => self.ctrl = down,
+            key::RIGHTALT if self.alt_gr || down && crate::layout::now().alt_gr() => {
+                self.alt_gr = down;
+            }
             key::LEFTALT | key::RIGHTALT => self.alt = down,
             key::LEFTMETA | key::RIGHTMETA => self.logo = down,
             key::CAPSLOCK if down => self.caps = !self.caps,
@@ -424,6 +433,7 @@ impl Mods {
             | (self.ctrl as u32) << 2
             | (self.alt as u32) << 3
             | (self.logo as u32) << 6
+            | (self.alt_gr as u32) << 7
     }
     pub fn locked(&self) -> u32 {
         (self.caps as u32) << 1 | (self.num as u32) << 4

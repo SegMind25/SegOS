@@ -28,7 +28,7 @@ use crate::disk::{self, ALIGN, Contents, SECTOR, Table};
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect};
 use crate::live::{self, Live};
-use crate::segterm::{Wl, key_bytes, memfd};
+use crate::segterm::{Wl, key_char, memfd};
 use crate::sys::{self, POLLIN, PollFd};
 use crate::wire::{Args, Event, messages};
 use std::fs::{File, OpenOptions};
@@ -864,7 +864,7 @@ impl App {
             match op {
                 0 => {
                     if !self.wl.fds.is_empty() {
-                        sys::close_fd(self.wl.fds.remove(0));
+                        crate::layout::from_keymap(self.wl.fds.remove(0));
                     }
                 }
                 3 => {
@@ -1045,11 +1045,7 @@ impl App {
                     self.derive_user();
                 }
                 _ => {
-                    let bytes = key_bytes(key, self.mods, false);
-                    if let [b] = bytes[..]
-                        && (0x20..0x7f).contains(&b)
-                    {
-                        let ch = b as char;
+                    if let Some(ch) = key_char(key, self.mods) {
                         let ok = match self.field {
                             0 | PASSWORD.. => true,
                             _ => ch.is_ascii_alphanumeric() || ch == '-',
