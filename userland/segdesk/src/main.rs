@@ -265,6 +265,14 @@ fn serve(
             d.level = None;
             d.dirty = true;
         }
+        // (One that has no window, or whose window was there before.)
+        if d.starting
+            .as_ref()
+            .is_some_and(|s| s.0.elapsed() > quick::START_TIME)
+        {
+            d.starting = None;
+            d.dirty = true;
+        }
         d.check_constraints();
         if d.cursor_changed {
             d.cursor_changed = false;

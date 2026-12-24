@@ -1,4 +1,4 @@
-# Swap in compressed memory: more room for games and browsers.
+# Swap, compressed memory first: more room for games and browsers.
 type         = scripted
 command      = /usr/lib/segos/memory start
 stop-command = /usr/lib/segos/memory stop

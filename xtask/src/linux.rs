@@ -387,7 +387,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
     let disk = root().join("target/linux/disk.img");
     let _ = std::fs::remove_file(&disk);
     std::fs::File::create(&disk)
-        .and_then(|f| f.set_len(16 << 30))
+        .and_then(|f| f.set_len(24 << 30))
         .map_err(|e| e.to_string())?;
     let machine = |more: &[String]| {
         let mut args: Vec<String> = ["-m", "3G", "-vga", "none", "-device", "virtio-gpu-pci"]
@@ -472,6 +472,31 @@ pub fn test(iso: &Path) -> Result<(), String> {
         30,
     )?;
     m.run("findmnt -no FSTYPE,OPTIONS /", "ext4 rw", 30)?;
+    // 8 GB of swap, compressed memory first; and another amount, chosen
+    // without a password, but nothing else.
+    let swap = "awk '/^SwapTotal/ { printf \"SWAP-%.0f\\n\", $2 / 1048576 }' /proc/meminfo";
+    m.run(swap, "SWAP-8", 30)?;
+    m.run(
+        "swapon --show=NAME --noheadings | tr '\\n' ' '; echo",
+        "/swapfile",
+        30,
+    )?;
+    m.run(
+        "swapon --show=NAME --noheadings | tr '\\n' ' '; echo",
+        "/dev/zram0",
+        30,
+    )?;
+    m.run(
+        "sudo -k; sudo -n /usr/lib/segos/memory set 5; echo SET-$?",
+        "SET-0",
+        60,
+    )?;
+    m.run(swap, "SWAP-5", 30)?;
+    m.run(
+        "sudo -n /usr/lib/segos/memory stop 2>/dev/null; echo OTHER-$?",
+        "OTHER-1",
+        30,
+    )?;
     m.run(
         &format!("echo '{PASSWORD}' | sudo -S segos-initramfs; echo MADE-$?"),
         "MADE-0",

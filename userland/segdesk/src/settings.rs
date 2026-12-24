@@ -6,6 +6,7 @@ use crate::hardware::{Item, everything};
 use crate::icons::Icon;
 use crate::knobs::{self, output};
 use crate::layout;
+use crate::monitor::ram_text;
 use crate::radio::Radio;
 use crate::sessions;
 use crate::theme;
@@ -18,7 +19,7 @@ const DESKTOPS: &str = "/usr/bin/segos-desktop";
 const SIDE: i32 = 180;
 const PICTURE: (i32, i32) = (150, 94);
 
-const PAGES: [(Icon, &str); 11] = [
+const PAGES: [(Icon, &str); 12] = [
     (Icon::Palette, "Appearance"),
     (Icon::Monitor, "Desktops"),
     (Icon::Sound, "Sound"),
@@ -27,6 +28,7 @@ const PAGES: [(Icon, &str); 11] = [
     (Icon::Keyboard, "Keyboard"),
     (Icon::User, "Users"),
     (Icon::Power, "Power"),
+    (Icon::Disk, "Memory"),
     (Icon::Clock, "Date and time"),
     (Icon::Monitor, "Hardware"),
     (Icon::Info, "About"),
@@ -37,6 +39,24 @@ fn read(f: &str) -> String {
         .unwrap_or_default()
         .trim()
         .to_string()
+}
+
+/// How much swap was chosen, and what makes it.
+const SWAP: &str = "/etc/segos-swap";
+const MEMORY: &str = "/usr/lib/segos/memory";
+
+/// The swap of /proc/swaps, in bytes: in compressed memory, and on disks.
+fn swaps_of(s: &str) -> (u64, u64) {
+    let mut out = (0, 0);
+    for l in s.lines().skip(1) {
+        let v: Vec<&str> = l.split_whitespace().collect();
+        let size = v.get(2).and_then(|n| n.parse::<u64>().ok()).unwrap_or(0) * 1024;
+        match v.first().is_some_and(|n| n.starts_with("/dev/zram")) {
+            true => out.0 += size,
+            false => out.1 += size,
+        }
+    }
+    out
 }
 
 /// Each network device: its name, its state and its addresses.
@@ -67,6 +87,8 @@ fn network() -> Vec<(String, String)> {
 struct Facts {
     volume: Option<f32>,
     muted: bool,
+    mic: Option<(f32, bool)>,
+    sounds: [Vec<knobs::Sound>; 2],
     light: Option<f32>,
     network: Vec<(String, String)>,
     names: String,
@@ -96,6 +118,8 @@ impl Facts {
         Facts {
             volume: sound.map(|s| s.0),
             muted: sound.is_some_and(|s| s.1),
+            mic: knobs::mic(),
+            sounds: knobs::sounds(),
             light: crate::battery::light_now(),
             network: network(),
             names: read("/etc/resolv.conf")
@@ -109,7 +133,7 @@ impl Facts {
                 ("Kernel", read("/proc/sys/kernel/osrelease")),
                 ("Computer", read("/proc/sys/kernel/hostname")),
                 ("Processor", crate::hardware::processor(&cpu)),
-                ("Memory", size_text(crate::monitor::memory("MemTotal"))),
+                ("Memory", ram_text(crate::monitor::memory("MemTotal"))),
                 ("Disk", disk),
                 ("3D graphics", gpu.into()),
             ],
@@ -129,6 +153,8 @@ struct Settings {
     looked: Instant,
     off: i32,
     say: Option<String>,
+    /// The swap that is chosen, in GB, before it is made.
+    swap: Option<u32>,
 }
 
 pub fn main(args: &[String]) {
@@ -150,6 +176,7 @@ pub fn main(args: &[String]) {
         looked: Instant::now(),
         off: 0,
         say: None,
+        swap: None,
     };
     ui::run("segsettings", args, 800, 560, &mut s);
 }
@@ -259,6 +286,48 @@ impl Settings {
         if ui.toggle(r.x, r.y + 18, !self.facts.muted) {
             self.facts.muted = !self.facts.muted;
             knobs::set_muted(self.facts.muted);
+        }
+        self.sounds(ui, c, 0, "Hear with");
+        let Some((mut v, off)) = self.facts.mic else {
+            let text = "SegOS found none. A headset's shows when it is plugged in.";
+            c.line(ui, "No microphone", text, 0);
+            return;
+        };
+        let text = format!("{:.0} %", v * 100.0);
+        let r = c.line(ui, "Microphone", &text, 260);
+        let was = v;
+        if ui.slider(6, Rect::new(r.x, r.y + 18, r.w, 22), &mut v) && v != was {
+            self.facts.mic = Some((v, off));
+            knobs::set_mic(v);
+        }
+        let r = c.line(ui, "Microphone on", "Off, nobody hears you.", 42);
+        if ui.toggle(r.x, r.y + 18, !off) {
+            self.facts.mic = Some((v, !off));
+            knobs::set_mic_off(!off);
+        }
+        self.sounds(ui, c, 1, "Speak into");
+    }
+
+    /// The choice among several to hear with, or to speak into.
+    fn sounds(&mut self, ui: &mut Ui, c: &mut Column, kind: usize, name: &str) {
+        let all = &self.facts.sounds[kind];
+        if all.len() < 2 {
+            return;
+        }
+        let mut choose = None;
+        for s in all {
+            let r = c.line(ui, name, &s.name, 100);
+            let (label, look) = match s.used {
+                true => ("In use", Look::Flat),
+                false => ("Use", Look::Main),
+            };
+            if ui.button(Rect::new(r.x, r.y + 14, r.w, 30), label, look) && !s.used {
+                choose = Some(s.id);
+            }
+        }
+        if let Some(id) = choose {
+            knobs::use_sound(id);
+            self.facts = Facts::read();
         }
     }
 
@@ -443,6 +512,60 @@ impl Settings {
         }
     }
 
+    fn memory(&mut self, ui: &mut Ui, c: &mut Column) {
+        const MOST: f32 = 32.0;
+        let of = crate::monitor::memory;
+        let used = |all: &str, free: &str| {
+            let all = of(all);
+            let used = ram_text(all.saturating_sub(of(free)));
+            format!("{used} of {} in use", ram_text(all))
+        };
+        c.line(ui, "Memory", &used("MemTotal", "MemAvailable"), 0);
+        let (quick, disk) = swaps_of(&read("/proc/swaps"));
+        let text = match quick + disk {
+            0 => "There is none.".into(),
+            _ => used("SwapTotal", "SwapFree"),
+        };
+        c.line(ui, "Swap: room for when the memory is full", &text, 0);
+        let text = format!(
+            "{} compressed in the memory, then {} on the disk",
+            ram_text(quick),
+            ram_text(disk)
+        );
+        c.line(ui, "Where it is", &text, 0);
+        let set = read(SWAP).parse().unwrap_or(8);
+        let now = self.swap.unwrap_or(set);
+        let text = match now {
+            0 => "None".into(),
+            n => format!("{n} GB"),
+        };
+        let r = c.line(ui, "How much swap", &text, 360);
+        let mut v = (now as f32 / MOST).min(1.0);
+        if ui.slider(7, Rect::new(r.x, r.y + 18, 240, 22), &mut v) {
+            self.swap = Some((v * MOST).round() as u32);
+        }
+        let look = if now == set { Look::Flat } else { Look::Main };
+        let b = Rect::new(r.x + 260, r.y + 14, 100, 30);
+        if ui.button(b, "Apply", look) && now != set {
+            let n = now.to_string();
+            let mut sudo = Command::new("sudo");
+            match sudo.args(["-n", MEMORY, "set", &n]).output() {
+                Ok(o) if o.status.success() => {}
+                // It says itself what is the matter.
+                Ok(o) if matches!(o.status.code(), Some(3 | 4)) => {
+                    self.say = Some(String::from_utf8_lossy(&o.stderr).trim().into());
+                }
+                // Who is no administrator is asked for a password.
+                _ => self.terminal(&["sudo", MEMORY, "set", &n]),
+            }
+            self.swap = None;
+        }
+        let t = ui.t;
+        let text = "8 GB is enough for most. More helps big games, and fills the disk.";
+        ui.label(Rect::new(c.x, c.y, c.w, 18), 11, text, t.dim);
+        c.y += 30;
+    }
+
     fn time(&mut self, ui: &mut Ui, c: &mut Column) {
         let (h, m, date) = crate::shell::clock();
         c.line(ui, &format!("{h:02}:{m:02}"), &date, 0);
@@ -551,8 +674,9 @@ impl App for Settings {
             5 => self.keyboard(ui, &mut c),
             6 => self.users(ui, &mut c),
             7 => self.power(ui, &mut c),
-            8 => self.time(ui, &mut c),
-            9 => self.hardware(ui, &mut c),
+            8 => self.memory(ui, &mut c),
+            9 => self.time(ui, &mut c),
+            10 => self.hardware(ui, &mut c),
             _ => self.about(ui, &mut c),
         }
         let len = c.y + self.off + 14;
@@ -571,5 +695,22 @@ impl App for Settings {
                 self.say = None;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn swap_is_in_memory_and_on_the_disk() {
+        assert_eq!(ram_text(8 * (1 << 30) - 8192), "8 GB");
+        assert_eq!(ram_text(7_900_000_000), "7.4 GB");
+        assert_eq!(ram_text(300 << 20), "300 MB");
+        let s = "Filename Type Size Used Priority\n\
+                 /dev/zram0 partition 4194300 0 100\n\
+                 /swapfile file 4194300 12 10";
+        assert_eq!(swaps_of(s), (4194300 * 1024, 4194300 * 1024));
+        assert_eq!(swaps_of("Filename Type"), (0, 0));
     }
 }

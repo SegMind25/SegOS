@@ -101,8 +101,18 @@ impl Desk {
                 let id = a.u32();
                 self.add_obj(c, id, Kind::Region, 1);
             }
-            (Kind::Region, 0) => self.remove_obj(c, obj),
-            (Kind::Region, _) => {}
+            (Kind::Region, 0) => {
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.regions.remove(&obj);
+                }
+                self.remove_obj(c, obj);
+            }
+            (Kind::Region, op) => {
+                let r = Rect::new(a.i32(), a.i32(), a.i32(), a.i32());
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.regions.entry(obj).or_default().push((r, op == 1));
+                }
+            }
             (Kind::Surface, 0) => {
                 self.destroy_surface(key(obj));
                 if let Some(cl) = self.clients.get_mut(&c) {
@@ -120,6 +130,16 @@ impl Desk {
                 let id = a.u32();
                 if let Some(s) = self.surface_mut(key(obj)) {
                     s.frames_pending.push(id);
+                }
+            }
+            (Kind::Surface, 5) => {
+                let id = a.u32();
+                let Some(cl) = self.clients.get_mut(&c) else {
+                    return Ok(());
+                };
+                let region = (id != 0).then(|| cl.regions.get(&id).cloned().unwrap_or_default());
+                if let Some(s) = cl.surfaces.get_mut(&obj) {
+                    s.input_next = Some(region);
                 }
             }
             (Kind::Surface, 6) => self.commit(key(obj)),
@@ -877,6 +897,9 @@ impl Desk {
             if seen {
                 changed = Rect::new(0, 0, s.w, s.h);
             }
+        }
+        if let Some(i) = s.input_next.take() {
+            s.input = i;
         }
         let drawn = s.attach.is_some() || seen;
         if let Some(att) = s.attach.take() {

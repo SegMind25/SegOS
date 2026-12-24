@@ -48,6 +48,8 @@ pub enum Icon {
     Bluetooth,
     Sun,
     Muted,
+    Mic,
+    MicOff,
     Keyboard,
     Lock,
     Bell,
@@ -317,6 +319,17 @@ fn shape(p: &mut Pen, icon: Icon) {
             p.path(&[4, 9, 8, 9, 13, 5, 13, 19, 8, 15, 4, 15, 4, 9]);
             p.path(&[16, 9, 22, 15]);
             p.path(&[22, 9, 16, 15]);
+        }
+        Icon::Mic | Icon::MicOff => {
+            p.path(&[
+                9, 5, 11, 3, 13, 3, 15, 5, 15, 11, 13, 13, 11, 13, 9, 11, 9, 5,
+            ]);
+            p.path(&[6, 10, 6, 13, 9, 16, 15, 16, 18, 13, 18, 10]);
+            p.path(&[12, 16, 12, 21]);
+            p.path(&[8, 21, 16, 21]);
+            if icon == Icon::MicOff {
+                p.path(&[4, 3, 20, 21]);
+            }
         }
         Icon::Keyboard => {
             p.path(&[2, 6, 22, 6, 22, 18, 2, 18, 2, 6]);

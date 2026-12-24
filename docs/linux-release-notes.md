@@ -28,6 +28,19 @@ disk.
   [protondb.com](https://www.protondb.com) and
   [areweanticheatyet.com](https://areweanticheatyet.com) tell which.
 
+### New in 0.2.1
+
+- What a program puts on top of its window (*Restore pages?* in Brave and
+  Chromium) gets its clicks.
+- The microphone: how loud, and off, in the quick panel (click the clock), in
+  *Settings, Sound* and with the keyboard's key. With several speakers,
+  headsets or microphones, *Settings, Sound* chooses which.
+- 8 GB of swap: compressed memory first, then a file on the disk.
+  *Settings, Memory* changes how much, from none to 32 GB.
+- A program shows on the bar with its own icon while it starts, and more
+  windows find theirs.
+- The System Monitor shows the swap.
+
 ### New in 0.2.0
 
 - Wi-Fi: iwd is started at boot. The clock is set over the network.
@@ -43,16 +56,16 @@ disk.
 - Archives; *Get Programs* for Artix and the AUR.
 - A program that waits for the graphics card no longer holds up the desktop.
 
-### From 0.1.0
+### From 0.1.0 or 0.2.0
 
-0.1.0 updates Artix's packages only. Once, by hand (the checksum is that in
+These update Artix's packages only. Once, by hand (the checksum is that in
 this release's `SHA256SUMS`):
 
 ```bash
 sudo pacman -Syu
-curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.0/segos-linux-0.2.0-1-x86_64.pkg.tar.zst
-sha256sum segos-linux-0.2.0-1-x86_64.pkg.tar.zst
-sudo pacman -U ./segos-linux-0.2.0-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.1/segos-linux-0.2.1-1-x86_64.pkg.tar.zst
+sha256sum segos-linux-0.2.1-1-x86_64.pkg.tar.zst
+sudo pacman -U ./segos-linux-0.2.1-1-x86_64.pkg.tar.zst
 sudo mv /etc/segdesk/apps.pacnew /etc/segdesk/apps
 ```
 

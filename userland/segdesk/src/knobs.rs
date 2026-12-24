@@ -9,12 +9,16 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 const SINK: &str = "@DEFAULT_AUDIO_SINK@";
+const SOURCE: &str = "@DEFAULT_AUDIO_SOURCE@";
 
 #[derive(Clone, Default, Debug, PartialEq)]
 pub struct State {
     /// 0 to 1, if there is a sound card.
     pub volume: Option<f32>,
     pub muted: bool,
+    /// The same of the microphone.
+    pub mic: Option<f32>,
+    pub mic_off: bool,
     pub light: Option<f32>,
     /// Whether it is on, if there is a card for it.
     pub wifi: Option<bool>,
@@ -29,6 +33,8 @@ pub enum Do {
     Look,
     Volume(f32),
     Muted(bool),
+    Mic(f32),
+    MicOff(bool),
     Light(f32),
     Wifi(bool),
     Bluetooth(bool),
@@ -78,6 +84,79 @@ pub fn set_muted(on: bool) {
         let to = if on { "mute" } else { "unmute" };
         output("amixer", &["-q", "sset", "Master", to]);
     }
+}
+
+/// How loud the microphone is taken, and whether it is off.
+pub fn mic() -> Option<(f32, bool)> {
+    if let Some(s) = output("wpctl", &["get-volume", SOURCE]) {
+        return volume_of(&s);
+    }
+    let s = output("amixer", &["sget", "Capture"])?;
+    let (a, b) = s.split_once("%]")?;
+    let v: f32 = a.rsplit('[').next()?.parse().ok()?;
+    Some((v / 100.0, b.contains("[off]")))
+}
+
+pub fn set_mic(v: f32) {
+    let level = format!("{:.2}", v.clamp(0.0, 1.0));
+    if output("wpctl", &["set-volume", SOURCE, &level]).is_none() {
+        let level = format!("{:.0}%", v * 100.0);
+        output("amixer", &["-q", "sset", "Capture", &level]);
+    }
+}
+
+pub fn set_mic_off(off: bool) {
+    let to = if off { "1" } else { "0" };
+    if output("wpctl", &["set-mute", SOURCE, to]).is_none() {
+        let to = if off { "nocap" } else { "cap" };
+        output("amixer", &["-q", "sset", "Capture", to]);
+    }
+}
+
+/// A thing to hear with, or to speak into.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Sound {
+    pub id: u32,
+    pub name: String,
+    pub used: bool,
+}
+
+/// Those of `wpctl status`: the speakers and headphones, and the
+/// microphones.
+fn sounds_of(status: &str) -> [Vec<Sound>; 2] {
+    let mut out = [Vec::new(), Vec::new()];
+    let mut to = None;
+    for l in status.lines() {
+        if l.starts_with("Video") {
+            break;
+        }
+        let l = l.trim_matches(|c: char| c.is_whitespace() || "│├└─".contains(c));
+        if let Some(head) = l.strip_suffix(':') {
+            to = ["Sinks", "Sources"].iter().position(|h| *h == head);
+            continue;
+        }
+        // "*   46. Built-in Audio Analog Stereo   [vol: 0.40]"
+        let (used, l) = match l.strip_prefix('*') {
+            Some(l) => (true, l.trim_start()),
+            None => (false, l),
+        };
+        if let (Some(to), Some((id, name))) = (to, l.split_once(". "))
+            && let Ok(id) = id.parse()
+        {
+            let name = name.split(" [vol:").next().unwrap_or(name).trim().into();
+            out[to].push(Sound { id, name, used });
+        }
+    }
+    out
+}
+
+pub fn sounds() -> [Vec<Sound>; 2] {
+    output("wpctl", &["status"]).map_or_else(Default::default, |s| sounds_of(&s))
+}
+
+/// Has programs use this one from now on.
+pub fn use_sound(id: u32) {
+    output("wpctl", &["set-default", &id.to_string()]);
 }
 
 /// The parts of a line of `nmcli -t`: a colon in one has a \ before it.
@@ -142,6 +221,9 @@ fn look() -> State {
     if let Some((v, muted)) = volume() {
         (s.volume, s.muted) = (Some(v), muted);
     }
+    if let Some((v, off)) = mic() {
+        (s.mic, s.mic_off) = (Some(v), off);
+    }
     let args = ["-t", "-f", "TYPE,STATE,CONNECTION", "device"];
     if let Some(d) = output("nmcli", &args) {
         let (card, ssid, cable) = network_of(&d);
@@ -189,6 +271,8 @@ impl Knobs {
             Do::Look => {}
             Do::Volume(v) => (s.volume, s.muted) = (s.volume.map(|_| v), false),
             Do::Muted(m) => s.muted = m,
+            Do::Mic(v) => (s.mic, s.mic_off) = (s.mic.map(|_| v), false),
+            Do::MicOff(off) => s.mic_off = off,
             Do::Light(v) => s.light = s.light.map(|_| v),
             Do::Wifi(on) => s.wifi = s.wifi.map(|_| on),
             Do::Bluetooth(on) => s.bluetooth = s.bluetooth.map(|_| on),
@@ -214,6 +298,11 @@ fn work(asked: &Receiver<Do>, to: &Mutex<State>, wake: impl Fn()) {
                     set_muted(false);
                 }
                 Do::Muted(m) => set_muted(m),
+                Do::Mic(v) => {
+                    set_mic(v);
+                    set_mic_off(false);
+                }
+                Do::MicOff(off) => set_mic_off(off),
                 Do::Light(v) => {
                     if let Err(e) = crate::battery::set_light(v) {
                         eprintln!("segdesk: the screen's light: {e}");
@@ -256,6 +345,47 @@ fn work(asked: &Receiver<Do>, to: &Mutex<State>, wake: impl Fn()) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_to_hear_with_and_speak_into() {
+        // As wpctl 0.5 says it.
+        let all = sounds_of(
+            "Audio
+ ├─ Devices:
+ │      40. Built-in Audio                      [alsa]
+ │  
+ ├─ Sinks:
+ │  *   43. Speakers                            [vol: 1.00]
+ │      48. Headset (USB. 2)                    [vol: 1.00 MUTED]
+ │  
+ ├─ Sources:
+ │  *   53. Laptop mic                          [vol: 1.00]
+ │  
+ ├─ Filters:
+ │      70. A filter
+ └─ Streams:
+
+Video
+ ├─ Sources:
+ │      80. Camera
+",
+        );
+        let one = |id, name: &str, used| Sound {
+            id,
+            name: name.into(),
+            used,
+        };
+        let sinks = vec![
+            one(43, "Speakers", true),
+            one(48, "Headset (USB. 2)", false),
+        ];
+        assert_eq!(all, [sinks, vec![one(53, "Laptop mic", true)]]);
+        // Without a microphone.
+        assert_eq!(
+            volume_of("Translate ID error: '-1' is not a valid ID"),
+            None
+        );
+    }
 
     #[test]
     fn what_the_programs_say() {

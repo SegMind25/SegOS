@@ -1719,7 +1719,7 @@ impl App {
                 "Full speed",
                 "the processors do not slow down between frames",
             ),
-            ("Room for games", "swap in compressed memory, large maps"),
+            ("Room for games", "8 GB of swap, large maps"),
             ("GameMode", "games that ask for Feral's GameMode get it"),
         ];
         let on_own = crate::gamemode::own_kernel();

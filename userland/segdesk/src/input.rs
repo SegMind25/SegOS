@@ -358,6 +358,7 @@ pub mod key {
     pub const SPACE: u16 = 57;
     pub const PRINT: u16 = 99;
     pub const MUTE: u16 = 113;
+    pub const MIC_MUTE: u16 = 248;
     pub const QUIETER: u16 = 114;
     pub const LOUDER: u16 = 115;
     pub const DARKER: u16 = 224;

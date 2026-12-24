@@ -1,10 +1,84 @@
 #!/bin/sh
+# Swap: room for programs when the memory is full.
+#   memory start|stop    makes it, takes it away
+#   memory set GB        how much there is, now and at each start (0 to 64)
+# The first of it is compressed memory, quick, up to half of what the
+# computer has. The rest is a file on the disk, used when that is full.
 export PATH=/usr/bin
-if [ "$1" = stop ]; then
-	swapoff /dev/zram0 2>/dev/null
+size=/etc/segos-swap
+file=/swapfile
+default=8
+
+of() { awk -v k="$1:" '$1 == k { print $2 }' /proc/meminfo; }
+
+wanted() {
+	n=$(cat $size 2>/dev/null)
+	case $n in
+	[0-9] | [1-5][0-9] | 6[0-4]) echo "$n" ;;
+	*) echo $default ;;
+	esac
+}
+
+start() {
+	all=$(($(wanted) * 1048576))
+	quick=$(($(of MemTotal) / 2))
+	[ $quick -gt $all ] && quick=$all
+	if [ $quick -gt 0 ]; then
+		modprobe zram 2>/dev/null
+		zramctl /dev/zram0 --algorithm zstd --size "${quick}K" &&
+			mkswap -q /dev/zram0 && swapon -p 100 /dev/zram0 || quick=0
+	fi
+	rest=$(((all - quick) / 1024))
+	short=0
+	# The live disc has no disk of its own.
+	if [ -e /etc/segos-live ] || [ $rest -lt 64 ]; then
+		rm -f $file
+		return 0
+	fi
+	# 4 GB of the disk stay free for everything else.
+	there=$(stat -c %s $file 2>/dev/null || echo 0)
+	free=$((($(stat -f -c '%a * %S' /) + there) / 1048576 - 4096))
+	if [ $rest -gt $free ]; then
+		echo "The disk has too little room for all of the swap." >&2
+		rest=$free short=4
+		[ $rest -lt 64 ] && { rm -f $file; return 4; }
+	fi
+	if [ "$there" != $((rest * 1048576)) ]; then
+		rm -f $file
+		(umask 077 && fallocate -l ${rest}M $file) || { rm -f $file; return 4; }
+	fi
+	chmod 600 $file && mkswap -q $file && swapon -p 10 $file && return $short
+}
+
+stop() {
+	[ -e /dev/zram0 ] && grep -q '^/dev/zram0 ' /proc/swaps && { swapoff /dev/zram0 || return 1; }
+	[ -e /dev/zram0 ] && zramctl --reset /dev/zram0 2>/dev/null
+	grep -q "^$file " /proc/swaps && { swapoff $file || return 1; }
+	return 0
+}
+
+case $1 in
+start)
+	start
 	exit 0
-fi
-modprobe zram || exit 0
-# Half of the memory, 8 GiB at most. It takes room only as it fills.
-kb=$(awk '/^MemTotal/ { k = int($2 / 2); print (k > 8388608) ? 8388608 : k }' /proc/meminfo)
-zramctl /dev/zram0 --algorithm zstd --size "${kb}K" && mkswap -q /dev/zram0 && swapon -p 100 /dev/zram0
+	;;
+stop)
+	stop
+	exit 0
+	;;
+set)
+	case $2 in
+	[0-9] | [1-5][0-9] | 6[0-4]) ;;
+	*) echo "memory set: 0 to 64 (GB)" >&2; exit 2 ;;
+	esac
+	echo "$2" >$size || exit 1
+	# What is swapped must fit into the memory for a moment.
+	used=$(($(of SwapTotal) - $(of SwapFree)))
+	if [ $((used + 262144)) -gt "$(of MemAvailable)" ] || ! stop; then
+		echo "Much of the swap is in use: this counts after a restart." >&2
+		exit 3
+	fi
+	start
+	;;
+*) echo "memory start|stop|set GB" >&2; exit 2 ;;
+esac

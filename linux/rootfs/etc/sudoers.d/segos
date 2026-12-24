@@ -2,3 +2,5 @@
 # Updating asks for no password: it takes no arguments, and installs only
 # what Artix or SegOS signed.
 %wheel ALL=(root) NOPASSWD: /usr/lib/segos/update ""
+# How much swap there is (Settings, Memory): a number, and nothing else.
+%wheel ALL=(root) NOPASSWD: /usr/lib/segos/memory set [0-9], /usr/lib/segos/memory set [0-9][0-9]

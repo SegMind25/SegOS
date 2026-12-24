@@ -246,6 +246,11 @@ fn in_terminal(a: &App) -> bool {
     a.cmd.starts_with("segterm -e ")
 }
 
+/// Whether name `a` is `b` and more words.
+fn longer(a: &str, b: &str) -> bool {
+    a.strip_prefix(b).is_some_and(|r| r.starts_with('-'))
+}
+
 /// The program a window belongs to, by the id it gives itself.
 pub fn of_window(apps: &[App], id: &str) -> Option<usize> {
     let id = id.to_lowercase();
@@ -258,6 +263,17 @@ pub fn of_window(apps: &[App], id: &str) -> Option<usize> {
         .or_else(|| by(&|a| program(&a.cmd) == id && !in_terminal(a)))
         // org.gnome.Calculator, of "gnome-calculator"'s.
         .or_else(|| by(&|a| a.id.to_lowercase().rsplit('.').next() == id.rsplit('.').next()))
+        // chromium-browser, of "chromium"'s.
+        .or_else(|| by(&|a| a.id.len() > 3 && longer(&id, &a.id.to_lowercase())))
+        .or_else(|| by(&|a| id.len() > 3 && longer(&a.id.to_lowercase(), &id)))
+}
+
+/// What the icon of a program without a `.desktop` file may be called.
+pub fn icon_of_id(id: &str) -> String {
+    match id.strip_prefix("steam_app_") {
+        Some(n) => format!("steam_icon_{n}"),
+        None => id.into(),
+    }
 }
 
 fn pins_file() -> Option<PathBuf> {
@@ -295,6 +311,21 @@ mod tests {
         GenericName=Web Browser\nExec=/usr/bin/brave \"--a b\" %U\nTerminal=false\n\
         Icon=brave-desktop\nType=Application\nStartupWMClass=Brave-browser\n\
         [Desktop Action new-window]\nName=New Window\nExec=/usr/bin/brave --new\n";
+
+    #[test]
+    fn windows_find_their_program() {
+        let app = |id: &str| App {
+            id: id.into(),
+            ..plain(id, id, "")
+        };
+        let apps = [app("brave-browser"), app("chromium"), app("steam")];
+        assert_eq!(of_window(&apps, "Brave-browser"), Some(0));
+        assert_eq!(of_window(&apps, "chromium-browser"), Some(1));
+        assert_eq!(of_window(&apps, "brave"), Some(0));
+        // A game is not Steam.
+        assert_eq!(of_window(&apps, "steam_app_570"), None);
+        assert_eq!(icon_of_id("steam_app_570"), "steam_icon_570");
+    }
 
     #[test]
     fn desktop_files() {

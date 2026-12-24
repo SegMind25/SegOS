@@ -373,6 +373,14 @@ impl Desk {
         if let Some((_, r)) = self.pin_rects().last() {
             cv.fill(Rect::new(r.x + r.w + 6, y + 12, 2, PANEL - 24), t.veil(50));
         }
+        if let (Some(r), Some((_, icon, name))) = (self.starting_rect(), &self.starting)
+            && let Some(f) = font.as_deref_mut()
+        {
+            self.draw_icon(cv, f, (r.x + 18, r.y + r.h / 2 + 1), 22, icon, name);
+            let base = r.y + r.h / 2 + if t.pixel { 6 } else { 5 };
+            let text = format!("{name} starts...");
+            cv.text_fit(f, 12, r.x + 36, base, &text, r.w - 44, rgb(t.dim));
+        }
         // One button per window.
         for (wi, r) in self.task_rects() {
             let win = &self.wins[wi];
@@ -415,7 +423,9 @@ impl Desk {
             };
             if let Some(f) = font.as_deref_mut() {
                 let app = self.app_of(win.key).map(|a| &self.apps[a]);
-                let own = app.map_or("", |a| a.icon.as_str());
+                // (Games and the like have an icon, but no .desktop file.)
+                let guess = crate::apps::icon_of_id(&s.app_id);
+                let own = app.map_or(guess.as_str(), |a| a.icon.as_str());
                 let name = app.map_or(name, |a| &a.name);
                 self.draw_icon(cv, f, (r.x + 18, r.y + r.h / 2 + 1), 22, own, name);
                 let title = if s.title.is_empty() {

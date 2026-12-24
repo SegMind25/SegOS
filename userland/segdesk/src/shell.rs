@@ -107,10 +107,43 @@ impl Desk {
             Some(k) if self.focus == Some(k) => self.minimize(k),
             Some(k) => self.focus_window(Some(k)),
             None => {
-                let cmd = self.apps[app].cmd.clone();
-                self.spawn(&cmd);
+                self.start_app(app);
             }
         }
+    }
+
+    /// Starts a program, and says so until its window is there.
+    pub(crate) fn start_app(&mut self, app: usize) {
+        let a = &self.apps[app];
+        let (cmd, icon, name) = (a.cmd.clone(), a.icon.clone(), a.name.clone());
+        self.starting = Some((Instant::now(), icon, name));
+        self.spawn(&cmd);
+        self.dirty = true;
+    }
+
+    /// Where it is said that a program starts: after the windows' buttons.
+    pub(crate) fn starting_rect(&self) -> Option<Rect> {
+        self.starting.as_ref()?;
+        let pins = self.pin_rects().last().map(|(_, r)| r.x + r.w + 10);
+        let left = pins.unwrap_or(PANEL + 6);
+        let x = self
+            .task_rects()
+            .last()
+            .map_or(left, |(_, r)| r.x + r.w + 6);
+        Some(Rect::new(
+            x,
+            self.h - PANEL + 5,
+            self.task_width() - 6,
+            PANEL - 10,
+        ))
+    }
+
+    fn task_width(&self) -> i32 {
+        let pins = self.pin_rects().last().map(|(_, r)| r.x + r.w + 10);
+        let left = pins.unwrap_or(PANEL + 6);
+        let right = self.update_rect().map_or(self.status_left(), |r| r.x - 6);
+        let n = self.wins.len() + self.starting.is_some() as usize;
+        ((right - left) / n.max(1) as i32).min(TASK_W)
     }
 
     pub(crate) fn task_rects(&self) -> Vec<(usize, Rect)> {
@@ -118,9 +151,7 @@ impl Desk {
         shown.sort_by_key(|&i| self.wins[i].opened);
         let pins = self.pin_rects().last().map(|(_, r)| r.x + r.w + 10);
         let left = pins.unwrap_or(PANEL + 6);
-        let right = self.update_rect().map_or(self.status_left(), |r| r.x - 6);
-        let n = shown.len().max(1) as i32;
-        let tw = ((right - left) / n).min(TASK_W);
+        let tw = self.task_width();
         shown
             .into_iter()
             .enumerate()
@@ -422,6 +453,7 @@ impl Desk {
             before,
             anchor: (None, None),
         });
+        self.starting = None;
         self.focus_window(Some(k));
         self.dirty = true;
     }
@@ -633,6 +665,7 @@ impl Desk {
     fn media_key(&mut self, code: u16) -> bool {
         match code {
             key::MUTE => self.step(Act::Mute, 0.0),
+            key::MIC_MUTE => self.step(Act::MicMute, 0.0),
             key::QUIETER => self.step(Act::Volume, -0.05),
             key::LOUDER => self.step(Act::Volume, 0.05),
             key::DARKER => self.step(Act::Light, -0.05),
@@ -806,7 +839,7 @@ impl Desk {
             if let (Some(s), Some((ox, oy))) = (self.surface(p.key), self.origin(p.key))
                 && Rect::new(ox, oy, s.w, s.h).contains(x, y)
             {
-                return Some((p.key, self.px - ox as f64, self.py - oy as f64));
+                return Some(self.part_under(p.key, (ox, oy)));
             }
         }
         for w in self.wins.iter().rev().filter(|w| !w.minimized) {
@@ -815,11 +848,26 @@ impl Desk {
             };
             if s.geo().contains(x - ox, y - oy)
                 || Rect::new(ox, oy, s.w, s.h).contains(x, y) && self.decorated(w.key)
+                || self.stands_out(w.key, x, y)
             {
-                return Some((w.key, self.px - ox as f64, self.py - oy as f64));
+                return Some(self.part_under(w.key, (ox, oy)));
             }
         }
         None
+    }
+
+    /// Whether something that lies on window `k` is here (it may be
+    /// larger than the window).
+    fn stands_out(&self, k: SKey, x: i32, y: i32) -> bool {
+        self.part_at(k, x, y).is_some_and(|p| p != k)
+    }
+
+    /// The part of `k` under the pointer, or `k` itself, at `from`.
+    fn part_under(&self, k: SKey, from: (i32, i32)) -> (SKey, f64, f64) {
+        let part = self.part_at(k, self.px as i32, self.py as i32);
+        let at = part.and_then(|p| Some((p, self.origin(p)?)));
+        let (k, (x, y)) = at.unwrap_or((k, from));
+        (k, self.px - x as f64, self.py - y as f64)
     }
 
     pub(crate) fn window_at(&self, x: i32, y: i32) -> Option<usize> {
@@ -833,7 +881,9 @@ impl Desk {
                 .map(|s| s.geo())
                 .unwrap_or(Rect::new(0, 0, 0, 0));
             let top = if self.decorated(w.key) { TITLE } else { 0 };
-            Rect::new(w.x, w.y - top, g.w, g.h + top).contains(x, y) || self.edges_at(i, x, y) != 0
+            Rect::new(w.x, w.y - top, g.w, g.h + top).contains(x, y)
+                || self.edges_at(i, x, y) != 0
+                || self.stands_out(w.key, x, y)
         })
     }
 
@@ -976,7 +1026,7 @@ impl Desk {
             let l = &self.constraints[i];
             let k = SKey { c: l.c, s: l.s };
             let on = free
-                && self.ptr_focus == Some(k)
+                && self.ptr_focus.map(|f| self.root(f)) == Some(self.root(k))
                 && self.focus.is_some_and(|f| f.c == l.c)
                 && (l.on || !self.constraints.iter().any(|m| m.on));
             if on != l.on {
@@ -1214,7 +1264,7 @@ impl Desk {
             self.dismiss_popups();
         }
         let pop = |k| self.pops.iter().any(|p| p.key == k);
-        if self.ptr_focus.is_some_and(pop) {
+        if self.ptr_focus.map(|k| self.root(k)).is_some_and(pop) {
             return self.client_button(button, down);
         }
         if let Some(i) = self.window_at(x, y) {
@@ -1299,6 +1349,9 @@ impl Desk {
             return self.menu_scroll(-v);
         }
         // Over the panel's tray it turns the volume.
+        if self.hover == Hover::Quick(Act::Mic) {
+            return self.step(Act::Mic, 0.05 * v.signum() as f32);
+        }
         if self.hover == Hover::Clock || self.hover == Hover::Quick(Act::Volume) {
             let by = 0.05 * v.signum() as f32;
             return self.step(Act::Volume, by);
@@ -1524,8 +1577,7 @@ impl Desk {
     /// Starts the launcher's `i`th program shown.
     fn menu_start(&mut self, i: usize) {
         if let Some(&app) = self.menu_apps().get(i) {
-            let cmd = self.apps[app].cmd.clone();
-            self.spawn(&cmd);
+            self.start_app(app);
             self.menu_open = false;
         }
     }

@@ -105,7 +105,8 @@
           <ul>
             <li><strong>Start a program:</strong> press the Windows key, type part of its name, press Enter.</li>
             <li><strong>Pin it:</strong> right-click it in the launcher or on the bar.</li>
-            <li><strong>Sound, light, Wi-Fi, Bluetooth, notifications:</strong> click the clock. The wheel over it changes the volume.</li>
+            <li><strong>Sound, light, Wi-Fi, Bluetooth, notifications:</strong> click the clock. The microphone is there too. The wheel over the clock changes the volume.</li>
+            <li><strong>Swap:</strong> 8 GB, made by itself. Settings, Memory changes how much.</li>
             <li><strong>Snap a window:</strong> drag it to an edge for a half, to a corner for a quarter, to the top for all of the screen.</li>
             <li><strong>Light and dark:</strong> the sun in the launcher, or behind the clock.</li>
             <li><strong>Screenshots:</strong> <kbd>Print</kbd>. They are in Pictures and on the clipboard.</li>
@@ -206,14 +207,14 @@
           <figure class="cmd">
             <figcaption>3. Download the new version and check it</figcaption>
             <pre><code>cd ~
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.0</span>/segos-linux-<span data-version>0.2.0</span>-1-x86_64.pkg.tar.zst
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.0</span>/SHA256SUMS
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.1</span>/segos-linux-<span data-version>0.2.1</span>-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.1</span>/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS</code></pre>
           </figure>
           <p>The last line has to end in <strong>OK</strong>. If it does not, stop there and download again.</p>
           <figure class="cmd">
             <figcaption>4. Install it</figcaption>
-            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.2.0</span>-1-x86_64.pkg.tar.zst</code></pre>
+            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.2.1</span>-1-x86_64.pkg.tar.zst</code></pre>
           </figure>
           <figure class="cmd">
             <figcaption>5. Only from 0.1.0: the launcher&rsquo;s new list of programs</figcaption>

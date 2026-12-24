@@ -218,6 +218,9 @@ pub enum Role {
     Sub,
 }
 
+/// A wl_region: what was added (true) and taken away, in that order.
+pub type Region = Vec<(Rect, bool)>;
+
 #[derive(Default)]
 pub struct Surface {
     /// Pending state, applied on commit.
@@ -233,6 +236,10 @@ pub struct Surface {
     /// If those are not the picture's own: what the program drew.
     pub raw: (Vec<u32>, i32, i32),
     pub opaque: bool,
+    /// Where it wants the pointer (everywhere if None), and what that is
+    /// after the next commit.
+    pub input: Option<Region>,
+    pub input_next: Option<Option<Region>>,
     pub mapped: bool,
     /// Frame callbacks to answer after the next frame.
     pub frames: Vec<u32>,
@@ -364,6 +371,7 @@ pub struct Client {
     pub pools: HashMap<u32, Rc<RefCell<Pool>>>,
     pub buffers: HashMap<u32, Buffer>,
     pub positioners: HashMap<u32, Positioner>,
+    pub regions: HashMap<u32, Region>,
     pub pointers: Vec<u32>,
     pub relatives: Vec<u32>,
     pub keyboards: Vec<u32>,
@@ -426,6 +434,7 @@ impl Client {
             pools: HashMap::new(),
             buffers: HashMap::new(),
             positioners: HashMap::new(),
+            regions: HashMap::new(),
             pointers: Vec::new(),
             relatives: Vec::new(),
             keyboards: Vec::new(),
@@ -719,6 +728,9 @@ pub struct Desk {
     /// The quick panel is open; and which slider is held.
     pub quick: bool,
     pub sliding: Option<crate::quick::Act>,
+    /// The program that was just started, until its window is there: since
+    /// when, its icon and its name.
+    pub starting: Option<(Instant, String, String)>,
     /// The volume or the light, shown large for a moment after a key.
     pub level: Option<(Instant, crate::quick::Act)>,
     /// The clipboard's last texts are shown.
@@ -826,6 +838,7 @@ impl Desk {
             choices: None,
             quick: false,
             sliding: None,
+            starting: None,
             level: None,
             texts: false,
             cutting: None,
@@ -977,6 +990,35 @@ impl Desk {
 
     pub fn win_index(&self, k: SKey) -> Option<usize> {
         self.wins.iter().position(|w| w.key == k)
+    }
+
+    /// The window or popup that `k` is a part of.
+    pub fn root(&self, mut k: SKey) -> SKey {
+        // (A program could put them in a circle.)
+        for _ in 0..16 {
+            match self.surface(k) {
+                Some(s) if s.role == Role::Sub && s.parent.is_some() => k.s = s.parent.unwrap(),
+                _ => break,
+            }
+        }
+        k
+    }
+
+    /// The part of `k` at a point of the screen that wants the pointer: the
+    /// uppermost of the surfaces that lie on it, or itself.
+    pub fn part_at(&self, k: SKey, x: i32, y: i32) -> Option<SKey> {
+        let s = self.surface(k)?;
+        let mut parts = s.children.iter().rev();
+        if let Some(p) = parts.find_map(|&ch| self.part_at(SKey { c: k.c, s: ch }, x, y)) {
+            return Some(p);
+        }
+        let (ox, oy) = self.origin(k)?;
+        let (x, y) = (x - ox, y - oy);
+        let wanted = s.input.as_ref().is_none_or(|i| {
+            let last = i.iter().rev().find(|(r, _)| r.contains(x, y));
+            last.is_some_and(|l| l.1)
+        });
+        (wanted && Rect::new(0, 0, s.w, s.h).contains(x, y)).then_some(k)
     }
 
     /// Where surface `k`'s (0, 0) is on the screen.
@@ -1358,6 +1400,47 @@ pub mod tests {
         assert_eq!(p.place((0, 500), (800, 600)), (10, -100));
         // At the right edge it is moved to the left.
         assert_eq!(p.place((750, 0), (800, 600)).0, -50);
+    }
+
+    #[test]
+    fn what_lies_on_a_window_gets_its_own_clicks() {
+        let mut t = Tester::new();
+        let (k, _) = t.window(600, 400, None);
+        // A browser's question, on a surface of its own (wl_subsurface).
+        let (s, sub) = (t.id(), t.id());
+        t.ask(3, 0, &[s]);
+        t.ask(9, 1, &[sub, s, k.s]);
+        t.ask(sub, 1, &[400, 50]);
+        let part = SKey { c: k.c, s };
+        {
+            let s = t.d.surface_mut(part).unwrap();
+            (s.w, s.h, s.pix) = (150, 100, vec![0; 15000]);
+        }
+        t.ask(s, 6, &[]);
+        let (ox, oy) = t.d.origin(k).unwrap();
+        let over = |t: &mut Tester, x: i32, y: i32| {
+            (t.d.px, t.d.py) = ((ox + x) as f64, (oy + y) as f64);
+            t.d.under_pointer().map(|u| (u.0.s, u.1 as i32, u.2 as i32))
+        };
+        assert_eq!(over(&mut t, 410, 60), Some((s, 10, 10)));
+        assert_eq!(over(&mut t, 390, 60), Some((k.s, 390, 60)));
+        assert_eq!(t.d.root(part), k);
+        // Half of it does not want the pointer, after the next commit.
+        let r = t.id();
+        t.ask(3, 1, &[r]);
+        t.ask(r, 1, &[0, 0, 150, 100]);
+        t.ask(r, 2, &[0, 0, 75, 100]);
+        t.ask(s, 5, &[r]);
+        assert_eq!(over(&mut t, 410, 60), Some((s, 10, 10)));
+        t.ask(s, 6, &[]);
+        assert_eq!(over(&mut t, 410, 60), Some((k.s, 410, 60)));
+        assert_eq!(over(&mut t, 500, 60), Some((s, 100, 10)));
+        // It may stand out of its window, and a click there is the window's.
+        t.ask(sub, 1, &[550, 50]);
+        t.ask(s, 5, &[0]);
+        t.ask(s, 6, &[]);
+        assert_eq!(over(&mut t, 650, 60), Some((s, 100, 10)));
+        assert_eq!(t.d.window_at(ox + 650, oy + 60), Some(0));
     }
 
     #[test]

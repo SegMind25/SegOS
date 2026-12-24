@@ -24,6 +24,7 @@ const NOTE_H: i32 = 58;
 /// So many notifications fit in the panel, and on the screen.
 const NOTES: usize = 4;
 const BANNERS: usize = 3;
+pub const START_TIME: Duration = Duration::from_secs(12);
 pub const LEVEL_TIME: Duration = Duration::from_millis(1500);
 
 /// A thing to click in the quick panel.
@@ -39,6 +40,8 @@ pub enum Act {
     Shot,
     Mute,
     Volume,
+    MicMute,
+    Mic,
     Light,
     Clear,
     Note(u32),
@@ -73,6 +76,7 @@ impl Desk {
         let now = self.knobs.now();
         let sliders: Vec<(Act, bool)> = vec![
             (Act::Volume, now.volume.is_some()),
+            (Act::Mic, now.mic.is_some()),
             (Act::Light, now.light.is_some()),
         ];
         let sliders = sliders.into_iter().filter(|s| s.1);
@@ -111,9 +115,12 @@ impl Desk {
         }
         y += 3 * (TILE_H + 8);
         for (act, _) in sliders {
-            if act == Act::Volume {
-                out.push((Rect::new(all.x + PAD, y + 4, 34, 34), Act::Mute));
-            }
+            let sign = match act {
+                Act::Volume => Some(Act::Mute),
+                Act::Mic => Some(Act::MicMute),
+                _ => None,
+            };
+            out.extend(sign.map(|s| (Rect::new(all.x + PAD, y + 4, 34, 34), s)));
             let r = Rect::new(all.x + PAD + 44, y + 10, WIDTH - 2 * PAD - 94, 22);
             out.push((r, act));
             y += SLIDER_H;
@@ -307,7 +314,8 @@ impl Desk {
                 self.cutting = Some(None);
             }
             Act::Mute => self.knobs.go(Do::Muted(!now.muted)),
-            Act::Volume | Act::Light => {
+            Act::MicMute => self.knobs.go(Do::MicOff(!now.mic_off)),
+            Act::Volume | Act::Mic | Act::Light => {
                 self.sliding = Some(a);
                 self.slide();
             }
@@ -335,6 +343,7 @@ impl Desk {
         let v = ((self.px as i32 - r.x) as f32 / r.w as f32).clamp(0.0, 1.0);
         self.knobs.go(match a {
             Act::Volume => Do::Volume(v),
+            Act::Mic => Do::Mic(v),
             _ => Do::Light(v.max(0.05)),
         });
         self.dirty = true;
@@ -345,6 +354,11 @@ impl Desk {
         let now = self.knobs.now();
         match a {
             Act::Mute => self.knobs.go(Do::Muted(!now.muted)),
+            Act::MicMute => self.knobs.go(Do::MicOff(!now.mic_off)),
+            Act::Mic => {
+                let v = now.mic.unwrap_or(0.4);
+                self.knobs.go(Do::Mic((v + by).clamp(0.0, 1.0)));
+            }
             Act::Volume => {
                 // (Not known yet: it is asked for anew.)
                 let v = now.volume.unwrap_or(0.4);
@@ -620,16 +634,21 @@ impl Desk {
                         let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
                         icons::draw(cv, t.pixel, icon, cx, cy, 18, ink);
                     }
-                    Act::Mute => {
-                        let off = now.muted || now.volume == Some(0.0);
-                        let icon = if off { Icon::Muted } else { Icon::Sound };
+                    Act::Mute | Act::MicMute => {
+                        let icon = match act {
+                            Act::MicMute if now.mic_off => Icon::MicOff,
+                            Act::MicMute => Icon::Mic,
+                            _ if now.muted || now.volume == Some(0.0) => Icon::Muted,
+                            _ => Icon::Sound,
+                        };
                         let ink = if over { t.accent } else { t.text };
                         let (cx, cy) = (r.x + r.w / 2, r.y + r.h / 2);
                         icons::draw(cv, t.pixel, icon, cx, cy, 22, ink);
                     }
-                    Act::Volume | Act::Light => {
+                    Act::Volume | Act::Mic | Act::Light => {
                         let v = match act {
                             Act::Volume => now.volume,
+                            Act::Mic => now.mic,
                             _ => now.light,
                         };
                         let v = v.unwrap_or(0.0);
@@ -637,7 +656,12 @@ impl Desk {
                             let at = (r.x - 27, r.y + r.h / 2);
                             icons::draw(cv, t.pixel, Icon::Sun, at.0, at.1, 22, t.text);
                         }
-                        self.bar(cv, *r, v, *act == Act::Volume && now.muted);
+                        let dead = match act {
+                            Act::Volume => now.muted,
+                            Act::Mic => now.mic_off,
+                            _ => false,
+                        };
+                        self.bar(cv, *r, v, dead);
                         let text = format!("{:.0}%", v * 100.0);
                         let x = all.x + all.w - PAD - font.width(&text, 11);
                         cv.text(font, 11, x, r.y + 15, &text, rgb(t.dim));
@@ -690,8 +714,15 @@ impl Desk {
             let now = self.knobs.now();
             let r = Rect::new((self.w - 280) / 2, self.h - PANEL - 90, 280, 56);
             plate(cv, t, r);
-            let off = now.muted && a != Act::Light;
+            let mic = matches!(a, Act::Mic | Act::MicMute);
+            let off = match a {
+                Act::Light => false,
+                _ if mic => now.mic_off,
+                _ => now.muted,
+            };
             let (icon, v) = match a {
+                _ if mic && off => (Icon::MicOff, now.mic),
+                _ if mic => (Icon::Mic, now.mic),
                 Act::Light => (Icon::Sun, now.light),
                 _ if off => (Icon::Muted, now.volume),
                 _ => (Icon::Sound, now.volume),

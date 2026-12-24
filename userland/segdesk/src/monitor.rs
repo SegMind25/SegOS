@@ -25,6 +25,15 @@ pub fn disk_space(p: &Path) -> Option<(u64, u64)> {
     (unsafe { statfs(p.as_ptr(), &mut b) } == 0).then(|| (b[2] * b[1], b[4] * b[1]))
 }
 
+/// An amount of memory, counted as it is sold: 1 GB is 1024 MB.
+pub fn ram_text(bytes: u64) -> String {
+    let gb = bytes as f64 / (1u64 << 30) as f64;
+    match gb {
+        g if g < 1.0 => format!("{:.0} MB", g * 1024.0),
+        g => format!("{g:.1} GB").replace(".0 GB", " GB"),
+    }
+}
+
 /// A line of /proc/meminfo, in bytes.
 pub fn memory(what: &str) -> u64 {
     std::fs::read_to_string("/proc/meminfo")
@@ -360,9 +369,17 @@ impl Monitor {
         let used = self.mem.back().copied().unwrap_or(0.0);
         let s = format!(
             "{} of {}",
-            size_text((total as f64 * used as f64) as u64),
-            size_text(total)
+            ram_text((total as f64 * used as f64) as u64),
+            ram_text(total)
         );
+        let swap = memory("SwapTotal");
+        let s = match swap {
+            0 => format!("{s}, no swap"),
+            _ => {
+                let used = swap.saturating_sub(memory("SwapFree"));
+                format!("{s}, swap {} of {}", ram_text(used), ram_text(swap))
+            }
+        };
         let mem: Vec<f32> = self.mem.iter().copied().collect();
         self.graph(ui, b, "Memory", &s, &[mem]);
         // The network's graph is as high as its fastest second.
