@@ -351,6 +351,81 @@ pub fn test(iso: &Path) -> Result<(), String> {
     )?;
     m.power_off("sudo shutdown -p")?;
     let _ = std::fs::remove_file(&disk);
-    println!("xtask: the Linux edition starts, installs and starts again");
+    gears(iso)?;
+    println!("xtask: the Linux edition starts, installs, starts again and draws in 3D");
     Ok(())
+}
+
+/// Starts the disc with a 3D card, runs an OpenGL program there and looks
+/// for what it draws in the desktop's own picture of the screen.
+fn gears(iso: &Path) -> Result<(), String> {
+    let program = ["glxgears.x86_64-linux-gnu", "glxgears"]
+        .map(|n| Path::new("/usr/bin").join(n))
+        .into_iter()
+        .find(|p| p.exists())
+        .ok_or("no glxgears (Ubuntu's package mesa-utils)")?;
+    let args = [
+        "-m",
+        "3G",
+        "-vga",
+        "none",
+        "-device",
+        "virtio-vga-gl",
+        "-display",
+        "sdl,gl=on",
+        "-cdrom",
+        &iso.display().to_string(),
+        "-drive",
+        &format!(
+            "if=virtio,format=raw,readonly=on,file={}",
+            program.display()
+        ),
+    ]
+    .map(String::from);
+    let mut m = Machine::start(&args)?;
+    m.wait("(automatic login)", 300)?;
+    m.wait("$", 60)?;
+    m.run(
+        "PS1=; stty -echo cols 200; echo READY-$((6*7))",
+        "READY-42",
+        30,
+    )?;
+    m.run(
+        "for i in $(seq 60); do [ -S /tmp/.X11-unix/X0 ] && break; sleep 1; done; \
+         sudo cat /dev/vda > /tmp/gears; chmod +x /tmp/gears; \
+         { DISPLAY=:0 /tmp/gears -info > /tmp/said 2>&1 & }; \
+         for i in $(seq 90); do grep -q 'frames in' /tmp/said && break; sleep 1; done; \
+         grep -o '= virgl' /tmp/said",
+        "= virgl",
+        180,
+    )?;
+    // Two pictures: the faces of the gears each have one colour, and they
+    // turn. (The files are not compressed.)
+    let print = "{\"type\":\"qcode\",\"data\":\"print\"}";
+    for n in 1..=2 {
+        crate::qmp(&format!(
+            "{{\"execute\":\"send-key\",\"arguments\":{{\"keys\":[{print}]}}}}"
+        ))?;
+        m.run(
+            &format!(
+                "for i in $(seq 30); do [ $(ls ~/Pictures/*.png 2>/dev/null | wc -l) = {n} ] && \
+                 break; sleep 1; done; sleep 2; echo SHOT-$(ls ~/Pictures/*.png | wc -l)"
+            ),
+            &format!("SHOT-{n}"),
+            60,
+        )?;
+    }
+    m.run(
+        "for f in ~/Pictures/*.png; do od -An -v -tx1 $f | tr -d ' \\n' > /tmp/shot; \
+         for c in c11800 00c130 3030f2; do grep -c $c$c$c$c /tmp/shot; done; done | \
+         tr -d '\\n' | sed 's/^/FACES-/'; echo",
+        "FACES-111111",
+        60,
+    )?;
+    m.run(
+        "echo PICTURES-$(md5sum ~/Pictures/*.png | cut -c1-32 | sort -u | wc -l)",
+        "PICTURES-2",
+        30,
+    )?;
+    m.power_off("sudo shutdown -p")
 }

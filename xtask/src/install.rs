@@ -45,9 +45,13 @@ impl Machine {
     }
 
     fn spawn(mut qemu: Command, args: &[String]) -> Result<Machine, String> {
+        // (One with a 3D card needs a display, whose window nobody sees.)
+        if !args.iter().any(|a| a == "-display") {
+            qemu.args(["-display", "none"]);
+        }
         let mut child = qemu
             .args(args)
-            .args(["-display", "none"])
+            .env("SDL_VIDEODRIVER", "offscreen")
             .args(["-device", "qemu-xhci,id=xhci"])
             .args(["-device", "usb-kbd,bus=xhci.0"])
             .args(["-device", "usb-mouse,bus=xhci.0"])

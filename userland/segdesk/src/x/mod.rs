@@ -317,6 +317,8 @@ pub struct Server {
     /// Presented pictures that wait, and those the desktop has.
     flips: Vec<present::Flip>,
     lent: Vec<present::Lent>,
+    /// Gets pictures out of the graphics card's memory.
+    copier: Rc<RefCell<crate::copier::Copier>>,
     fonts: HashMap<String, Rc<req::CoreFont>>,
     nothing: Pic,
     log: bool,
@@ -359,7 +361,7 @@ impl Door {
     }
 
     pub fn start(&mut self, socket: &str, runtime: &str) -> std::io::Result<()> {
-        let mut c = std::process::Command::new(std::env::current_exe()?);
+        let mut c = std::process::Command::new("/proc/self/exe");
         c.arg("--segx");
         for l in &self.listeners {
             sys::set_cloexec(l.as_raw_fd(), false)?;
@@ -456,6 +458,7 @@ pub fn owner(id: Xid) -> Cid {
 
 impl Server {
     pub fn new(w: i32, h: i32, way: Option<way::Way>) -> Server {
+        let card = way.as_ref().and_then(|w| w.card.clone());
         let mut s = Server {
             w,
             h,
@@ -475,6 +478,7 @@ impl Server {
             presents: Vec::new(),
             flips: Vec::new(),
             lent: Vec::new(),
+            copier: Rc::new(RefCell::new(crate::copier::Copier::new(card))),
             fonts: HashMap::new(),
             nothing: Image::shared(1, 1, 24),
             log: false,

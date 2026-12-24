@@ -897,9 +897,11 @@ The demo: Firefox and Chromium run on the Wayland desktop.
 12. **X11 programs** (`userland/segdesk/src/x`, done for ordinary ones):
     an X11 server that is a Wayland client of the desktop, a process of its
     own (`segdesk --segx`) that starts when the first X11 program connects.
-    Core drawing, RENDER, SHM, XKB, input, the clipboard, and GLX for Mesa's
-    drawing on the processor. No DRI3: nothing is drawn by the graphics
-    card.
+    Core drawing, RENDER, SHM, XKB, input, the clipboard, GLX for Mesa's
+    drawing on the processor, and DRI3 with Present for the graphics card's.
+    Pictures come out of the card's memory by a process that has the card
+    copy them (`segdesk --copier`, `copier.rs`), unless the processor was
+    seen to read the same there and as fast.
 13. **Mounts belong to places** (done): a lookup knows the mount it is in
     (`fs::Place`), as do an open file, the working and the root directory.
     What is mounted on a directory is seen where it was mounted, not where

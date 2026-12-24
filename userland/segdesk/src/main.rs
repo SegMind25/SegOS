@@ -16,6 +16,7 @@ mod apps;
 mod battery;
 mod calc;
 mod clip;
+mod copier;
 mod desk;
 mod disk;
 mod drm;
@@ -102,6 +103,10 @@ fn main() {
     }
     if name == "segterm" || args.get(1).is_some_and(|a| a == "--term") {
         segterm::main(&args);
+        return;
+    }
+    if args.get(1).is_some_and(|a| a == "--copier") {
+        copier::main(&args[2..]);
         return;
     }
     if name == "segx" || args.get(1).is_some_and(|a| a == "--segx") {

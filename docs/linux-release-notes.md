@@ -21,9 +21,9 @@ disk.
 - Tested in virtual machines, **not yet on real PCs**: try it from the USB
   stick first, and make a backup before you install it.
 - **Games were not tried yet.** Wayland and X11 programs draw with the
-  graphics card; for X11 ones that is new, and was tried with `glxgears` on
-  SegOS's own kernel in a virtual machine. What a card draws is copied to
-  the screen, which costs speed, most of all on AMD's and NVIDIA's cards.
+  graphics card; for X11 ones that is new, and was tried with `glxgears` in
+  a virtual machine only. What a card draws is copied to the screen, by the
+  card itself where that is faster; that costs some speed.
 
 `SHA256SUMS` has the checksum: `sha256sum -c SHA256SUMS`.
 

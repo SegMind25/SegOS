@@ -1,6 +1,7 @@
 //! Wayland requests: the core protocol (compositor, shm, seat, output,
 //! data device, subsurfaces), xdg-shell and xdg-decoration.
 
+use crate::copier::{Copier, Source};
 use crate::desk::*;
 use crate::gfx::Rect;
 use crate::sys::Map;
@@ -131,7 +132,8 @@ impl Desk {
                 let pool = Rc::new(RefCell::new(Pool {
                     map,
                     fd,
-                    gpu: false,
+                    gpu: None,
+                    slot: None,
                 }));
                 self.add_obj(c, id, Kind::Pool, 1);
                 if let Some(cl) = self.clients.get_mut(&c) {
@@ -349,7 +351,10 @@ impl Desk {
                     .pop_front()
                     .ok_or("a plane without a file descriptor")?;
                 let _index = a.u32();
-                let plane = (fd, a.u32(), a.u32());
+                let (offset, stride) = (a.u32(), a.u32());
+                let modifier = (a.u32() as u64) << 32 | a.u32() as u64;
+                let plane = (fd, offset, stride, modifier);
+                self.copier.start();
                 cl.planes.entry(obj).or_default().push(plane);
             }
             (Kind::DmabufParams, 2) => {
@@ -725,7 +730,7 @@ impl Desk {
         if let Some(att) = s.attach.take() {
             match att.and_then(|b| cl.buffers.get(&b).map(|buf| (b, buf))) {
                 Some((id, buf)) => {
-                    changed = copy_buffer(buf, s);
+                    changed = copy_buffer(buf, s, &mut self.copier);
                     release = Some(id);
                 }
                 None => {
@@ -863,7 +868,7 @@ impl Desk {
         };
         let planes = cl.planes.insert(params, Vec::new()).unwrap_or_default();
         let known = FORMATS.iter().find(|f| f.0 == format);
-        let (Some(&(fd, offset, stride)), Some(&(_, _, shm)), true) =
+        let (Some(&(fd, offset, stride, modifier)), Some(&(_, _, shm)), true) =
             (planes.first(), known, planes.len() == 1 && w > 0 && h > 0)
         else {
             for (fd, ..) in planes {
@@ -874,7 +879,12 @@ impl Desk {
         let len = offset as usize + stride as usize * h as usize;
         let map = Map::new(fd, len, 0, false).ok();
         let shown = map.is_some();
-        let pool = Rc::new(RefCell::new(Pool { map, fd, gpu: true }));
+        let pool = Rc::new(RefCell::new(Pool {
+            map,
+            fd,
+            gpu: Some((format, modifier)),
+            slot: None,
+        }));
         cl.buffers.insert(
             id,
             Buffer {
@@ -1013,21 +1023,36 @@ impl Desk {
 
 /// Copies an shm buffer's pixels into the surface.
 /// Takes the picture in `buf`; returns the part of it that is new.
-fn copy_buffer(buf: &Buffer, s: &mut Surface) -> Rect {
-    let pool = buf.pool.borrow();
+fn copy_buffer(buf: &Buffer, s: &mut Surface, copier: &mut Copier) -> Rect {
+    let mut pool = buf.pool.borrow_mut();
+    let pool = &mut *pool;
     let Some(map) = &pool.map else {
         return Rect::default();
     };
+    let copied = pool.gpu.is_some_and(|(format, modifier)| {
+        let from = Source {
+            fd: pool.fd,
+            w: buf.w,
+            h: buf.h,
+            offset: buf.offset,
+            stride: buf.stride,
+            format,
+            modifier,
+            map: Some(map),
+        };
+        copier.fetch(&mut pool.slot, &from)
+    });
+    let (map, offset, stride) = match &pool.slot {
+        Some(slot) if copied => (&slot.map, 0, buf.w as usize * 4),
+        _ => (map, buf.offset, buf.stride),
+    };
+    let mapped = pool.gpu.is_some() && !copied;
     let (w, h) = (buf.w.max(0) as usize, buf.h.max(0) as usize);
     let bytes = map.bytes();
-    if w == 0
-        || h == 0
-        || buf.stride < w * 4
-        || buf.offset + (h - 1) * buf.stride + w * 4 > bytes.len()
-    {
+    if w == 0 || h == 0 || stride < w * 4 || offset + (h - 1) * stride + w * 4 > bytes.len() {
         return Rect::default();
     }
-    if pool.gpu {
+    if mapped {
         // What the GPU drew, finished and where the processor sees it.
         let _ = crate::sys::dmabuf_sync(pool.fd, true);
     }
@@ -1037,7 +1062,7 @@ fn copy_buffer(buf: &Buffer, s: &mut Surface) -> Rect {
         s.pix = vec![0; w * h];
     }
     for y in 0..h {
-        let row = &bytes[buf.offset + y * buf.stride..buf.offset + y * buf.stride + w * 4];
+        let row = &bytes[offset + y * stride..offset + y * stride + w * 4];
         let old = &mut s.pix[y * w..(y + 1) * w];
         let new = || {
             row.chunks_exact(4)
@@ -1053,7 +1078,7 @@ fn copy_buffer(buf: &Buffer, s: &mut Surface) -> Rect {
             *d = p;
         }
     }
-    if pool.gpu {
+    if mapped {
         let _ = crate::sys::dmabuf_sync(pool.fd, false);
     }
     s.w = w as i32;

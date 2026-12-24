@@ -5,6 +5,7 @@
 
 use super::region::Region;
 use super::*;
+use crate::copier::{Copier, NOT_TOLD, Slot, Source};
 use crate::wire::Event;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI32, Ordering};
@@ -28,7 +29,6 @@ enum Mode {
 /// The one modifier: rows of pixels, one below the other, which the
 /// processor and every card can read.
 const LINEAR: u64 = 0;
-const NOT_TOLD: u64 = 0x00ff_ffff_ffff_ffff;
 
 /// A buffer of the graphics card's.
 pub struct Dma {
@@ -37,6 +37,8 @@ pub struct Dma {
     stride: u32,
     modifier: u64,
     map: RefCell<sys::Map>,
+    slot: RefCell<Option<Slot>>,
+    copier: Rc<RefCell<Copier>>,
     /// Its name with the desktop, once it was shown there.
     pub buffer: Cell<u32>,
     /// Where names go that are not needed any more.
@@ -276,6 +278,8 @@ impl Server {
             stride,
             modifier,
             map: RefCell::new(map),
+            slot: RefCell::new(None),
+            copier: self.copier.clone(),
             buffer: Cell::new(0),
             dead: dead.unwrap_or_default(),
         });
@@ -682,6 +686,15 @@ impl Server {
     }
 }
 
+/// How a buffer's pixels are, for the card: with alpha or without.
+fn format_of(depth: u8) -> u32 {
+    if depth == 32 {
+        0x3432_5241
+    } else {
+        0x3432_5258
+    }
+}
+
 impl way::Way {
     /// Makes a buffer known to the desktop.
     fn name_buffer(&mut self, img: &Image, card: &Dma) -> u32 {
@@ -696,11 +709,7 @@ impl way::Way {
                 .u32(card.modifier as u32),
         );
         let _ = self.wl.flush(&[card.fd]);
-        let format = if img.depth == 32 {
-            0x3432_5241
-        } else {
-            0x3432_5258
-        };
+        let format = format_of(img.depth);
         self.wl.send(
             Event::new(params, 3)
                 .u32(id)
@@ -718,8 +727,27 @@ impl Image {
     /// Reads what the graphics card drew.
     fn load(&mut self) {
         let Some(card) = &self.card else { return };
-        let _ = sys::dmabuf_sync(card.fd, true);
         let map = card.map.borrow();
+        let from = Source {
+            fd: card.fd,
+            w: self.w,
+            h: self.h,
+            offset: card.offset as usize,
+            stride: card.stride as usize,
+            format: format_of(self.depth),
+            modifier: card.modifier,
+            map: Some(&map),
+        };
+        let mut slot = card.slot.borrow_mut();
+        if card.copier.borrow_mut().fetch(&mut slot, &from)
+            && let Some(slot) = &*slot
+        {
+            for (d, p) in self.px.iter_mut().zip(slot.map.bytes().chunks_exact(4)) {
+                *d = u32::from_ne_bytes([p[0], p[1], p[2], p[3]]);
+            }
+            return;
+        }
+        let _ = sys::dmabuf_sync(card.fd, true);
         let rows = map.bytes()[card.offset as usize..].chunks(card.stride as usize);
         let w = self.w as usize;
         for (to, from) in self.px.chunks_exact_mut(w).zip(rows) {

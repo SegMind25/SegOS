@@ -76,8 +76,10 @@ pub struct Obj {
 pub struct Pool {
     pub map: Option<Map>,
     pub fd: RawFd,
-    /// A dma-buf the GPU draws into.
-    pub gpu: bool,
+    /// A dma-buf the GPU draws into: its format and modifier.
+    pub gpu: Option<(u32, u64)>,
+    /// Where the card copies it to.
+    pub slot: Option<crate::copier::Slot>,
 }
 
 /// Pixel formats of dma-bufs: the DRM code, the modifier and the wl_shm
@@ -95,20 +97,21 @@ pub struct Gpu {
     pub dev: u64,
     /// `FORMATS`, as a file for the clients.
     pub table: RawFd,
+    pub node: std::path::PathBuf,
 }
 
 impl Gpu {
     fn find() -> Option<Gpu> {
         use std::os::unix::fs::MetadataExt;
         let node = crate::drm::render_node().filter(|n| crate::drm::readable(n))?;
-        let dev = std::fs::metadata(node).ok()?.rdev();
+        let dev = std::fs::metadata(&node).ok()?.rdev();
         let mut t = Vec::new();
         for (format, modifier, _) in FORMATS {
             t.extend_from_slice(&(format as u64).to_ne_bytes());
             t.extend_from_slice(&modifier.to_ne_bytes());
         }
         let table = sys::memfd_with(&t).ok()?;
-        Some(Gpu { dev, table })
+        Some(Gpu { dev, table, node })
     }
 }
 
@@ -208,7 +211,7 @@ pub struct Client {
     /// Clipboard sources and the types they offer.
     pub sources: HashMap<u32, Vec<String>>,
     /// Planes given to dma-buf params: fd, offset, stride.
-    pub planes: HashMap<u32, Vec<(RawFd, u32, u32)>>,
+    pub planes: HashMap<u32, Vec<(RawFd, u32, u32, u64)>>,
     pub objs: HashMap<u32, Obj>,
     pub surfaces: HashMap<u32, Surface>,
     pub pools: HashMap<u32, Rc<RefCell<Pool>>>,
@@ -379,6 +382,8 @@ pub struct Desk {
     /// The client and data source the clipboard holds.
     pub selection: Option<(Cid, u32)>,
     pub gpu: Option<Gpu>,
+    /// Gets the pictures out of its memory.
+    pub copier: crate::copier::Copier,
     pub serial: u32,
     pub mods: Mods,
     pub keys_down: Vec<u32>,
@@ -456,6 +461,8 @@ impl Desk {
     pub fn new(w: i32, h: i32) -> Desk {
         let theme = crate::theme::saved();
         let (font, bold) = fonts(theme);
+        let gpu = Gpu::find();
+        let copier = crate::copier::Copier::new(gpu.as_ref().map(|g| g.node.clone()));
         let mut d = Desk {
             w,
             h,
@@ -469,7 +476,8 @@ impl Desk {
             py: h as f64 / 2.0,
             drag: None,
             selection: None,
-            gpu: Gpu::find(),
+            gpu,
+            copier,
             serial: 1,
             mods: Mods::default(),
             keys_down: Vec::new(),
