@@ -1,1 +1,4 @@
 %wheel ALL=(ALL:ALL) ALL
+# Updating asks for no password: it takes no arguments, and installs only
+# what Artix or SegOS signed.
+%wheel ALL=(root) NOPASSWD: /usr/lib/segos/update ""

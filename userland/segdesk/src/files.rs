@@ -349,6 +349,25 @@ impl Files {
         });
     }
 
+    /// Unpacks the archives that are chosen; packs other files.
+    fn archive(&mut self) {
+        let list = self.chosen();
+        let is = |p: &PathBuf| {
+            let name = p.file_name().unwrap_or_default().to_string_lossy();
+            !p.is_dir() && crate::archive::stem(&name).is_some()
+        };
+        if list.iter().all(is) {
+            self.work("Unpacking", move || {
+                let one = |p: &PathBuf| crate::archive::unpack(p).map(|_| ());
+                list.iter().try_for_each(one)
+            });
+        } else {
+            self.work("Packing", move || {
+                crate::archive::pack(&list, ".zip").map(|_| ())
+            });
+        }
+    }
+
     fn hold(&mut self, moved: bool) {
         let list = self.chosen();
         if !list.is_empty() {
@@ -507,6 +526,7 @@ impl Files {
         let right = ui.w - 10;
         let tools = [
             (Icon::Trash, some),
+            (Icon::Archive, some && !self.in_trash()),
             (Icon::Paste, !self.held.0.is_empty()),
             (Icon::Copy, some),
             (Icon::Cut, some),
@@ -517,6 +537,7 @@ impl Files {
             if ui.icon_button(r, icon, Look::Flat, on) {
                 match icon {
                     Icon::Trash => self.delete(),
+                    Icon::Archive => self.archive(),
                     Icon::Paste => self.paste(),
                     Icon::Copy => self.hold(false),
                     Icon::Cut => self.hold(true),
@@ -529,7 +550,7 @@ impl Files {
                 }
             }
         }
-        let r = Rect::new(112, y, right - 32 * 5 - 120, 30);
+        let r = Rect::new(112, y, right - 32 * 6 - 120, 30);
         if ui.field(1, r, &mut self.path, "") {
             let p = match self.path.text.strip_prefix('~') {
                 Some(rest) => ui::home().join(rest.trim_start_matches('/')),

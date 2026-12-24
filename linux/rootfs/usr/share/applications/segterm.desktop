@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Terminal
+Comment=A command line
+Exec=segterm
+Icon=utilities-terminal
+Categories=System;TerminalEmulator;
+Keywords=shell;command;console;
+StartupWMClass=segterm

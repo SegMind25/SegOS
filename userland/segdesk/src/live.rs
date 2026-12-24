@@ -95,6 +95,18 @@ pub fn run(program: &str, args: &[&str]) -> io::Result<()> {
     finish(program, out)
 }
 
+/// Has the new system at `t` make its own keys, which pacman checks
+/// packages with, and gives it a number of its own.
+pub fn keyring(t: &str) -> io::Result<()> {
+    let id = std::fs::read_to_string("/proc/sys/kernel/random/uuid")?;
+    let id = id.replace('-', "");
+    std::fs::write(format!("{t}/etc/machine-id"), id)?;
+    const MAKE: &str = "mount --bind /dev \"$1/dev\" && mount -t proc proc \"$1/proc\" && \
+        mount -t tmpfs tmpfs \"$1/run\" && chroot \"$1\" /usr/lib/segos/keyring; made=$?; \
+        umount \"$1/run\"; umount \"$1/proc\"; umount \"$1/dev\"; exit $made";
+    run("sh", &["-c", MAKE, "sh", t])
+}
+
 /// The new system, whose files are at `t`: how it starts, and nothing of
 /// the live one.
 pub fn configure(t: &str, boot: &Guid, root: &Guid) -> io::Result<()> {

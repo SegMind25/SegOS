@@ -116,7 +116,8 @@ impl Desk {
         let Some(cl) = self.clients.get_mut(&c) else {
             return;
         };
-        cl.send(Event::new(s, 1).string(ty));
+        let (send, _) = cl.source_ops(s);
+        cl.send(Event::new(s, send).string(ty));
         cl.outfds.push(w);
         cl.closefds.push(w);
         let held = self.held.clone();
@@ -145,9 +146,7 @@ impl Desk {
         let of = self.selection;
         let held = self.held.lock().unwrap().now.as_ref().map(|n| n.of);
         self.selection = (of.is_some() && of == held).then_some((DESK, 0));
-        if let Some(f) = self.focus {
-            self.offer_selection(f.c);
-        }
+        self.offer_to_all();
     }
 
     /// Puts something of the desktop's own on the clipboard.
@@ -161,9 +160,7 @@ impl Desk {
         self.select(None);
         self.held.lock().unwrap().now = Some(copied);
         self.selection = Some((DESK, 0));
-        if let Some(f) = self.focus {
-            self.offer_selection(f.c);
-        }
+        self.offer_to_all();
     }
 
     pub fn hold_text(&mut self, text: &str) {

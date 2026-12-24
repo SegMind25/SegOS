@@ -10,6 +10,7 @@ use crate::desk::Desk;
 use crate::drm::Screen;
 use crate::input::{Devices, SESSION_FDS, SESSION_MORE};
 use crate::lock::{Choice, Lock};
+use crate::sessions::{self, Session};
 use crate::{logind, sys};
 use segauth::User;
 use std::io;
@@ -48,21 +49,33 @@ pub fn main() -> io::Result<()> {
     }
     quiet_console();
     let mut last: Option<String> = None;
+    let mut say = "";
     let mut auto = std::fs::read_to_string(AUTOLOGIN)
         .ok()
         .and_then(|n| segauth::by_name("", n.trim()));
     loop {
         let mut devices = Devices::open();
         let choice = match auto.take() {
-            Some(u) => Some(Choice::Login(u)),
-            None => greet(&mut devices, last.as_deref())?,
+            Some(u) => Some(Choice::Login(u, None)),
+            None => greet(&mut devices, last.as_deref(), std::mem::take(&mut say))?,
         };
         match choice {
             Some(Choice::PowerOff) => sys::halt(false),
             Some(Choice::Restart) => sys::halt(true),
-            Some(Choice::Login(u)) => {
-                println!("segdesk: {} logs in", u.name);
-                match session(&u, &mut devices) {
+            Some(Choice::Login(u, desktop)) => {
+                let id = desktop.clone().unwrap_or_else(|| sessions::chosen(&u.home));
+                let all = sessions::all();
+                let which = all.iter().find(|s| s.id == id).unwrap_or(&all[0]);
+                println!("segdesk: {} logs in to {}", u.name, which.name);
+                let start = std::time::Instant::now();
+                let r = session(&u, &mut devices, which, desktop.is_some());
+                if which.id != sessions::OWN {
+                    quiet_console();
+                    if start.elapsed() < Duration::from_secs(8) {
+                        say = "That desktop did not start: choose another, bottom left.";
+                    }
+                }
+                match r {
                     Ok(s) => println!("segdesk: {}'s session ended ({s})", u.name),
                     Err(e) => eprintln!("segdesk: {}'s session: {e}", u.name),
                 }
@@ -74,10 +87,16 @@ pub fn main() -> io::Result<()> {
     }
 }
 
-fn greet(devices: &mut Devices, last: Option<&str>) -> io::Result<Option<Choice>> {
+fn greet(
+    devices: &mut Devices,
+    last: Option<&str>,
+    say: &'static str,
+) -> io::Result<Option<Choice>> {
     let mut screen = Screen::find()?;
     let mut d = Desk::new(screen.w, screen.h);
-    d.lock = Some(Lock::greeter(last));
+    let mut lock = Lock::greeter(last);
+    lock.say(say);
+    d.lock = Some(lock);
     let (image, at) = d.pointer_image();
     let _ = screen.set_cursor(&image, at);
     screen.move_cursor(d.px as i32, d.py as i32);
@@ -98,7 +117,18 @@ fn runtime_dir(u: &User) -> io::Result<String> {
 }
 
 /// Runs the desktop as `u` until it ends.
-fn session(u: &User, devices: &mut Devices) -> io::Result<std::process::ExitStatus> {
+fn session(
+    u: &User,
+    devices: &mut Devices,
+    desktop: &Session,
+    remember: bool,
+) -> io::Result<std::process::ExitStatus> {
+    let own = desktop.id == sessions::OWN;
+    if !own {
+        // It opens the keyboard and the mouse itself, and nobody else may
+        // hold them.
+        devices.revoke();
+    }
     // (With a login service, that makes it.)
     let runtime = match logind::exists() {
         true => format!("/run/user/{}", u.uid),
@@ -117,21 +147,42 @@ fn session(u: &User, devices: &mut Devices) -> io::Result<std::process::ExitStat
     let mut c = Command::new(&u.shell);
     c.arg("-l")
         .arg("-c")
-        .arg("exec /usr/bin/segdesk > \"$XDG_RUNTIME_DIR/segdesk.log\" 2>&1")
+        .arg(desktop.command())
         .env_clear()
         .envs(segauth::environment(u))
         .env("XDG_RUNTIME_DIR", runtime)
         .env("XDG_SEAT", "seat0")
         .env("XDG_SESSION_CLASS", "user")
-        .env("XDG_CURRENT_DESKTOP", "SegOS")
         .env(SESSION_FDS, list.join(","))
         .env(SESSION_MORE, more.to_string())
         .stdin(Stdio::null())
         .current_dir("/");
+    let kind = if desktop.x11 { "x11" } else { "wayland" };
+    if own {
+        c.env("XDG_CURRENT_DESKTOP", "SegOS");
+    } else {
+        c.env("XDG_VTNR", TERMINAL.to_string())
+            .env("XDG_SESSION_TYPE", kind)
+            .env("XDG_SESSION_DESKTOP", &desktop.id)
+            .env("DESKTOP_SESSION", &desktop.id);
+        // An X server has its terminal as its input, and it is the user's.
+        let tty = format!("/dev/tty{TERMINAL}");
+        chown(&tty, Some(u.uid), None)?;
+        let f = std::fs::File::options().read(true).write(true).open(&tty)?;
+        // (KDSETMODE to text: it sets its own.)
+        let _ = sys::ioctl_int(f.as_raw_fd(), 0x4b3a, 0);
+        c.stdin(f);
+    }
+    let (home_dir, id) = (u.home.clone(), remember.then(|| desktop.id.clone()));
+    let id_kind = (desktop.id.clone(), kind);
     let start = move || {
         sys::new_session()?;
+        if !own {
+            // TIOCSCTTY
+            let _ = sys::ioctl_int(0, 0x540e, 0);
+        }
         if logind::exists() {
-            match logind::session(uid, TERMINAL) {
+            match logind::session(uid, TERMINAL, id_kind.1, &id_kind.0) {
                 // The greeter keeps it, and closes it at the end.
                 Ok(open) => {
                     sys::send_with_fds(more, b"s", &[open.as_raw_fd()])?;
@@ -149,6 +200,9 @@ fn session(u: &User, devices: &mut Devices) -> io::Result<std::process::ExitStat
         segauth::become_ids(uid, gid, &groups)?;
         // As the user, who may be the only one allowed in.
         let _ = std::env::set_current_dir(&home);
+        if let Some(id) = &id {
+            let _ = sessions::choose(&home_dir, id);
+        }
         Ok(())
     };
     // This process has one thread, so the fork may do anything.
@@ -167,6 +221,9 @@ fn session(u: &User, devices: &mut Devices) -> io::Result<std::process::ExitStat
             return Ok(s);
         }
         std::thread::sleep(Duration::from_secs(1));
+        if !own {
+            continue;
+        }
         for fd in devices.look() {
             let _ = sys::send_with_fds(ours.as_raw_fd(), b"d", &[fd]);
         }

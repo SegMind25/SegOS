@@ -1,0 +1,19 @@
+#!/bin/sh
+# pacman's own key, that says which packagers this computer trusts: without
+# it pacman refuses every package ("unknown trust"). The installer makes
+# it, the first start if that could not, and segos-update looks again. One
+# at a time; what was stopped half way is made anew.
+export PATH=/usr/bin LC_ALL=C
+dir=/etc/pacman.d/gnupg
+ready=$dir/segos-ready
+[ -e "$ready" ] && exit 0
+exec 9> /run/segos-keyring.lock
+flock 9
+[ -e "$ready" ] && exit 0
+rm -rf "$dir"
+pacman-key --init 9>&- && pacman-key --populate artix 9>&-
+done=$?
+# (Its helper would hold the disk that the installer is to unmount.)
+gpgconf --homedir "$dir" --kill all 9>&-
+[ $done = 0 ] && : > "$ready"
+exit $done

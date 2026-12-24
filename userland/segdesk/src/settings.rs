@@ -7,16 +7,20 @@ use crate::icons::Icon;
 use crate::knobs::{self, output};
 use crate::layout;
 use crate::radio::Radio;
+use crate::sessions;
 use crate::theme;
 use crate::ui::{self, App, Look, Ui, size_text};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+/// Adds another desktop.
+const DESKTOPS: &str = "/usr/bin/segos-desktop";
 const SIDE: i32 = 180;
 const PICTURE: (i32, i32) = (150, 94);
 
-const PAGES: [(Icon, &str); 10] = [
+const PAGES: [(Icon, &str); 11] = [
     (Icon::Palette, "Appearance"),
+    (Icon::Monitor, "Desktops"),
     (Icon::Sound, "Sound"),
     (Icon::Wifi, "Network"),
     (Icon::Bluetooth, "Bluetooth"),
@@ -258,6 +262,57 @@ impl Settings {
         }
     }
 
+    fn desktops(&mut self, ui: &mut Ui, c: &mut Column) {
+        let home = ui::home().display().to_string();
+        let now = sessions::chosen(&home);
+        let text = "The one with the mark starts when you log in the next time. \
+                    The login screen has the choice too, bottom left.";
+        c.line(ui, "Which desktop", text, 0);
+        let mut choose = None;
+        for s in sessions::all() {
+            let on = s.id == now;
+            let text = match (s.id.as_str(), s.x11) {
+                (sessions::OWN, _) => "The one you see, light and quick",
+                (_, true) => "Installed (X11)",
+                _ => "Installed (Wayland)",
+            };
+            let r = c.line(ui, &s.name, text, 100);
+            let b = Rect::new(r.x, r.y + 14, r.w, 30);
+            let (label, look) = if on {
+                ("In use", Look::Flat)
+            } else {
+                ("Use", Look::Main)
+            };
+            if ui.button(b, label, look) && !on {
+                choose = Some(s);
+            }
+        }
+        if let Some(s) = choose {
+            match sessions::choose(&home, &s.id) {
+                Ok(()) => {
+                    self.say = Some(format!("{} starts when you log in again.", s.name));
+                }
+                Err(e) => self.say = Some(e.to_string()),
+            }
+        }
+        if !std::path::Path::new(DESKTOPS).exists() {
+            return;
+        }
+        let here = sessions::all();
+        for o in sessions::OFFERS {
+            if here.iter().any(|s| s.id.starts_with(o.file)) {
+                continue;
+            }
+            let r = c.line(ui, o.name, o.text, 100);
+            if ui.button(Rect::new(r.x, r.y + 14, r.w, 30), "Install", Look::Plain) {
+                let args = ["-e", DESKTOPS, o.id].map(std::ffi::OsStr::new);
+                if let Err(e) = ui::start("segterm", &args) {
+                    self.say = Some(e.to_string());
+                }
+            }
+        }
+    }
+
     fn keyboard(&mut self, ui: &mut Ui, c: &mut Column) {
         let mut chosen = layout::chosen();
         let text = "Super and the space bar change between those that are on.";
@@ -490,14 +545,15 @@ impl App for Settings {
         ui.strong(title, 20, PAGES[self.page].1, t.text);
         match self.page {
             0 => self.appearance(ui, &mut c),
-            1 => self.sound(ui, &mut c),
-            2 => self.network(ui, &mut c),
-            3 => self.radio.bluetooth(ui, &mut c),
-            4 => self.keyboard(ui, &mut c),
-            5 => self.users(ui, &mut c),
-            6 => self.power(ui, &mut c),
-            7 => self.time(ui, &mut c),
-            8 => self.hardware(ui, &mut c),
+            1 => self.desktops(ui, &mut c),
+            2 => self.sound(ui, &mut c),
+            3 => self.network(ui, &mut c),
+            4 => self.radio.bluetooth(ui, &mut c),
+            5 => self.keyboard(ui, &mut c),
+            6 => self.users(ui, &mut c),
+            7 => self.power(ui, &mut c),
+            8 => self.time(ui, &mut c),
+            9 => self.hardware(ui, &mut c),
             _ => self.about(ui, &mut c),
         }
         let len = c.y + self.off + 14;

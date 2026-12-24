@@ -167,6 +167,7 @@ fn document(p: &Path, kind: Kind) -> Option<Vec<String>> {
     use crate::icons::Icon;
     let name = p.file_name()?.to_str()?.to_lowercase();
     let own = match crate::files::kind(&name) {
+        _ if crate::archive::stem(&name).is_some() => Some("segarchive"),
         Icon::Image => Some("segview"),
         Icon::Globe => Some("firefox"),
         Icon::Music if name.ends_with(".wav") => Some("aplay"),

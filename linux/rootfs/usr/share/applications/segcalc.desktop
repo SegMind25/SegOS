@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Calculator
+Comment=Work out sums
+Exec=segcalc
+Icon=accessories-calculator
+Categories=Utility;Calculator;
+Keywords=sum;maths;
+StartupWMClass=segcalc

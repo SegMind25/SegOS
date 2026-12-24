@@ -69,6 +69,15 @@ pub enum Kind {
     Constraint,
     ShapeManager,
     ShapeDevice,
+    /// The clipboard for programs without the keyboard (ext-data-control):
+    /// clipboard managers, and command line ones.
+    ControlManager,
+    ControlDevice,
+    ControlSource,
+    ControlOffer(Cid, u32),
+    /// Programs that bring another's window to the front, with a token.
+    Activation,
+    Token,
 }
 
 #[derive(Clone, Copy)]
@@ -220,6 +229,10 @@ pub struct Client {
     pub id: Cid,
     pub stream: UnixStream,
     pub inbuf: Vec<u8>,
+    /// What it asked for and was not done yet.
+    pub queue: VecDeque<(u32, u16, Vec<u8>)>,
+    /// The dma-buf that must be finished before the queue goes on.
+    pub drawing: Option<RawFd>,
     pub infds: VecDeque<RawFd>,
     pub out: Vec<u8>,
     pub outfds: Vec<RawFd>,
@@ -244,6 +257,33 @@ pub struct Client {
 }
 
 impl Client {
+    /// If a request shows a picture that the graphics card still draws:
+    /// its dma-buf, which can be read from (says poll) once it is done.
+    pub fn unfinished(&self, obj: u32, op: u16) -> Option<RawFd> {
+        const COMMIT: u16 = 6;
+        if op != COMMIT || !matches!(self.objs.get(&obj)?.kind, Kind::Surface) {
+            return None;
+        }
+        let buffer = self.buffers.get(&self.surfaces.get(&obj)?.attach??)?;
+        let pool = buffer.pool.borrow();
+        pool.gpu?;
+        let mut p = [sys::PollFd {
+            fd: pool.fd,
+            events: sys::POLLIN,
+            revents: 0,
+        }];
+        // (Nothing to read, and no error either.)
+        matches!(sys::wait(&mut p, 0), Ok(0)).then_some(pool.fd)
+    }
+
+    /// The events "send" and "cancelled" of one of its data sources.
+    pub fn source_ops(&self, source: u32) -> (u16, u16) {
+        match self.objs.get(&source).map(|o| o.kind) {
+            Some(Kind::ControlSource) => (0, 1),
+            _ => (1, 2),
+        }
+    }
+
     pub fn new(id: Cid, stream: UnixStream) -> Client {
         let mut objs = HashMap::new();
         objs.insert(
@@ -257,6 +297,8 @@ impl Client {
             id,
             stream,
             inbuf: Vec::new(),
+            queue: VecDeque::new(),
+            drawing: None,
             infds: VecDeque::new(),
             out: Vec::new(),
             outfds: Vec::new(),
@@ -550,6 +592,8 @@ pub struct Desk {
     pub news: std::sync::Arc<std::sync::atomic::AtomicBool>,
     /// The volume, the network and the like.
     pub knobs: crate::knobs::Knobs,
+    /// Tokens that bring a window to the front, the newest last.
+    pub tokens: Vec<String>,
     pub notes: crate::notes::Notes,
     /// Programs' icons, once there is somebody to look for them.
     pub pictures: Option<crate::pictures::Pictures>,
@@ -661,6 +705,7 @@ impl Desk {
             battery: crate::battery::Battery::new(),
             news: Default::default(),
             knobs: crate::knobs::Knobs::none(),
+            tokens: Vec::new(),
             notes: Default::default(),
             pictures: None,
             pins: Vec::new(),
@@ -1102,6 +1147,50 @@ pub mod tests {
         t.d.snap(k, None);
         assert_eq!((t.d.wins[0].x, t.d.wins[0].y), was);
         assert_eq!(sent(&mut t, top).0, 400);
+    }
+
+    #[test]
+    fn an_unfinished_picture_holds_only_its_program() {
+        use std::io::Write;
+        use std::os::fd::IntoRawFd;
+        let mut t = Tester::new();
+        let (k, _) = t.window(300, 200, None);
+        // Like a dma-buf: nothing to read from it until it is drawn.
+        let (fence, mut card) = std::io::pipe().unwrap();
+        let memory = sys::memfd_with(&[7; 64]).unwrap();
+        let pool = Rc::new(RefCell::new(Pool {
+            map: Map::new(memory, 64, 0, false).ok(),
+            fd: fence.into_raw_fd(),
+            gpu: Some((FORMATS[0].0, 0)),
+            slot: None,
+        }));
+        sys::close_fd(memory);
+        let id = t.id();
+        let buffer = Buffer {
+            pool,
+            offset: 0,
+            w: 4,
+            h: 4,
+            stride: 16,
+            format: 0,
+        };
+        let cl = t.d.clients.get_mut(&1).unwrap();
+        cl.buffers.insert(id, buffer);
+        let words = |w: &[u32]| w.iter().flat_map(|w| w.to_ne_bytes()).collect();
+        let call = t.next;
+        cl.queue.push_back((k.s, 1, words(&[id, 0, 0])));
+        cl.queue.push_back((k.s, 6, Vec::new()));
+        // (A wl_display.sync after it, which is not to come first.)
+        cl.queue.push_back((1, 0, words(&[call])));
+        assert!(t.d.answer_client(1));
+        assert_eq!(t.d.clients[&1].queue.len(), 2);
+        assert!(t.d.clients[&1].drawing.is_some());
+        assert_eq!(t.d.surface(k).unwrap().w, 300);
+        card.write_all(&[1]).unwrap();
+        assert!(t.d.answer_client(1));
+        assert!(t.d.clients[&1].queue.is_empty() && t.d.clients[&1].drawing.is_none());
+        assert_eq!(t.d.surface(k).unwrap().w, 4);
+        assert!(t.told().iter().any(|e| e.0 == call));
     }
 
     #[test]

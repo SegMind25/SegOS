@@ -1,0 +1,41 @@
+#!/bin/sh
+# Adds another desktop beside SegOS's own, or takes it away again. The
+# login screen and the settings then have it to choose; SegOS's own stays.
+#   segos-desktop NAME           adds it
+#   segos-desktop --remove NAME  takes it away
+wait_a_moment() {
+	printf '\nPress Enter to close this window. '
+	read -r _
+}
+usage() {
+	echo "usage: segos-desktop [--remove] plasma | xfce | lxqt | gnome | sway" >&2
+	exit 2
+}
+remove=
+[ "$1" = --remove ] && remove=1 && shift
+x11="xorg-server xorg-xinit xf86-input-libinput"
+case "$1" in
+plasma) list="plasma-desktop plasma-workspace plasma-nm plasma-pa powerdevil bluedevil kscreen konsole dolphin xorg-xwayland" ;;
+xfce) list="xfce4 network-manager-applet $x11" ;;
+lxqt) list="lxqt breeze-icons network-manager-applet $x11" ;;
+gnome) list="gnome-shell gnome-session gnome-control-center gnome-console nautilus xorg-xwayland" ;;
+sway) list="sway swaybg foot wmenu xorg-xwayland" ;;
+*) usage ;;
+esac
+trap wait_a_moment EXIT
+if [ -n "$remove" ]; then
+	# (What other programs need stays: pacman refuses to take that away.)
+	# shellcheck disable=SC2086
+	sudo pacman -Rs -- $list
+	exit
+fi
+sudo /usr/lib/segos/keyring || exit 1
+# shellcheck disable=SC2086
+if sudo pacman -Syu --needed -- $list; then
+	echo
+	echo "It is installed. Log out: the button bottom left on the login screen"
+	echo "chooses the desktop. SegOS's own is still there."
+else
+	echo
+	echo "It was not installed: the lines above say why."
+fi

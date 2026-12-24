@@ -3,3 +3,6 @@ type       = scripted
 command    = /usr/lib/segos/first
 restart    = false
 depends-on = local.target
+# Making the keys takes minutes on a slow computer: dinit would stop it
+# after one, and at each start again.
+start-timeout = 0

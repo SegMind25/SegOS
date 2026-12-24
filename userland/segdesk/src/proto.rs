@@ -22,6 +22,8 @@ pub const GLOBALS: &[(&str, u32)] = &[
     ("zwp_relative_pointer_manager_v1", 1),
     ("zwp_pointer_constraints_v1", 1),
     ("wp_cursor_shape_manager_v1", 1),
+    ("ext_data_control_manager_v1", 1),
+    ("xdg_activation_v1", 1),
     // Only offered when the GPU draws in 3D: it stays last.
     ("zwp_linux_dmabuf_v1", 4),
 ];
@@ -282,7 +284,7 @@ impl Desk {
                     self.offer_selection(c);
                 }
             }
-            (Kind::DataSource, 0) => {
+            (Kind::DataSource | Kind::ControlSource, 0) => {
                 let mime = a.string().unwrap_or_default();
                 if let Some(cl) = self.clients.get_mut(&c)
                     && let Some(s) = cl.sources.get_mut(&obj)
@@ -290,7 +292,7 @@ impl Desk {
                     s.push(mime);
                 }
             }
-            (Kind::DataSource, 1) => {
+            (Kind::DataSource | Kind::ControlSource, 1) => {
                 if let Some(cl) = self.clients.get_mut(&c) {
                     cl.sources.remove(&obj);
                     cl.source_actions.remove(&obj);
@@ -325,7 +327,7 @@ impl Desk {
                 }
                 self.remove_obj(c, obj);
             }
-            (Kind::DataOffer(sc, source), 1) => {
+            (Kind::DataOffer(sc, source), 1) | (Kind::ControlOffer(sc, source), 0) => {
                 let mime = a.string().unwrap_or_default();
                 let fd = self
                     .clients
@@ -335,7 +337,8 @@ impl Desk {
                 match self.clients.get_mut(&sc) {
                     _ if sc == crate::held::DESK => self.give(fd),
                     Some(from) if from.sources.contains_key(&source) => {
-                        from.send(Event::new(source, 1).string(&mime));
+                        let (send, _) = from.source_ops(source);
+                        from.send(Event::new(source, send).string(&mime));
                         from.outfds.push(fd);
                         from.closefds.push(fd);
                     }
@@ -357,6 +360,55 @@ impl Desk {
                 self.carried_actions(c, obj, wants, best);
             }
             (Kind::DataOffer(..), _) => {}
+            (Kind::ControlOffer(..), _) => self.remove_obj(c, obj),
+            (Kind::ControlManager, 0) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::ControlSource, 1);
+                if let Some(cl) = self.clients.get_mut(&c) {
+                    cl.sources.insert(id, Vec::new());
+                }
+            }
+            (Kind::ControlManager, 1) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::ControlDevice, 1);
+                self.offer_control(c, id);
+            }
+            (Kind::ControlDevice, 0) => {
+                let source = a.u32();
+                self.select((source != 0).then_some((c, source)));
+                self.keep_selection();
+            }
+            // (There is no second clipboard, that the middle button pastes.)
+            (Kind::ControlDevice, 2) => {}
+            (Kind::ControlManager | Kind::ControlDevice, _) => self.remove_obj(c, obj),
+            (Kind::Activation, 1) => {
+                let id = a.u32();
+                self.add_obj(c, id, Kind::Token, 1);
+            }
+            (Kind::Activation, 2) => {
+                let token = a.string().unwrap_or_default();
+                let k = key(a.u32());
+                let known = self.tokens.iter().position(|t| *t == token);
+                if let Some(i) = known {
+                    self.tokens.remove(i);
+                    if self.win_index(k).is_some() {
+                        self.focus_window(Some(k));
+                    }
+                }
+            }
+            (Kind::Token, 3) => {
+                let n = self.next_serial();
+                let token = format!("segdesk-{n}-{}", self.now_ms());
+                self.send(c, Event::new(obj, 0).string(&token));
+                // Only who has the keyboard may give the front away.
+                if self.focus.is_some_and(|f| f.c == c) {
+                    self.tokens.push(token);
+                    let old = self.tokens.len().saturating_sub(16);
+                    self.tokens.drain(..old);
+                }
+            }
+            (Kind::Token, 0..=2) => {}
+            (Kind::Activation | Kind::Token, _) => self.remove_obj(c, obj),
             (Kind::Dmabuf, 1) => {
                 let id = a.u32();
                 self.add_obj(c, id, Kind::DmabufParams, o.ver);
@@ -608,6 +660,8 @@ impl Desk {
             "zwp_relative_pointer_manager_v1" => Kind::RelativeManager,
             "zwp_pointer_constraints_v1" => Kind::Constraints,
             "wp_cursor_shape_manager_v1" => Kind::ShapeManager,
+            "ext_data_control_manager_v1" => Kind::ControlManager,
+            "xdg_activation_v1" => Kind::Activation,
             _ => Kind::DecoManager,
         };
         self.add_obj(c, id, kind, ver);
@@ -851,12 +905,55 @@ impl Desk {
                 .get(&oc)
                 .is_some_and(|cl| cl.sources.contains_key(&os))
         {
-            self.send(oc, Event::new(os, 2)); // cancelled
+            let cancelled = self.clients.get(&oc).map_or(2, |cl| cl.source_ops(os).1);
+            self.send(oc, Event::new(os, cancelled));
         }
         self.selection = source;
+        self.offer_to_all();
+    }
+
+    /// Tells the window with the keyboard, and the programs that watch the
+    /// clipboard, what it holds.
+    pub fn offer_to_all(&mut self) {
         if let Some(f) = self.focus {
             self.offer_selection(f.c);
         }
+        let watch: Vec<(Cid, u32)> = self
+            .clients
+            .iter()
+            .flat_map(|(&c, cl)| {
+                let theirs = cl.objs.iter();
+                let mine = theirs.filter(|(_, o)| matches!(o.kind, Kind::ControlDevice));
+                mine.map(move |(&d, _)| (c, d))
+            })
+            .collect();
+        for (c, d) in watch {
+            self.offer_control(c, d);
+        }
+    }
+
+    /// What the clipboard holds, and its types.
+    fn offered(&self) -> Option<(Cid, u32, Vec<String>)> {
+        let (sc, s) = self.selection?;
+        if sc == crate::held::DESK {
+            let now = self.held.lock().unwrap().now.as_ref()?.types.clone();
+            return Some((sc, s, now));
+        }
+        let mimes = self.clients.get(&sc)?.sources.get(&s)?.clone();
+        Some((sc, s, mimes))
+    }
+
+    fn offer_control(&mut self, c: Cid, device: u32) {
+        let Some((sc, s, mimes)) = self.offered() else {
+            return self.send(c, Event::new(device, 1).u32(0));
+        };
+        let id = self.server_id(c);
+        self.add_obj(c, id, Kind::ControlOffer(sc, s), 1);
+        self.send(c, Event::new(device, 0).u32(id));
+        for m in &mimes {
+            self.send(c, Event::new(id, 0).string(m));
+        }
+        self.send(c, Event::new(device, 1).u32(id));
     }
 
     /// Tells client `c` what the clipboard holds.
@@ -865,14 +962,7 @@ impl Desk {
             Some(cl) => cl.data_devices.clone(),
             None => return,
         };
-        let held = self.selection.and_then(|(sc, s)| {
-            if sc == crate::held::DESK {
-                let now = self.held.lock().unwrap().now.as_ref()?.types.clone();
-                return Some((sc, s, now));
-            }
-            let mimes = self.clients.get(&sc)?.sources.get(&s)?.clone();
-            Some((sc, s, mimes))
-        });
+        let held = self.offered();
         for d in devices {
             let Some((sc, s, mimes)) = &held else {
                 self.send(c, Event::new(d, 5).u32(0));
@@ -1046,7 +1136,6 @@ impl Desk {
 
     /// Reads a client's requests; false when it has gone.
     pub fn read_client(&mut self, c: Cid) -> bool {
-        let mut msgs = Vec::new();
         {
             let Some(cl) = self.clients.get_mut(&c) else {
                 return false;
@@ -1062,15 +1151,34 @@ impl Desk {
             cl.infds.extend(fds);
             let (m, used) = crate::wire::messages(&cl.inbuf);
             cl.inbuf.drain(..used);
-            msgs.extend(m);
+            cl.queue.extend(m);
         }
-        for (obj, op, args) in msgs {
+        self.answer_client(c)
+    }
+
+    /// Does what client `c` asked for, up to a picture that the graphics
+    /// card is not done with: the rest waits for that. (Else the desktop
+    /// would wait, and everything with it.) False: it is to go.
+    pub fn answer_client(&mut self, c: Cid) -> bool {
+        loop {
+            let Some(cl) = self.clients.get_mut(&c) else {
+                return false;
+            };
+            let Some((obj, op, _)) = cl.queue.front() else {
+                return true;
+            };
+            cl.drawing = cl.unfinished(*obj, *op);
+            if cl.drawing.is_some() {
+                return true;
+            }
+            let Some((obj, op, args)) = cl.queue.pop_front() else {
+                return true;
+            };
             if let Err(e) = self.request(c, obj, op, &args) {
                 eprintln!("segdesk: client {c}: {e}");
                 return false;
             }
         }
-        true
     }
 
     pub fn drop_client(&mut self, c: Cid) {

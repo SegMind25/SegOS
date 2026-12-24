@@ -443,7 +443,13 @@ pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
                     report(p, 0.94, "Setting up the new system");
                     live::configure(t, &boot.guid, &root.guid)
                 })?;
-                configure(t, ch)
+                configure(t, ch)?;
+                report(p, 0.97, "Making the keys that packages are checked with");
+                // Its first start does that if it cannot be done here.
+                if let Err(e) = live::keyring(t) {
+                    eprintln!("seginstall: pacman's keys: {e}");
+                }
+                Ok(())
             })?;
         }
     }

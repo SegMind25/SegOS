@@ -4,6 +4,7 @@
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect, rgb, rgba};
 use crate::look::{bevel, icon, mark, outline};
+use crate::sessions::{self, Session};
 use crate::theme::{P_INK, P_WHITE, Theme};
 use segauth::{Secret, User};
 use std::io::Write;
@@ -19,7 +20,8 @@ const WRONG: &str = "That is not the password.";
 
 /// What was chosen on the login screen.
 pub enum Choice {
-    Login(User),
+    /// Who, and the desktop, if one was chosen here.
+    Login(User, Option<String>),
     PowerOff,
     Restart,
 }
@@ -43,6 +45,7 @@ enum Hit {
     PowerOff,
     Restart,
     Sleep,
+    Desktop,
 }
 
 pub struct Lock {
@@ -60,6 +63,9 @@ pub struct Lock {
     /// The program checking the password (a user cannot read the hashes).
     check: Option<Child>,
     hits: Vec<(Rect, Hit)>,
+    /// The desktops there are, and which was clicked here.
+    desktops: Vec<Session>,
+    desktop: Option<usize>,
 }
 
 impl Lock {
@@ -75,6 +81,8 @@ impl Lock {
             until: None,
             check: None,
             hits: Vec::new(),
+            desktops: Vec::new(),
+            desktop: None,
         }
     }
 
@@ -86,6 +94,7 @@ impl Lock {
             users.extend(segauth::by_uid("", 0));
         }
         let mut l = Lock::new(true, users);
+        l.desktops = sessions::all();
         l.sel = l
             .users
             .iter()
@@ -118,7 +127,23 @@ impl Lock {
             self.sel = i;
             self.typed.clear();
             self.message = "";
+            self.desktop = None;
         }
+    }
+
+    /// The desktop that who is chosen gets.
+    fn desktop_now(&self) -> usize {
+        let theirs = || {
+            let u = self.users.get(self.sel)?;
+            let id = sessions::chosen(&u.home);
+            self.desktops.iter().position(|d| d.id == id)
+        };
+        self.desktop.or_else(theirs).unwrap_or(0)
+    }
+
+    /// Says something under the password.
+    pub fn say(&mut self, message: &'static str) {
+        self.message = message;
     }
 
     pub fn key(&mut self, code: u16, mods: u32) {
@@ -156,6 +181,9 @@ impl Lock {
             Some(Hit::PowerOff) => self.choice = Some(Choice::PowerOff),
             Some(Hit::Restart) => self.choice = Some(Choice::Restart),
             Some(Hit::Sleep) => self.sleep = true,
+            Some(Hit::Desktop) if !self.busy() => {
+                self.desktop = Some((self.desktop_now() + 1) % self.desktops.len().max(1));
+            }
             Some(Hit::User(i)) if !self.busy() => self.select(i),
             Some(Hit::Enter) if !self.busy() => self.enter(),
             _ => {}
@@ -170,7 +198,10 @@ impl Lock {
         if self.greeter {
             if segauth::check("", &u.name, &typed) {
                 self.message = "";
-                self.choice = Some(Choice::Login(u.clone()));
+                self.choice = Some(Choice::Login(
+                    u.clone(),
+                    self.desktop.map(|i| self.desktops[i].id.clone()),
+                ));
             } else {
                 self.until = Some(Instant::now() + segauth::DELAY);
             }
@@ -344,6 +375,13 @@ impl Lock {
             let sleep = Rect::new(w - 400, h - 54, 120, 38);
             button(cv, t, b, sleep, "Sleep", t.panel);
             self.hits.push((sleep, Hit::Sleep));
+            if self.desktops.len() > 1 {
+                let name = &self.desktops[self.desktop_now()].name;
+                let label = format!("Desktop: {name}");
+                let r = Rect::new(16, h - 54, b.width(&label, 13) + 36, 38);
+                button(cv, t, b, r, &label, t.panel);
+                self.hits.push((r, Hit::Desktop));
+            }
         }
     }
 }

@@ -1,8 +1,8 @@
 #!/bin/sh
-# This computer's gaming mode, if it was chosen when it was installed.
 export PATH=/usr/bin
+# This computer's number, that programs know it by (Steam's sign-in does):
+# made once for each installed system, and at each start of the live one.
+[ -s /etc/machine-id ] || dbus-uuidgen > /etc/machine-id
+# This computer's gaming mode, if it was chosen when it was installed.
 [ -e /etc/segos-gaming ] && segos-gamemode on
-# pacman's own key, that says which packagers it trusts.
-[ -e /etc/pacman.d/gnupg/segos-ready ] && exit 0
-rm -rf /etc/pacman.d/gnupg
-pacman-key --init && pacman-key --populate artix && : > /etc/pacman.d/gnupg/segos-ready
+exec /usr/lib/segos/keyring

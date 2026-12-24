@@ -1,0 +1,90 @@
+#!/bin/sh
+# What segos-update has root do. It takes nothing from who starts it.
+# `--check` (by anybody) says whether there is a newer SegOS.
+#
+# SegOS itself is one package, on GitHub, with a list that names its
+# version and its SHA-512 and is signed with SegOS's own key (Ed25519).
+# The key's public half is on this computer: a list or a package that is
+# not signed with it is never installed.
+export PATH=/usr/bin LC_ALL=C.UTF-8
+umask 022
+key=/usr/share/segos/update.pem
+from=https://github.com/SegMind25/SegOS/releases/download/linux-updates
+say() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+get() { curl -fsSL --proto =https --proto-redir =https --connect-timeout 20 --retry 2 -o "$@"; }
+
+work=$(mktemp -d) || exit 1
+trap 'rm -rf "$work"' EXIT
+
+# Gets the signed list; sets `version` and `sum` if it is newer.
+look() {
+	version=
+	[ -e "$key" ] || return 1
+	get "$work/list" "$from/segos-linux.list" || return 1
+	get "$work/sig" "$from/segos-linux.list.sig" || return 1
+	openssl pkeyutl -verify -pubin -inkey "$key" -rawin -in "$work/list" \
+		-sigfile "$work/sig" > /dev/null 2>&1 || {
+		echo "SegOS's list of updates is not signed by SegOS: it was not used." >&2
+		return 2
+	}
+	read -r name new sum < "$work/list"
+	[ "$name" = segos-linux ] && [ ${#sum} = 128 ] || return 2
+	old=$(pacman -Q segos-linux | cut -d ' ' -f 2)
+	[ "$(vercmp "$new" "$old")" -gt 0 ] && version=$new
+	return 0
+}
+
+if [ "$1" = --check ]; then
+	look 2> /dev/null && [ -n "$version" ] && echo "SegOS $version is there; this is $old"
+	exit 0
+fi
+[ "$(id -u)" = 0 ] || exec sudo "$0"
+
+say "Packages' signatures"
+/usr/lib/segos/keyring || {
+	echo "pacman's keys could not be made: see /var/log/dinit.log" >&2
+	exit 1
+}
+echo "They are checked."
+
+before=$(pacman -Q linux-zen segos-linux mesa 2> /dev/null)
+say "The system and the programs"
+# New packagers' keys first: what they signed is not trusted before.
+pacman -Sy --needed --noconfirm artix-keyring || exit 1
+if ! pacman -Su --noconfirm; then
+	echo
+	echo "Something must be decided: pacman asks now."
+	pacman -Su || exit 1
+fi
+
+say "SegOS"
+look
+case $? in
+0)
+	if [ -z "$version" ]; then
+		echo "Its newest version is here."
+	else
+		pkg=$work/segos-linux-$version-x86_64.pkg.tar.zst
+		get "$pkg" "$from/${pkg##*/}" || exit 1
+		echo "$sum  $pkg" | sha512sum -c --status || {
+			echo "The package is not the one that SegOS signed: it was not installed." >&2
+			exit 1
+		}
+		# (pacman asks for OpenPGP signatures; this one was checked above.)
+		sed '/^LocalFileSigLevel/d; /^\[options\]/a LocalFileSigLevel = Optional' \
+			/etc/pacman.conf > "$work/pacman.conf"
+		pacman --config "$work/pacman.conf" -U --noconfirm "$pkg" || exit 1
+	fi
+	;;
+1)
+	if [ -e "$key" ]; then
+		echo "SegOS's own updates could not be reached: they are tried again next time."
+	else
+		echo "This edition was made without a key for updates of SegOS itself:"
+		echo "those come with a new disc."
+	fi
+	;;
+*) exit 1 ;;
+esac
+[ "$before" = "$(pacman -Q linux-zen segos-linux mesa 2> /dev/null)" ] || : > /run/segos-restart
+exit 0

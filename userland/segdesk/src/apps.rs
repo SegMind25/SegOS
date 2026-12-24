@@ -36,7 +36,7 @@ pub fn stamp() -> Option<SystemTime> {
 }
 
 /// The `[Desktop Entry]` part of a `.desktop` file.
-fn entry(text: &str) -> HashMap<&str, &str> {
+pub(crate) fn entry(text: &str) -> HashMap<&str, &str> {
     let mut on = false;
     let mut out = HashMap::new();
     for l in text.lines().map(str::trim) {

@@ -1,19 +1,50 @@
 #!/bin/sh
-# Updates everything: the system and the programs are Artix's packages.
+# Updates everything: SegOS's desktop, and the system and the programs,
+# which are Artix's packages.
+#   segos-update            does it
+#   segos-update --check    says what is new, and changes nothing
+#   segos-update --ask      as the desktop's button: waits at the end
+export LC_ALL=C.UTF-8
+bold() { printf '\n\033[1m%s\033[0m\n' "$1"; }
 case "$1" in
 --check)
-	exec checkupdates 2>/dev/null
+	ours=$(/usr/lib/segos/update --check) && [ -n "$ours" ] && echo "$ours"
+	list=$(checkupdates 2> /dev/null) && [ -n "$list" ] && echo "$list"
+	exit 0
 	;;
-"" | --ask | --apps) ;;
+"" | --ask) ;;
 *)
 	echo "usage: segos-update [--check]" >&2
 	exit 2
 	;;
 esac
-sudo pacman -Syu
+# (Administrators need no password for this one program: what it installs
+# is signed. See /etc/sudoers.d/segos.)
+sudo /usr/lib/segos/update
 done=$?
+if [ $done = 0 ]; then
+	# Programs of the AUR and of Flatpak, if there are any.
+	if command -v yay > /dev/null && pacman -Qqm 2> /dev/null | grep -qvx segos-linux; then
+		bold "Programs of the AUR"
+		yay -Sua || echo "Those were not updated; the rest was."
+	fi
+	if command -v flatpak > /dev/null; then
+		bold "Flatpak's programs"
+		flatpak update -y || echo "Those were not updated; the rest was."
+	fi
+	bold "Everything is up to date."
+	[ -e /run/segos-restart ] && echo "Restart the computer to use the new version."
+else
+	bold "The update did not finish: the lines above say why."
+fi
 if [ "$1" = --ask ]; then
-	printf 'Press Enter to close this window. '
-	read -r _
+	if [ $done = 0 ] && [ -e /run/segos-restart ]; then
+		printf 'Restart now? [y/N] '
+		read -r yes
+		case "$yes" in y | Y | yes) exec loginctl reboot ;; esac
+	else
+		printf 'Press Enter to close this window. '
+		read -r _
+	fi
 fi
 exit $done

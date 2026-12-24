@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Text Editor
+Comment=Write plain text
+Exec=segedit %f
+Icon=accessories-text-editor
+Categories=Utility;TextEditor;
+Keywords=notepad;write;
+StartupWMClass=segedit
+MimeType=text/plain;text/markdown;application/x-shellscript;application/json;application/toml;text/x-log;

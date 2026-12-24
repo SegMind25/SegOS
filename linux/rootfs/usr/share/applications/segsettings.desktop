@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Settings
+Comment=Look, sound, network, users
+Exec=segsettings
+Icon=preferences-system
+Categories=Settings;
+Keywords=wifi;bluetooth;keyboard;theme;desktop;
+StartupWMClass=segsettings

@@ -14,6 +14,7 @@
 //!     segos-theme [list | next | NAME]   (pixel, segos, ubuntu, ...)
 
 mod apps;
+mod archive;
 mod battery;
 mod bus;
 mod calc;
@@ -53,6 +54,7 @@ mod proto;
 mod quick;
 mod radio;
 mod segterm;
+mod sessions;
 mod settings;
 mod shell;
 mod sys;
@@ -83,6 +85,7 @@ fn main() {
         "segfiles" => Some(files::main as fn(&[String])),
         "segedit" => Some(edit::main as _),
         "segview" => Some(view::main as _),
+        "segarchive" => Some(archive::main as _),
         "segcalc" => Some(calc::main as _),
         "segmonitor" => Some(monitor::main as _),
         "segsettings" => Some(settings::main as _),
@@ -323,12 +326,24 @@ fn serve(
             } else {
                 POLLOUT
             };
+            let cl = &d.clients[c];
+            let read = if cl.drawing.is_some() { 0 } else { POLLIN };
             fds.push(PollFd {
-                fd: d.clients[c].fd(),
-                events: POLLIN | more,
+                fd: cl.fd(),
+                events: read | more,
                 revents: 0,
             });
         }
+        // The pictures that the graphics card is drawing.
+        let drawn = fds.len();
+        let drawing: Vec<(u32, i32)> = (cids.iter())
+            .filter_map(|&c| Some((c, d.clients[&c].drawing?)))
+            .collect();
+        fds.extend(drawing.iter().map(|&(_, fd)| PollFd {
+            fd,
+            events: POLLIN,
+            revents: 0,
+        }));
         let x11 = fds.len();
         for fd in d.x11.iter().flat_map(|x| x.fds()) {
             fds.push(PollFd {
@@ -382,6 +397,11 @@ fn serve(
                 || re & (POLLERR | POLLHUP) != 0 && re & POLLIN == 0
             {
                 d.drop_client(*c);
+            }
+        }
+        for (i, &(c, _)) in drawing.iter().enumerate() {
+            if fds[drawn + i].revents != 0 && d.clients.contains_key(&c) && !d.answer_client(c) {
+                d.drop_client(c);
             }
         }
         d.reap();

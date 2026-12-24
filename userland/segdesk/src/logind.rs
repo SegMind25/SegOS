@@ -11,7 +11,8 @@ use std::os::fd::OwnedFd;
 const SOCKET: &str = "/run/dbus/system_bus_socket";
 /// Makes this process the first of a session of `uid`'s at the screen, on
 /// virtual terminal `vt`. The session lasts until what it gives is closed.
-pub fn session(uid: u32, vt: u32) -> io::Result<OwnedFd> {
+/// `kind` is "wayland" or "x11".
+pub fn session(uid: u32, vt: u32, kind: &str, desktop: &str) -> io::Result<OwnedFd> {
     let mut bus = Bus::open(SOCKET)?;
     let hello = Call {
         to: "org.freedesktop.DBus",
@@ -30,7 +31,7 @@ pub fn session(uid: u32, vt: u32) -> io::Result<OwnedFd> {
     let mut body = Body::default();
     body.u32(uid);
     body.u32(std::process::id());
-    for s in ["segdesk", "wayland", "user", "SegOS", "seat0"] {
+    for s in ["segdesk", kind, "user", desktop, "seat0"] {
         body.text(s);
     }
     body.u32(vt);

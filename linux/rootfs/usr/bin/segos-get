@@ -1,0 +1,118 @@
+#!/bin/sh
+# Finds and installs programs: Artix's own packages first, and for what is
+# not there the AUR, which anybody may put things in.
+#   segos-get NAME...       installs
+#   segos-get -s WORD...    searches
+#   segos-get               asks
+# For the AUR it says who made a package, how many use it and since when,
+# and shows the recipe before it is run. It is built by you, not by root,
+# and checksums are always checked: a package whose files do not match its
+# recipe is refused.
+export LC_ALL=C.UTF-8
+aur=https://aur.archlinux.org
+bold() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+fail() {
+	echo "$1" >&2
+	return 1
+}
+yes() {
+	printf '%s [y/N] ' "$1"
+	read -r answer
+	case "$answer" in y | Y | yes) return 0 ;; esac
+	return 1
+}
+# A field of the first result in the AUR's JSON.
+field() { sed -n "s/.*\"$1\":\"\{0,1\}\([^\",}]*\).*/\1/p" "$2" | head -n 1; }
+
+search() {
+	bold "Artix's packages (checked and signed)"
+	pacman -Ss -- "$@" | head -n 60 || true
+	bold "The AUR (made by anybody: read before you trust)"
+	curl -fsS --get --data-urlencode "arg=$1" "$aur/rpc/v5/search" 2> /dev/null |
+		sed 's/},{/}\n{/g' |
+		awk '{
+			n = d = v = ""
+			if (match($0, /"Name":"[^"]*/)) n = substr($0, RSTART + 8, RLENGTH - 8)
+			if (match($0, /"Description":"[^"]*/)) d = substr($0, RSTART + 15, RLENGTH - 15)
+			if (match($0, /"NumVotes":[0-9]*/)) v = substr($0, RSTART + 11, RLENGTH - 11)
+			if (n != "") printf "%d\t%s (%d votes)\n    %s\n", v, n, v, d
+		}' | paste - - | sort -rn | head -n 20 | cut -f 2- | tr '\t' '\n' ||
+		echo "The AUR did not answer."
+}
+
+from_aur() {
+	name=$1
+	case "$name" in *[!a-zA-Z0-9@._+-]* | -* | .*) fail "$name is no package's name"; return ;; esac
+	[ "$(id -u)" != 0 ] || { fail "Not as root: the AUR's packages are built by a user."; return; }
+	work=${XDG_CACHE_HOME:-$HOME/.cache}/segos-get
+	mkdir -p "$work" || return 1
+	curl -fsS --get --data-urlencode "arg[]=$name" "$aur/rpc/v5/info" > "$work/info" ||
+		{ fail "The AUR did not answer."; return; }
+	base=$(field PackageBase "$work/info")
+	[ -n "$base" ] || { fail "$name is neither at Artix nor in the AUR."; return; }
+	bold "$name is in the AUR"
+	date=$(date -d "@$(field FirstSubmitted "$work/info")" +%Y-%m-%d 2> /dev/null)
+	last=$(date -d "@$(field LastModified "$work/info")" +%Y-%m-%d 2> /dev/null)
+	echo "Made by        $(field Maintainer "$work/info")"
+	echo "Votes          $(field NumVotes "$work/info")"
+	echo "There since    $date, last changed $last"
+	echo "Nobody at Artix or SegOS checked it. Its recipe is run as you."
+	rm -rf "${work:?}/$base"
+	git clone -q --depth 1 "$aur/$base.git" "$work/$base" || return 1
+	yes "Read its recipe first? (q leaves it)" && less "$work/$base/PKGBUILD"
+	yes "Build and install $name?" || return 1
+	# What it needs that is itself in the AUR comes first.
+	needs=$(cd "$work/$base" && makepkg --printsrcinfo |
+		sed -n 's/^\t\(make\|check\|\)depends\(_x86_64\)\{0,1\} = \([^<>=:]*\).*/\3/p' | sort -u)
+	for n in $needs; do
+		pacman -T "$n" > /dev/null 2>&1 && continue
+		pacman -Sp -- "$n" > /dev/null 2>&1 && continue
+		echo "$name needs $n, which is in the AUR too."
+		(from_aur "$n") || return 1
+	done
+	(cd "$work/$base" && makepkg -si) && return
+	bold "$name was not installed"
+	echo "If the lines above speak of checksums (\"validity check\"), the files its"
+	echo "maker offers are not those of the recipe. That is for its maker to put"
+	echo "right: do not skip the check. Tell them at"
+	echo "    $aur/packages/$name"
+	return 1
+}
+
+get() {
+	/usr/lib/segos/keyring 2> /dev/null || sudo /usr/lib/segos/keyring || return 1
+	for name; do
+		if pacman -Si -- "$name" > /dev/null 2>&1; then
+			sudo pacman -S --needed -- "$name" || return 1
+		else
+			(from_aur "$name") || return 1
+		fi
+	done
+}
+
+case "$1" in
+-s)
+	shift
+	[ -n "$1" ] || exec "$0" --help
+	search "$@"
+	;;
+"" | --ask)
+	# (The lists of packages, if there are none yet.)
+	[ -e /var/lib/pacman/sync/world.db ] || sudo pacman -Sy
+	while :; do
+		bold "Get programs"
+		printf 'What are you looking for? (nothing: leave) '
+		read -r word || exit 0
+		[ -n "$word" ] || exit 0
+		search "$word"
+		printf '\nThe name of the one to install (nothing: search again) '
+		read -r name || exit 0
+		[ -n "$name" ] || continue
+		get "$name" && bold "$name is installed: it is in the launcher."
+	done
+	;;
+-*)
+	echo "usage: segos-get [-s WORD | NAME...]"
+	;;
+*) get "$@" ;;
+esac

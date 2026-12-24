@@ -69,6 +69,10 @@ grep -q '^\[lib32\]' "$new/etc/pacman.conf"
 # (The desktop is on 7; two for when it does not work.)
 sed -i 's|^ACTIVE_CONSOLES=.*|ACTIVE_CONSOLES="/dev/tty[1-2]"|' "$new/etc/dinit.d/config/console.conf"
 mkdir -p "$new/etc/dinit.d/boot.d"
+# (Ours has links for the two that are started for all.)
+for s in iwd chronyd; do
+	[ -e "$new/etc/dinit.d/$s" ] || [ -e "$new/usr/lib/dinit.d/$s" ]
+done
 for s in NetworkManager bluetoothd; do
 	[ -e "$new/etc/dinit.d/$s" ]
 	ln -sf "../$s" "$new/etc/dinit.d/boot.d/$s"

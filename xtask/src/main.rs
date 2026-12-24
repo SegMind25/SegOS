@@ -40,6 +40,8 @@ commands:
             installer
   linux-iso  build the disc of the edition on the Linux kernel, with Artix
             Linux's packages (target/segos-linux.iso; takes root)
+  linux-update  build what that edition updates itself from (needs
+            SEGOS_UPDATE_KEY)
   test-linux build that disc, start it in QEMU, install from it, and start
             what it installed
   run       build the image and boot it in QEMU (serial on this terminal)
@@ -168,6 +170,7 @@ fn main() -> ExitCode {
         "image" => image(&opts, Kernel::Normal).map(|img| println!("{}", img.display())),
         "iso" => iso(&opts).map(|iso| println!("{}", iso.display())),
         "test-linux" => linux::iso().and_then(|iso| linux::test(&iso)),
+        "linux-update" => linux::update(),
         "linux-iso" => linux::iso().map(|iso| println!("{}", iso.display())),
         "test-install" => release::test_key().and_then(|key| {
             release::use_key(&key);

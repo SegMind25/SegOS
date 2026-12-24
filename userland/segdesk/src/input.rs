@@ -207,8 +207,8 @@ impl Devices {
     }
 
     /// Takes the devices back from whoever still has them open.
-    pub fn revoke(self) {
-        for d in &self.all {
+    pub fn revoke(&mut self) {
+        for d in std::mem::take(&mut self.all) {
             // EVIOCREVOKE
             let _ = sys::ioctl_int(d.file.as_raw_fd(), iow(b'E', 0x91, 4), 0);
         }

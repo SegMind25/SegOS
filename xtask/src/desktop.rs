@@ -92,6 +92,7 @@ pub fn programs(dest: &Path) -> Result<(), String> {
         "segfiles",
         "segedit",
         "segview",
+        "segarchive",
         "segcalc",
         "segmonitor",
         "segsettings",

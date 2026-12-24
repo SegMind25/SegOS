@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=System Monitor
+Comment=What runs and how busy it is
+Exec=segmonitor
+Icon=utilities-system-monitor
+Categories=System;Monitor;
+Keywords=task;process;memory;
+StartupWMClass=segmonitor

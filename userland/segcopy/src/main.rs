@@ -128,11 +128,15 @@ fn run(args: &[String]) -> io::Result<()> {
                     let r = card.add(&words, from, to);
                     sys::close_fd(from);
                     sys::close_fd(to);
-                    r?;
+                    // (Its copies are answered with no.)
+                    if let Err(e) = r {
+                        eprintln!("segdesk: copying with the graphics card: {e}");
+                        card.forget(words[1]);
+                    }
                 }
                 COPY => {
-                    card.copy(words[1])?;
-                    sock.write_all(&[1])?;
+                    let done = card.copy(words[1]).is_ok();
+                    sock.write_all(&[done as u8])?;
                 }
                 _ => card.forget(words[1]),
             }

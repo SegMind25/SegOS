@@ -14,7 +14,8 @@
 use crate::arch::{Desc, run};
 use crate::install::Machine;
 use crate::iso as disc;
-use crate::{artix, cargo, desktop, fat, gpt, random_bytes, root, status};
+use crate::{artix, cargo, desktop, fat, gpt, random_bytes, release, root, status};
+use segsign::ed25519;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,6 +41,12 @@ const PACKAGES: &[&str] = &[
     "gzip",
     "hwdata",
     "iputils",
+    // Which cards are in it (Steam asks too), and what holds a file.
+    "pciutils",
+    "usbutils",
+    "lsof",
+    // The clock: a wrong one makes signatures and sign-ins fail.
+    "chrony-dinit",
     "iproute2",
     "kmod",
     "less",
@@ -59,6 +66,10 @@ const PACKAGES: &[&str] = &[
     "unzip",
     "util-linux",
     "which",
+    // Programs of the AUR are built with these (segos-get).
+    "base-devel",
+    "git",
+    "openssl",
     // The kernel, and what devices' own processors run.
     "linux-zen",
     "linux-firmware",
@@ -78,8 +89,10 @@ const PACKAGES: &[&str] = &[
     "lib32-vulkan-radeon",
     "lib32-vulkan-nouveau",
     // The network, Bluetooth and sound.
+    // (iwd does NetworkManager's Wi-Fi: it needs its own service.)
     "networkmanager-dinit",
-    "iwd",
+    "iwd-dinit",
+    "wireless-regdb",
     "bluez-dinit",
     "bluez-utils",
     "pipewire-alsa",
@@ -87,14 +100,52 @@ const PACKAGES: &[&str] = &[
     "pipewire-pulse",
     "wireplumber",
     "lib32-libpulse",
+    // What programs expect of a desktop: opening links and files in each
+    // other, the user's folders, notifications, light and dark, icons.
+    "xdg-utils",
+    "xdg-user-dirs",
+    "xdg-desktop-portal",
+    "xdg-desktop-portal-gtk",
+    "dconf",
+    "gsettings-desktop-schemas",
+    "adwaita-icon-theme",
+    "gnome-themes-extra",
+    "hicolor-icon-theme",
+    "librsvg",
+    "libnotify",
+    "xkeyboard-config",
+    "zenity",
     // Programs.
     "ttf-dejavu",
+    "ttf-liberation",
+    "noto-fonts",
+    "noto-fonts-emoji",
     "firefox",
     "steam",
     "gamemode",
     "lib32-gamemode",
     // For making the disc.
     "squashfs-tools",
+];
+
+/// What our package needs, so that systems that are updated get it too.
+const NEEDS: &[&str] = &[
+    "chrony-dinit",
+    "curl",
+    "dbus-dinit",
+    "elogind-dinit",
+    "git",
+    "iwd-dinit",
+    "libarchive",
+    "librsvg",
+    "networkmanager-dinit",
+    "openssl",
+    "pacman-contrib",
+    "pciutils",
+    "wireplumber",
+    "xdg-user-dirs",
+    "xdg-utils",
+    "xkeyboard-config",
 ];
 
 const OURS: &str = "segos-linux";
@@ -153,9 +204,21 @@ fn package() -> Result<PathBuf, String> {
          size = 0\narch = x86_64\nlicense = MIT OR Apache-2.0\n\
          provides = initramfs\n"
     );
+    for n in NEEDS {
+        info.push_str(&format!("depend = {n}\n"));
+    }
     // Settings that people may have changed are kept.
-    for f in ["apps", "start"] {
-        info.push_str(&format!("backup = etc/segdesk/{f}\n"));
+    for f in ["segdesk/apps", "segdesk/start", "xdg/mimeapps.list"] {
+        info.push_str(&format!("backup = etc/{f}\n"));
+    }
+    // The key that updates of SegOS itself are signed with.
+    if let Some(k) = release::key()? {
+        let der = [&DER[..], &ed25519::public(&k)].concat();
+        let pem = format!(
+            "-----BEGIN PUBLIC KEY-----\n{}\n-----END PUBLIC KEY-----\n",
+            base64(&der)
+        );
+        write(&tree.join("usr/share/segos/update.pem"), pem)?;
     }
     write(&tree.join(".PKGINFO"), info)?;
     // (The build's umask is not the system's.)
@@ -177,6 +240,45 @@ fn package() -> Result<PathBuf, String> {
         .arg(&tree)
         .args([".PKGINFO", "etc", "usr"]))?;
     Ok(out)
+}
+
+/// What an Ed25519 public key begins with in OpenSSL's files.
+const DER: [u8; 12] = [
+    0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
+];
+
+fn base64(data: &[u8]) -> String {
+    const SIGNS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut s = String::new();
+    for c in data.chunks(3) {
+        let n = (0..3).fold(0, |n, i| n << 8 | *c.get(i).unwrap_or(&0) as usize);
+        for i in 0..4 {
+            s.push(match i <= c.len() {
+                true => SIGNS[n >> (18 - 6 * i) & 63] as char,
+                false => '=',
+            });
+        }
+    }
+    s
+}
+
+/// `target/linux-update`: our package, and the signed list that names it,
+/// which segos-update looks for.
+pub fn update() -> Result<(), String> {
+    let key = release::key()?.ok_or("linux-update needs SEGOS_UPDATE_KEY")?;
+    let our = package()?;
+    let data = super::read(&our)?;
+    let version = format!("{}-1", include_str!("../../linux/VERSION").trim());
+    let list = format!("{OURS} {version} {}\n", segupdate::hash(&data));
+    let out = root().join("target/linux-update");
+    let _ = std::fs::remove_dir_all(&out);
+    write(&out.join("segos-linux.list"), &list)?;
+    let sig = ed25519::sign(&key, list.as_bytes());
+    write(&out.join("segos-linux.list.sig"), sig)?;
+    let name = format!("segos-linux-{version}-x86_64.pkg.tar.zst");
+    write(&out.join(name), data)?;
+    println!("xtask: the update to {version} is in {}", out.display());
+    Ok(())
 }
 
 /// `target/segos-linux.iso`.
@@ -309,6 +411,22 @@ pub fn test(iso: &Path) -> Result<(), String> {
             "sudo dinitctl list | grep X; echo FAILED-$(sudo dinitctl list | grep -c X)",
             "FAILED-0",
             60,
+        )?;
+        // Wi-Fi's service, the clock's, and what lists the cards.
+        m.run(
+            "pidof iwd >/dev/null && pidof chronyd >/dev/null && lspci | grep -q . && \
+             echo SERVICES-$((6*7))",
+            "SERVICES-42",
+            30,
+        )?;
+        m.run("wc -c < /etc/machine-id", "33", 30)?;
+        // pacman trusts Artix's packagers: it checks a package's signature.
+        m.run(
+            "for i in $(seq 150); do [ -e /etc/pacman.d/gnupg/segos-ready ] && break; sleep 2; \
+             done; sudo pacman-key --list-keys 2>/dev/null | grep -c '\\[ *full *\\]' | \
+             awk '{ print ($1 > 5) ? \"TRUST\" \"ED\" : \"NOT\" }'",
+            "TRUSTED",
+            330,
         )?;
         m.run("ping -c 1 -W 10 10.0.2.2", " 0% packet loss", 30)
     };

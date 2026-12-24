@@ -24,13 +24,24 @@ fn there_is() -> Option<bool> {
 }
 
 fn says_so(text: &str) -> bool {
-    text.contains(" is there; this is ") || text.contains("not finished")
+    // SegOS's own words, or packages of Artix's: "mesa 1:26.1-1 -> 1:26.2-1".
+    let package = |l: &str| l.split(' ').nth(2) == Some("->");
+    text.contains(" is there; this is ")
+        || text.contains("not finished")
+        || text.lines().any(package)
+}
+
+/// The Linux edition always can: most of it is Artix's packages.
+fn can_update() -> bool {
+    ["/etc/segos/update.pub", "/usr/lib/segos/update"]
+        .iter()
+        .any(|p| Path::new(p).exists())
 }
 
 /// Starts looking, if this SegOS can be updated: it is installed and has
 /// the key its updates are signed with.
 pub fn watch(new: &Arc<AtomicBool>) {
-    if Path::new("/etc/segos-live").exists() || !Path::new("/etc/segos/update.pub").exists() {
+    if Path::new("/etc/segos-live").exists() || !can_update() {
         return;
     }
     let new = new.clone();
@@ -55,6 +66,7 @@ pub fn watch(new: &Arc<AtomicBool>) {
 mod tests {
     #[test]
     fn what_the_updater_says() {
+        assert!(super::says_so("mesa 1:26.1.0-1 -> 1:26.2.0-1\n"));
         assert!(super::says_so("SegOS version 5 is there; this is 4\n"));
         assert!(!super::says_so("SegOS is up to date (version 5)\n"));
     }

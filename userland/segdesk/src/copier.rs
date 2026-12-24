@@ -47,8 +47,7 @@ enum State {
     /// Started; whether it can do it is not known yet.
     Starting(Child, UnixStream, Duration),
     Works(Child, UnixStream),
-    /// The processor reads the buffers itself: there is no other way, or
-    /// it was seen to be right and as fast.
+    /// The processor reads the buffers itself: there is no other way.
     Off,
 }
 
@@ -59,6 +58,8 @@ pub struct Copier {
     dead: Rc<RefCell<Vec<u32>>>,
     /// Whether the processor sees what the card draws was found out.
     settled: bool,
+    /// It does, and as fast: it reads those whose layout is told itself.
+    direct: bool,
 }
 
 impl Copier {
@@ -73,6 +74,7 @@ impl Copier {
             next: 1,
             dead: Rc::default(),
             settled: false,
+            direct: false,
         }
     }
 
@@ -107,6 +109,9 @@ impl Copier {
     /// Has the card copy a buffer into its slot, which is made the first
     /// time. False: the processor is to read the buffer itself.
     pub fn fetch(&mut self, slot: &mut Option<Slot>, s: &Source) -> bool {
+        if self.direct && s.modifier != NOT_TOLD {
+            return false;
+        }
         self.start();
         if let State::Starting(_, sock, patience) = &mut self.state {
             // The first picture waits for it a little; later ones do not,
@@ -120,7 +125,7 @@ impl Copier {
             if !sys::wait(&mut p, most).is_ok_and(|n| n > 0) {
                 return false;
             }
-            let ready = answer(sock, Duration::from_secs(1));
+            let ready = answer(sock, Duration::from_secs(1)).unwrap_or(false);
             match std::mem::replace(&mut self.state, State::Off) {
                 State::Starting(c, sock, _) if ready => {
                     say("the card copies the programs' pictures");
@@ -150,7 +155,7 @@ impl Copier {
         for id in dead {
             let _ = tell(sock, [DROP, id, 0, 0, 0, 0, 0, 0, 0], &[]);
         }
-        let done = (|| -> io::Result<()> {
+        let done = (|| -> io::Result<bool> {
             if slot.is_none() {
                 let len = s.w as usize * s.h as usize * 4;
                 let fd = sys::memfd(len)?;
@@ -180,15 +185,17 @@ impl Copier {
             }
             let id = slot.as_ref().map_or(0, |s| s.id);
             tell(sock, [COPY, id, 0, 0, 0, 0, 0, 0, 0], &[])?;
-            match answer(sock, Duration::from_secs(2)) {
-                true => Ok(()),
-                false => Err(io::Error::other("the card did not copy a picture")),
-            }
+            answer(sock, Duration::from_secs(2))
         })();
-        if let Err(e) = done {
-            eprintln!("segdesk: copying with the graphics card: {e}");
-            self.stop();
-            return false;
+        match done {
+            Ok(true) => {}
+            // Only this buffer: the others are still copied.
+            Ok(false) => return false,
+            Err(e) => {
+                eprintln!("segdesk: copying with the graphics card: {e}");
+                self.stop();
+                return false;
+            }
         }
         // Is there a need for it? A picture tells that is another than the
         // last one in this buffer.
@@ -202,9 +209,7 @@ impl Copier {
                 "the processor sees {} picture; it needs {needed:?}, the card {took:?}",
                 if right { "the same" } else { "another" }
             ));
-            if right && needed <= took {
-                self.stop();
-            }
+            self.direct = right && needed <= took;
         }
         true
     }
@@ -246,11 +251,12 @@ fn tell(mut sock: &UnixStream, words: [u32; WORDS], fds: &[RawFd]) -> io::Result
     sock.write_all(&data[n..])
 }
 
-/// Waits for the process to say that it did what it was told.
-fn answer(mut sock: &UnixStream, most: Duration) -> bool {
+/// Waits for the process to say whether it did what it was told.
+fn answer(mut sock: &UnixStream, most: Duration) -> io::Result<bool> {
     let mut b = [0u8; 1];
     let _ = sock.set_read_timeout(Some(most));
-    sock.read_exact(&mut b).is_ok() && b[0] == 1
+    sock.read_exact(&mut b)?;
+    Ok(b[0] == 1)
 }
 
 #[cfg(test)]
