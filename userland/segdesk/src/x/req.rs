@@ -619,6 +619,7 @@ impl Server {
                 let planes = r.u32();
                 let (depth, visual) = (self.size_of(d)?.2, self.win(d).map_or(0, |w| w.visual));
                 let mut px = Vec::new();
+                self.settle(d);
                 self.get_image(d, rect, data, planes, &mut px)?;
                 o.u32(visual).zero(20).bytes(&px);
                 self.reply(c, depth, o);
@@ -741,7 +742,7 @@ impl Server {
                 let n = r.u16() as usize;
                 r.skip(2);
                 let name = r.text(n);
-                let i = ext::NAMES.iter().position(|e| e.0 == name);
+                let i = ext::offered(self).iter().position(|e| e.0 == name);
                 if let Some(i) = i {
                     let (_, event, error) = ext::NAMES[i];
                     o.u8(1).u8(128 + i as u8).u8(event).u8(error);
@@ -749,13 +750,13 @@ impl Server {
                 self.reply(c, 0, o);
             }
             99 => {
-                for (n, ..) in ext::NAMES {
+                for (n, ..) in ext::offered(self) {
                     if o.0.is_empty() {
                         o.zero(24);
                     }
                     o.u8(n.len() as u8).bytes(n.as_bytes());
                 }
-                self.reply(c, ext::NAMES.len() as u8, o);
+                self.reply(c, ext::offered(self).len() as u8, o);
             }
             100 | 102 | 105 | 107 | 109 | 111 | 112 | 113 | 115 | 104 => {}
             101 => {
@@ -1172,6 +1173,8 @@ impl Server {
         let (sx, sy, dx, dy) = (r.i16(), r.i16(), r.i16(), r.i16());
         let (w, h) = (r.u16() as i32, r.u16() as i32);
         let bit = if plane { r.u32() } else { 0 };
+        self.settle(src);
+        self.settle(dst);
         let (t, gc) = self.pen(dst, g)?;
         let from = self.target(src, true)?;
         let whole = {
@@ -1217,6 +1220,7 @@ impl Server {
             self.paint_back(dst, &missing);
         }
         self.drew(dst);
+        self.store(dst);
         let _ = whole;
         if gc.exposures {
             let op = if plane { 63 } else { 62 };

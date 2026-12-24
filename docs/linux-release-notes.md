@@ -20,10 +20,10 @@ disk.
   disk, or takes a whole disk and erases it.
 - Tested in virtual machines, **not yet on real PCs**: try it from the USB
   stick first, and make a backup before you install it.
-- **Not there yet: games with 3D graphics.** Most of them, and all that
-  Steam's Proton runs, draw through X11, and SegOS's X11 server does not
-  hand their pictures from the graphics card yet. Wayland programs already
-  draw with the graphics card. This comes next.
+- **Games were not tried yet.** Wayland and X11 programs draw with the
+  graphics card; for X11 ones that is new, and was tried with `glxgears` on
+  SegOS's own kernel in a virtual machine. What a card draws is copied to
+  the screen, which costs speed, most of all on AMD's and NVIDIA's cards.
 
 `SHA256SUMS` has the checksum: `sha256sum -c SHA256SUMS`.
 

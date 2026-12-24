@@ -18,7 +18,9 @@ pub enum Cursor {
 }
 
 #[derive(Default)]
-struct Ids {
+pub(super) struct Ids {
+    pub(super) dmabuf: u32,
+    feedback: u32,
     registry: u32,
     compositor: u32,
     shm: u32,
@@ -37,33 +39,35 @@ struct Ids {
 }
 
 /// One of the pictures a window is shown with.
-struct Buffer {
+pub(super) struct Buffer {
     id: u32,
     pool: u32,
     map: sys::Map,
-    w: i32,
-    h: i32,
+    pub(super) w: i32,
+    pub(super) h: i32,
     alpha: bool,
     busy: bool,
     /// What changed since it was drawn.
-    stale: Option<Rect>,
+    pub(super) stale: Option<Rect>,
 }
 
 #[derive(Default)]
-struct Top {
-    surface: u32,
+pub(super) struct Top {
+    pub(super) surface: u32,
     xsurface: u32,
     toplevel: u32,
     popup: u32,
     deco: u32,
-    configured: bool,
+    pub(super) configured: bool,
     /// The size the desktop gives it, until it is confirmed.
     want: Option<(i32, i32)>,
     states: Vec<u32>,
-    frame: u32,
-    buffers: Vec<Buffer>,
+    pub(super) frame: u32,
+    pub(super) buffers: Vec<Buffer>,
     /// Something new is to be shown.
-    fresh: bool,
+    pub(super) fresh: bool,
+    /// The program's picture it shows, in place of the server's.
+    pub(super) direct: Option<Pic>,
     /// Where a popup is, by the desktop's leave.
     at: (i32, i32),
     title: String,
@@ -88,11 +92,17 @@ struct Hold {
 }
 
 pub struct Way {
-    wl: Wl,
-    ids: Ids,
+    pub(super) wl: Wl,
+    pub(super) ids: Ids,
+    /// The graphics card programs draw with, when it does 3D.
+    pub card: Option<std::path::PathBuf>,
+    /// Thousandths of frames the screen shows in a second.
+    pub rate: i32,
+    /// Buffers of the card's that nothing needs any more.
+    pub dead: Rc<RefCell<Vec<u32>>>,
     clip: Clip,
     pub screen: (i32, i32),
-    tops: HashMap<Xid, Top>,
+    pub(super) tops: HashMap<Xid, Top>,
     /// The window the pointer is in, and the one with the keyboard.
     over: Xid,
     pub active: Xid,
@@ -121,6 +131,9 @@ impl Way {
         let mut w = Way {
             wl: Wl::connect()?,
             ids: Ids::default(),
+            card: None,
+            rate: 60_000,
+            dead: Rc::default(),
             clip: Clip::default(),
             screen: (1280, 800),
             tops: HashMap::new(),
@@ -163,6 +176,9 @@ impl Way {
         }
         if w.ids.compositor == 0 || w.ids.shm == 0 || w.ids.wm == 0 {
             return Err(io::Error::other("the desktop lacks a needed global"));
+        }
+        if w.ids.dmabuf == 0 {
+            w.card = None;
         }
         w.clip.start(&mut w.wl, w.ids.seat);
         if w.ids.pointer != 0 {
@@ -208,6 +224,12 @@ impl Way {
                 let (name, iface, ver) = (a.u32(), a.string().unwrap_or_default(), a.u32());
                 self.global(name, &iface, ver);
             }
+        } else if obj == ids.feedback {
+            // The device, by its number.
+            if op == 2 && a.u32() == 8 {
+                let dev = a.u32() as u64 | (a.u32() as u64) << 32;
+                self.card = crate::drm::node_of(dev);
+            }
         } else if obj == ids.sync {
             self.ids.sync = 0;
         } else if obj == ids.wm {
@@ -216,6 +238,7 @@ impl Way {
         } else if obj == ids.output {
             if op == 1 && a.u32() & 1 != 0 {
                 self.screen = (a.i32(), a.i32());
+                self.rate = a.i32();
             }
         } else if obj == ids.seat && op == 0 {
             let caps = a.u32();
@@ -247,6 +270,7 @@ impl Way {
             "zwp_relative_pointer_manager_v1" => (&mut ids.relatives, 1),
             "zwp_pointer_constraints_v1" => (&mut ids.constraints, 1),
             "wp_cursor_shape_manager_v1" => (&mut ids.shapes, 1),
+            "zwp_linux_dmabuf_v1" if ver >= 4 => (&mut ids.dmabuf, 4),
             "wl_data_device_manager" => (&mut self.clip.manager, 3),
             _ => return,
         };
@@ -261,6 +285,14 @@ impl Way {
                 .u32(ver.min(most))
                 .u32(*slot),
         );
+        if iface == "zwp_linux_dmabuf_v1" {
+            self.ids.feedback = self.wl.id();
+            self.send_id(self.ids.dmabuf, 2, self.ids.feedback);
+        }
+    }
+
+    fn send_id(&mut self, obj: u32, op: u16, id: u32) {
+        self.wl.send(Event::new(obj, op).u32(id));
     }
 
     fn send(&mut self, obj: u32, op: u16) {
@@ -1196,6 +1228,9 @@ impl Server {
             let Some(r) = img.borrow_mut().dirty.take() else {
                 continue;
             };
+            // Something was drawn over the program's own picture.
+            self.undo_direct(id, Some(r));
+            let r = img.borrow_mut().dirty.take().unwrap_or(r);
             if !self.damages.is_empty() {
                 self.tell_damage(id, r);
             }
@@ -1206,7 +1241,11 @@ impl Server {
                 }
             }
         }
-        let Some(way) = &self.way else { return };
+        let Some(way) = &mut self.way else { return };
+        let dead = std::mem::take(&mut *way.dead.borrow_mut());
+        for b in dead {
+            way.send(b, 0);
+        }
         let ready: Vec<Xid> = way
             .tops
             .iter()
@@ -1279,14 +1318,15 @@ impl Server {
     pub fn timeout(&self) -> i32 {
         let repeat = self.next_repeat();
         // (Now and then in any case: to end when nobody is left.)
-        match (repeat, self.way.is_some()) {
-            (-1, true) => 5000,
-            (r, _) => r,
-        }
+        let least = if self.way.is_some() { 5000 } else { -1 };
+        let all = [repeat, self.next_flip(), least];
+        all.into_iter().filter(|t| *t >= 0).min().unwrap_or(-1)
     }
 
     pub fn tick(&mut self) {
         self.repeat_keys();
+        self.wake();
+        self.run_flips();
     }
 
     /// Reads what the desktop has to tell; false when it went away.
@@ -1337,6 +1377,10 @@ impl Server {
             }
             return;
         }
+        if self.returned(obj) {
+            return;
+        }
+        let Some(way) = &mut self.way else { return };
         let find = |t: &Top| {
             [t.xsurface, t.toplevel, t.popup, t.frame, t.surface].contains(&obj)
                 || t.buffers.iter().any(|b| b.id == obj)

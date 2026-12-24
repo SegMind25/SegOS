@@ -8,6 +8,10 @@ generation Core processors** (Broadwell: HD 5300 to 6300, Iris 6100 and
 time, SegOS starts without it the next time; `sudo segos-hardware --3d off`
 and `on` choose by hand.
 
+Also new: X11 programs draw with the graphics card too, as Wayland ones
+did; the Print, Pause and Menu keys work on USB keyboards, and the keys for
+the volume.
+
 **Download `segos.iso`**, write it to a USB stick or start it in a virtual
 machine, and choose *Install SegOS* in the launcher to put it on a disk.
 

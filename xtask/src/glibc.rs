@@ -103,6 +103,10 @@ const PACKAGES: &[&str] = &[
     "libegl1",
     "libgles2",
     "libgl1",
+    "libglx0",
+    "libglx-mesa0",
+    "mesa-utils",
+    "mesa-utils-bin",
     "libgbm1",
     // A small X11 program, for the desktop's X11 server.
     "xterm",

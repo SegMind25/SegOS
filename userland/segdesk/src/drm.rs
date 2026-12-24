@@ -6,7 +6,7 @@ use crate::sys::{self, Map, iowr};
 use std::fs::{File, OpenOptions};
 use std::io;
 use std::os::fd::AsRawFd;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 const GETRESOURCES: u8 = 0xa0;
@@ -18,6 +18,7 @@ const ADDFB: u8 = 0xae;
 const DIRTYFB: u8 = 0xb1;
 const CREATE_DUMB: u8 = 0xb2;
 const MAP_DUMB: u8 = 0xb3;
+const HANDLE_TO_FD: u8 = 0x2d;
 const MODEINFO: usize = 68;
 
 pub struct Screen {
@@ -76,8 +77,40 @@ pub fn render_node() -> Option<PathBuf> {
     of_screen().or_else(|| nodes("renderD").into_iter().next())
 }
 
+/// Whether the processor can read what this graphics card draws, as the
+/// desktop does: some drivers (for virtual machines) do not let it.
+pub fn readable(node: &Path) -> bool {
+    let of = |n: &Path| {
+        let name = n.file_name()?.to_str()?;
+        std::fs::canonicalize(format!("/sys/class/drm/{name}/device")).ok()
+    };
+    let cards = nodes("card").into_iter();
+    let mut card = cards.filter(|c| of(c).is_some() && of(c) == of(node));
+    let look = |card: PathBuf| -> io::Result<()> {
+        let file = OpenOptions::new().read(true).write(true).open(card)?;
+        let (handle, _map, pitch) = dumb(file.as_raw_fd(), 64, 64)?;
+        let mut p = [0u8; 12];
+        put32(&mut p, 0, handle);
+        put32(&mut p, 4, 0o2_000_002); // DRM_CLOEXEC | DRM_RDWR
+        let nr = iowr(b'd', HANDLE_TO_FD, p.len());
+        sys::ioctl_bytes(file.as_raw_fd(), nr, &mut p)?;
+        let fd = get32(&p, 8) as i32;
+        let map = Map::new(fd, pitch * 64, 0, false);
+        sys::close_fd(fd);
+        map.map(|_| ())
+    };
+    card.next().is_none_or(|c| look(c).is_ok())
+}
+
+/// The node programs draw with that has this device number.
+pub fn node_of(dev: u64) -> Option<PathBuf> {
+    use std::os::unix::fs::MetadataExt;
+    let is = |p: &PathBuf| std::fs::metadata(p).is_ok_and(|m| m.rdev() == dev);
+    nodes("renderD").into_iter().find(is)
+}
+
 /// Whether /sys says that a screen is connected to this card.
-fn connected(card: &std::path::Path) -> bool {
+fn connected(card: &Path) -> bool {
     let Some(name) = card.file_name().and_then(|n| n.to_str()) else {
         return false;
     };
@@ -113,7 +146,7 @@ impl Screen {
         sys::ioctl_bytes(self.file.as_raw_fd(), iowr(b'd', nr, arg.len()), arg)
     }
 
-    fn open(path: &std::path::Path) -> io::Result<Screen> {
+    fn open(path: &Path) -> io::Result<Screen> {
         let file = OpenOptions::new().read(true).write(true).open(path)?;
         let fd = file.as_raw_fd();
         let call = |nr: u8, arg: &mut [u8]| sys::ioctl_bytes(fd, iowr(b'd', nr, arg.len()), arg);

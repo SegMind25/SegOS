@@ -266,9 +266,13 @@ fn linux_key(code: u8, extended: bool) -> Option<u16> {
     Some(match code {
         0x1c => 96,  // KP enter
         0x1d => 97,  // right ctrl
+        0x20 => 113, // mute
+        0x2e => 114, // quieter
+        0x30 => 115, // louder
         0x35 => 98,  // KP /
         0x37 => 99,  // print screen
         0x38 => 100, // right alt
+        0x46 => 119, // pause
         0x47 => 102, // home
         0x48 => 103, // up
         0x49 => 104, // page up

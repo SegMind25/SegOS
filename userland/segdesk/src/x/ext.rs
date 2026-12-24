@@ -7,7 +7,7 @@ use super::render::{self, Cover, Format, Mask, Paint, Source};
 use super::*;
 
 /// Name, first event, first error. The first one's requests are 128.
-pub const NAMES: [(&str, u8, u8); 18] = [
+pub const NAMES: [(&str, u8, u8); 20] = [
     ("BIG-REQUESTS", 0, 0),
     ("MIT-SHM", SHM_EVENT, 128),
     ("XFIXES", XFIXES_EVENT, 140),
@@ -26,6 +26,9 @@ pub const NAMES: [(&str, u8, u8); 18] = [
     ("MIT-SCREEN-SAVER", 92, 0),
     ("DPMS", 0, 0),
     ("GLX", 95, GLX_ERROR),
+    // With a graphics card only: they stay last.
+    ("DRI3", 0, 0),
+    ("Present", 0, 0),
 ];
 
 pub const XI: u8 = 128 + 12;
@@ -72,6 +75,28 @@ impl Segment {
 
 pub struct Fence {
     pub on: bool,
+    /// The same, where the program sees it itself.
+    pub shared: Option<present::SharedFence>,
+}
+
+impl Fence {
+    pub fn is_on(&self) -> bool {
+        self.shared.as_ref().map_or(self.on, |s| s.on())
+    }
+    pub fn set(&mut self, on: bool) {
+        self.on = on;
+        match &self.shared {
+            Some(s) if on => s.trigger(),
+            Some(s) => s.reset(),
+            None => {}
+        }
+    }
+}
+
+/// The extensions there are.
+pub fn offered(s: &Server) -> &'static [(&'static str, u8, u8)] {
+    let n = NAMES.len();
+    &NAMES[..if s.has_card() { n } else { n - 2 }]
 }
 
 /// A picture of RENDER: something to draw from, or a drawable to draw
@@ -283,6 +308,8 @@ impl Server {
                 _ => {}
             },
             17 => self.glx(c, data, r)?,
+            18 if self.has_card() => self.dri3(c, data, r)?,
+            19 if self.has_card() => self.present_request(c, data, r)?,
             _ => return Err((err::REQUEST, 0)),
         }
         Ok(())
@@ -370,6 +397,7 @@ impl Server {
                 r.skip(3);
                 let (seg, at) = (r.u32(), r.u32());
                 let s = self.segment(seg)?;
+                self.settle(d);
                 let mut px = Vec::new();
                 self.get_image(d, rect, format, planes, &mut px)?;
                 if !s.write(at as usize, &px) {
@@ -959,16 +987,16 @@ impl Server {
             13 => self.reply(c, 0, o),
             14 => {
                 let (_d, id, on) = (r.u32(), r.u32(), r.u8() != 0);
-                self.add(c, id, Thing::Fence(Fence { on }))?;
+                self.add(c, id, Thing::Fence(Fence { on, shared: None }))?;
             }
             15 | 16 => {
                 if let Some(Thing::Fence(f)) = self.things.get_mut(&r.u32()) {
-                    f.on = op == 15;
+                    f.set(op == 15);
                 }
                 self.wake();
             }
             18 => {
-                let on = matches!(self.things.get(&r.u32()), Some(Thing::Fence(f)) if f.on);
+                let on = matches!(self.things.get(&r.u32()), Some(Thing::Fence(f)) if f.is_on());
                 o.u8(on as u8);
                 self.reply(c, 0, o);
             }
@@ -984,7 +1012,7 @@ impl Server {
     fn over(&self, w: &Wait) -> bool {
         match w {
             Wait::Fence(l) => l.iter().any(|id| match self.things.get(id) {
-                Some(Thing::Fence(f)) => f.on,
+                Some(Thing::Fence(f)) => f.is_on(),
                 _ => true,
             }),
             Wait::Counter(id, v) => match self.things.get(id) {
@@ -1003,7 +1031,7 @@ impl Server {
     }
 
     /// Lets those go on whose wait is over.
-    fn wake(&mut self) {
+    pub fn wake(&mut self) {
         let done: Vec<Cid> = self
             .clients
             .iter()

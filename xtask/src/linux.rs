@@ -344,10 +344,11 @@ pub fn test(iso: &Path) -> Result<(), String> {
         30,
     )?;
     m.run("findmnt -no FSTYPE,OPTIONS /", "ext4 rw", 30)?;
-    m.send("sudo -v")?;
-    m.wait("password for user: ", 30)?;
-    m.send(PASSWORD)?;
-    m.run("sudo segos-initramfs; echo MADE-$?", "MADE-0", 120)?;
+    m.run(
+        &format!("echo '{PASSWORD}' | sudo -S segos-initramfs; echo MADE-$?"),
+        "MADE-0",
+        120,
+    )?;
     m.power_off("sudo shutdown -p")?;
     let _ = std::fs::remove_file(&disk);
     println!("xtask: the Linux edition starts, installs and starts again");

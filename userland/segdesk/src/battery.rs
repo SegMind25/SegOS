@@ -63,3 +63,37 @@ fn read(dir: &str) -> Option<Charge> {
         charging: matches!(status.trim(), "Charging" | "Full" | "Not charging"),
     })
 }
+/// Makes a laptop's screen a step brighter or darker, never dark.
+pub fn light(brighter: bool) -> std::io::Result<()> {
+    for e in std::fs::read_dir("/sys/class/backlight")? {
+        let dir = e?.path();
+        let read = |name: &str| -> std::io::Result<i64> {
+            let text = std::fs::read_to_string(dir.join(name))?;
+            text.trim().parse().map_err(std::io::Error::other)
+        };
+        let to = light_step(read("brightness")?, read("max_brightness")?, brighter);
+        std::fs::write(dir.join("brightness"), to.to_string())?;
+    }
+    Ok(())
+}
+
+/// The next of twenty steps, no less than the first of them.
+fn light_step(now: i64, most: i64, brighter: bool) -> i64 {
+    let step = (most / 20).max(1);
+    let to = if brighter { now + step } else { now - step };
+    to.clamp(step, most.max(step))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_screen_never_goes_dark() {
+        assert_eq!(light_step(500, 1000, true), 550);
+        assert_eq!(light_step(60, 1000, false), 50);
+        assert_eq!(light_step(50, 1000, false), 50);
+        assert_eq!(light_step(990, 1000, true), 1000);
+        assert_eq!(light_step(1, 7, false), 1);
+    }
+}

@@ -100,7 +100,8 @@ pub struct Gpu {
 impl Gpu {
     fn find() -> Option<Gpu> {
         use std::os::unix::fs::MetadataExt;
-        let dev = std::fs::metadata(crate::drm::render_node()?).ok()?.rdev();
+        let node = crate::drm::render_node().filter(|n| crate::drm::readable(n))?;
+        let dev = std::fs::metadata(node).ok()?.rdev();
         let mut t = Vec::new();
         for (format, modifier, _) in FORMATS {
             t.extend_from_slice(&(format as u64).to_ne_bytes());

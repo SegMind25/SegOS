@@ -1249,8 +1249,8 @@ fn gpu_session(img: &Path) -> Result<(), String> {
     })
 }
 
-/// Boots with a graphics card that draws in 3D and runs an OpenGL program
-/// on the desktop: its drawing must reach the card.
+/// Boots with a graphics card that draws in 3D and runs OpenGL programs on
+/// the desktop, a Wayland and an X11 one: their drawing must reach the card.
 fn gl_session(img: &Path) -> Result<(), String> {
     let has = Command::new("qemu-system-x86_64")
         .args(["-device", "help"])
@@ -1317,21 +1317,57 @@ fn gl_boot(img: &Path) -> Result<bool, String> {
     }
     let submits = || read(&trace).matches("virtio_gpu_cmd_ctx_submit").count();
     let result = if ready {
-        if let Some(s) = &mut child.stdin {
-            let _ = s.write_all(b"segdesk --run weston-simple-egl\n");
-        }
+        let mut stdin = child.stdin.take();
+        let mut send = |line: &str| {
+            if let Some(s) = &mut stdin {
+                let _ = s.write_all(line.as_bytes());
+            }
+        };
+        send("{ segdesk --run weston-simple-egl --run 'glxgears -info' & }\n");
         let wait = |ok: &dyn Fn() -> bool| {
             (0..180 * 5).any(|_| {
                 std::thread::sleep(Duration::from_millis(200));
                 ok()
             })
         };
-        // Setting up takes a few; a picture each takes the rest.
-        if wait(&|| submits() >= 150) {
-            println!("xtask: 3D: an OpenGL program's drawing reached the graphics card");
-            Ok(())
-        } else {
+        // Setting up takes a few; a picture each takes the rest. The X11
+        // program says what draws for it, and how many pictures it made.
+        let gears = || {
+            let said = read(&serial);
+            said.contains("= virgl") && said.contains("frames in")
+        };
+        if !wait(&|| submits() >= 150) {
             Err(format!("only {} pieces of 3D drawing came", submits()))
+        } else if !wait(&gears) {
+            Err("the X11 program did not draw with the graphics card".into())
+        } else if !{
+            // What is on the screen, from the desktop's own picture of it:
+            // the faces of the three gears each have one colour. (The
+            // files are not compressed.)
+            send("kill $(pidof weston-simple-egl)\n");
+            std::thread::sleep(Duration::from_secs(3));
+            let print = "{\"type\":\"qcode\",\"data\":\"print\"}";
+            let _ = qmp(&format!(
+                "{{\"execute\":\"send-key\",\"arguments\":{{\"keys\":[{print}]}}}}"
+            ));
+            let shot = || read(&serial).contains("Screenshot-");
+            wait(&shot) && {
+                send(
+                    "od -An -v -tx1 /root/Pictures/*.png | tr -d ' \\n' > /tmp/shot; \
+                     for c in c11800 00c130 3030f2; do grep -q $c$c$c$c /tmp/shot && \
+                     echo FACE-$((1+1)); done; echo LOOKED-$((1+1))\n",
+                );
+                wait(&|| read(&serial).contains("LOOKED-2"))
+                    && read(&serial).matches("FACE-2").count() == 3
+            }
+        } {
+            Err("the X11 program's gears are not on the screen".into())
+        } else {
+            println!(
+                "xtask: 3D: OpenGL programs (Wayland's and X11's) draw with the graphics card, \
+                 and the gears are on the screen"
+            );
+            Ok(())
         }
     } else {
         Err("no shell prompt".into())

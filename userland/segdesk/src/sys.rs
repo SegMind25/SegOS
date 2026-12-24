@@ -69,6 +69,8 @@ unsafe extern "C" {
     fn setrlimit(what: c_int, limit: *const [u64; 2]) -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
     fn sync();
+    fn clock_gettime(clock: c_int, t: *mut [i64; 2]) -> c_int;
+    fn syscall(nr: std::ffi::c_long, ...) -> std::ffi::c_long;
     fn reboot(cmd: c_int) -> c_int;
 }
 
@@ -98,6 +100,19 @@ pub fn ioctl_bytes(fd: c_int, req: c_ulong, arg: &mut [u8]) -> io::Result<()> {
 
 pub fn ioctl_int(fd: c_int, req: c_ulong, v: c_ulong) -> io::Result<()> {
     check(unsafe { ioctl(fd, req, v as *mut c_void) } as isize).map(|_| ())
+}
+
+/// Wakes all who sleep on a word of shared memory.
+pub fn wake_all(word: &std::sync::atomic::AtomicI32) {
+    const FUTEX: std::ffi::c_long = 202;
+    unsafe { syscall(FUTEX, word.as_ptr(), 1, i32::MAX, 0, 0, 0) };
+}
+
+/// The clock that never jumps, in microseconds.
+pub fn monotonic_micros() -> u64 {
+    let mut t = [0i64; 2];
+    unsafe { clock_gettime(1, &mut t) };
+    t[0] as u64 * 1_000_000 + t[1] as u64 / 1000
 }
 
 /// Says that the processor starts, or stops, reading dma-buf `fd`.

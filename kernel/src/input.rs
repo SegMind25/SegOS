@@ -112,7 +112,8 @@ impl EvDev {
             (Kind::Mouse, 0) => [EV_SYN, EV_KEY, EV_REL].iter().for_each(|&e| set(e)),
             (Kind::Keyboard, 1) => {
                 (1..=88).chain(96..=111).chain(125..=127).for_each(&mut set);
-                set(116); // KEY_POWER
+                (113..=116).for_each(&mut set); // the volume's, KEY_POWER
+                set(119);
             }
             (Kind::Tablet, 0) => [EV_SYN, EV_KEY, EV_REL, EV_ABS]
                 .iter()

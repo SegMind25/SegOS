@@ -401,6 +401,22 @@ impl Desk {
         self.dirty = true;
     }
 
+    /// The keys for the volume and the screen's light; false for others.
+    fn media_key(&mut self, code: u16) -> bool {
+        match code {
+            key::MUTE => self.spawn("amixer -q sset Master toggle"),
+            key::QUIETER => self.spawn("amixer -q sset Master 5%-"),
+            key::LOUDER => self.spawn("amixer -q sset Master 5%+ unmute"),
+            key::DARKER | key::BRIGHTER => {
+                if let Err(e) = crate::battery::light(code == key::BRIGHTER) {
+                    eprintln!("segdesk: the screen's light: {e}");
+                }
+            }
+            _ => return false,
+        }
+        true
+    }
+
     /// Writes a picture of the screen to the user's Pictures.
     fn screenshot(&self) {
         let home = std::env::var("HOME").unwrap_or("/root".into());
@@ -1096,6 +1112,9 @@ impl Desk {
                 && !self.lock.as_ref().is_some_and(|l| l.greeter)
             {
                 self.quit = true;
+                return;
+            }
+            if self.media_key(code) {
                 return;
             }
             if code == key::POWER {

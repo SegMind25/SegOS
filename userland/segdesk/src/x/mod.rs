@@ -13,6 +13,7 @@ mod draw;
 mod ext;
 mod glx;
 mod input;
+mod present;
 mod region;
 mod render;
 mod req;
@@ -26,7 +27,7 @@ use draw::{Gc, Image, Pic, Target};
 use region::Region;
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, RawFd};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
@@ -310,7 +311,12 @@ pub struct Server {
     pub drawn: HashSet<Xid>,
     /// Those who want to know of new screen sizes.
     pub randr: Vec<(Cid, Xid)>,
+    /// Those who want to know what became of the pictures they present:
+    /// their name for it, the window, and what they ask for.
     pub presents: Vec<(Xid, Cid, Xid, u32)>,
+    /// Presented pictures that wait, and those the desktop has.
+    flips: Vec<present::Flip>,
+    lent: Vec<present::Lent>,
     fonts: HashMap<String, Rc<req::CoreFont>>,
     nothing: Pic,
     log: bool,
@@ -467,6 +473,8 @@ impl Server {
             drawn: HashSet::new(),
             randr: Vec::new(),
             presents: Vec::new(),
+            flips: Vec::new(),
+            lent: Vec::new(),
             fonts: HashMap::new(),
             nothing: Image::shared(1, 1, 24),
             log: false,
@@ -523,6 +531,7 @@ impl Server {
                     revents: 0,
                 });
             }
+            fds.extend(self.card_waits());
             let more = ids.iter().any(|c| self.has_request(*c));
             let timeout = if more { 0 } else { self.timeout() };
             sys::wait(&mut fds, timeout)?;
@@ -1281,7 +1290,7 @@ impl Server {
         }
         self.selection_events.retain(|e| e.1 != id);
         self.randr.retain(|e| e.1 != id);
-        self.presents.retain(|e| e.0 != id);
+        self.presents.retain(|e| e.2 != id);
         self.input_gone(&[id]);
         self.clips.borrow_mut().clear();
         self.things.remove(&id);
@@ -1343,10 +1352,14 @@ impl Server {
             }
         };
         match self.top_of(id) {
-            Some(t) => self.rearrange(t, apply),
+            Some(t) => {
+                self.settle(t);
+                self.rearrange(t, apply);
+            }
             None => apply(self),
         }
         self.tell_configure(id, r, border);
+        self.tell_present_size(id, r);
         if parent == ROOT {
             self.moved_top(id, grown != (0, 0));
         }

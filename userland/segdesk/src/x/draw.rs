@@ -13,6 +13,8 @@ pub struct Image {
     pub px: Vec<u32>,
     /// What changed since it was last shown.
     pub dirty: Option<Rect>,
+    /// The graphics card's buffer it is of; `px` is then a copy.
+    pub card: Option<super::present::Dma>,
 }
 
 pub type Pic = Rc<RefCell<Image>>;
@@ -25,6 +27,7 @@ impl Image {
             depth,
             px: vec![0; (w.max(0) as usize) * (h.max(0) as usize)],
             dirty: None,
+            card: None,
         }
     }
     pub fn shared(w: i32, h: i32, depth: u8) -> Pic {

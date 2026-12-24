@@ -332,6 +332,11 @@ pub mod key {
     pub const E: u16 = 18;
     pub const T: u16 = 20;
     pub const PRINT: u16 = 99;
+    pub const MUTE: u16 = 113;
+    pub const QUIETER: u16 = 114;
+    pub const LOUDER: u16 = 115;
+    pub const DARKER: u16 = 224;
+    pub const BRIGHTER: u16 = 225;
     pub const LEFT: u16 = 105;
     pub const RIGHT: u16 = 106;
     pub const LEFTSHIFT: u16 = 42;

@@ -9,3 +9,6 @@ ACTION=="add|change", KERNEL=="sd[a-z]*", ENV{DEVTYPE}=="disk", ATTR{queue/rotat
 SUBSYSTEM=="input", ENV{ID_INPUT_JOYSTICK}=="1", GROUP="games", MODE="0660"
 SUBSYSTEM=="hidraw", TAG=="uaccess", GROUP="games", MODE="0660"
 KERNEL=="uinput", GROUP="games", MODE="0660", OPTIONS+="static_node=uinput"
+
+# A laptop's screen: the desktop's keys make it brighter and darker.
+ACTION=="add", SUBSYSTEM=="backlight", RUN+="/usr/bin/chgrp video $sys$devpath/brightness", RUN+="/usr/bin/chmod g+w $sys$devpath/brightness"
