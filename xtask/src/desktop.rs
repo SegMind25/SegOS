@@ -6,7 +6,7 @@
 //! adduser and deluser, one set-user-ID binary.
 
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// The launcher's entries: name | command | comment.
@@ -53,28 +53,39 @@ pub fn add_windows(dest: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Builds SegOS's programs, and puts them into the directory `dest`.
-pub fn programs(dest: &Path) -> Result<(), String> {
+/// Builds packages with the compiler's `flags` in `target/PLACE`; the
+/// directory the programs are in.
+fn build(packages: &[&str], place: &str, flags: &str) -> Result<PathBuf, String> {
+    const TARGET: &str = "x86_64-unknown-linux-gnu";
     let root = super::root();
-    let target_dir = root.join("target/segdesk");
+    let target_dir = root.join("target").join(place);
     let ok = Command::new(std::env::var("CARGO").unwrap_or_else(|_| "cargo".into()))
         .current_dir(&root)
-        .args(["build", "-q", "-p", "segdesk", "-p", "segauth"].iter())
-        .args(["-p", "segupdate", "--release"])
-        .args(["--target", "x86_64-unknown-linux-gnu", "--target-dir"])
+        .args(["build", "-q", "--release"])
+        .args(packages.iter().flat_map(|p| ["-p", p]))
+        .args(["--target", TARGET, "--target-dir"])
         .arg(&target_dir)
-        .env("RUSTFLAGS", "-C target-feature=+crt-static")
+        .env("RUSTFLAGS", flags)
         // Nine tenths of the programs would be what debuggers read.
         .env("CARGO_PROFILE_RELEASE_STRIP", "true")
         .status()
         .map_err(|e| format!("cannot run cargo: {e}"))?
         .success();
     if !ok {
-        return Err("building the desktop failed".into());
+        return Err(format!("building {} failed", packages.join(", ")));
     }
-    let bin = target_dir.join("x86_64-unknown-linux-gnu/release/segdesk");
+    Ok(target_dir.join(TARGET).join("release"))
+}
+
+/// Builds SegOS's programs, and puts them into the directory `dest`.
+pub fn programs(dest: &Path) -> Result<(), String> {
+    const STATIC: &str = "-C target-feature=+crt-static";
+    let bin = build(&["segdesk", "segauth", "segupdate"], "segdesk", STATIC)?.join("segdesk");
     std::fs::create_dir_all(dest).map_err(|e| e.to_string())?;
     std::fs::copy(&bin, dest.join("segdesk")).map_err(|e| format!("{}: {e}", bin.display()))?;
+    // This one loads the system's OpenGL: it cannot be linked statically.
+    let copy = build(&["segcopy"], "segcopy", "")?.join("segcopy");
+    std::fs::copy(&copy, dest.join("segcopy")).map_err(|e| format!("{}: {e}", copy.display()))?;
     // The desktop's programs are the same one under other names.
     for name in [
         "segterm",

@@ -5,8 +5,9 @@
 
 use super::region::Region;
 use super::*;
-use crate::copier::{Copier, NOT_TOLD, Slot, Source};
+use crate::copier::{Copier, Slot, Source};
 use crate::wire::Event;
+use segcopy::NOT_TOLD;
 use std::cell::Cell;
 use std::sync::atomic::{AtomicI32, Ordering};
 

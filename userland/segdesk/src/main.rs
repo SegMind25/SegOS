@@ -105,10 +105,6 @@ fn main() {
         segterm::main(&args);
         return;
     }
-    if args.get(1).is_some_and(|a| a == "--copier") {
-        copier::main(&args[2..]);
-        return;
-    }
     if name == "segx" || args.get(1).is_some_and(|a| a == "--segx") {
         x::main(&args);
         return;

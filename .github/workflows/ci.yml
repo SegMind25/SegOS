@@ -19,7 +19,7 @@ jobs:
           cargo clippy -p xtask -- -D warnings
           cargo clippy -p aml -p wifi -p microcode -p intelgpu --all-targets -- -D warnings
           cargo test -q -p aml -p wifi -p microcode -p intelgpu
-          cargo clippy -p segdesk -p segauth -p segupdate -p segsign -p wintest --all-targets -- -D warnings
+          cargo clippy -p segdesk -p segcopy -p segauth -p segupdate -p segsign -p wintest --all-targets -- -D warnings
           cargo clippy -p seglinux-init --all-targets -- -D warnings
           cargo test -q -p seglinux-init -p segdesk
           cargo clippy -p segboot -p seglinux-boot --target x86_64-unknown-uefi -- -D warnings

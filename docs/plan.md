@@ -900,7 +900,7 @@ The demo: Firefox and Chromium run on the Wayland desktop.
     Core drawing, RENDER, SHM, XKB, input, the clipboard, GLX for Mesa's
     drawing on the processor, and DRI3 with Present for the graphics card's.
     Pictures come out of the card's memory by a process that has the card
-    copy them (`segdesk --copier`, `copier.rs`), unless the processor was
+    copy them (`userland/segcopy`), unless the processor was
     seen to read the same there and as fast.
 13. **Mounts belong to places** (done): a lookup knows the mount it is in
     (`fs::Place`), as do an open file, the working and the root directory.

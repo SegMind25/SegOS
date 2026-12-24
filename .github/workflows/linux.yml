@@ -12,6 +12,7 @@ on:
       - "boot/**"
       - "userland/segdesk/**"
       - "userland/segauth/**"
+      - "userland/segcopy/**"
       - "xtask/src/**"
       - "Cargo.*"
       - "rust-toolchain.toml"

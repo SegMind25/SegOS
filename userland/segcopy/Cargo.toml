@@ -1,0 +1,8 @@
+[package]
+name = "segcopy"
+description = "Has the graphics card copy pictures out of its memory for SegOS's desktop"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true

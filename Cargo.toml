@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["aml", "bootinfo", "boot", "intelgpu", "kernel", "linux/boot", "linux/init", "microcode", "sign", "xtask", "userland/segauth", "userland/segdesk", "userland/segupdate", "userland/wintest", "wifi"]
+members = ["aml", "bootinfo", "boot", "intelgpu", "kernel", "linux/boot", "linux/init", "microcode", "sign", "xtask", "userland/segauth", "userland/segcopy", "userland/segdesk", "userland/segupdate", "userland/wintest", "wifi"]
 # `cargo build` on the host builds only the build tool; the kernel is built
 # for x86_64-unknown-none by `cargo xtask build`.
 default-members = ["xtask"]

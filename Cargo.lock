@@ -35,10 +35,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "segcopy"
+version = "0.1.4"
+
+[[package]]
 name = "segdesk"
 version = "0.1.4"
 dependencies = [
  "segauth",
+ "segcopy",
  "segupdate",
 ]
 
