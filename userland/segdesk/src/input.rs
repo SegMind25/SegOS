@@ -5,7 +5,7 @@ use crate::pad::Pad;
 use crate::sys::{self, iow};
 use std::collections::BTreeSet;
 use std::fs::File;
-use std::io::{self, Read};
+use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::time::{Duration, Instant};
@@ -159,7 +159,9 @@ impl Devices {
                 continue;
             }
             // (One that cannot be opened yet is tried again.)
-            let Ok(f) = File::open(e.path()) else {
+            // (Written to for the lights only.)
+            let both = File::options().read(true).write(true).open(e.path());
+            let Ok(f) = both.or_else(|_| File::open(e.path())) else {
                 continue;
             };
             there.insert(name);
@@ -219,6 +221,26 @@ impl Devices {
 
     pub fn devices(&self) -> Vec<RawFd> {
         self.all.iter().map(|d| d.file.as_raw_fd()).collect()
+    }
+
+    /// Turns the keyboards' lights for Num Lock and Caps Lock on and off:
+    /// the kernel leaves them to who has grabbed the keyboard.
+    pub fn lights(&mut self, num: bool, caps: bool) {
+        const EV_LED: u16 = 0x11;
+        for d in &mut self.all {
+            if !matches!(d.kind, Kind::Plain) {
+                continue;
+            }
+            let mut b = Vec::new();
+            for (ty, code, on) in [(EV_LED, 0u16, num), (EV_LED, 1, caps), (0, 0, false)] {
+                b.extend([0u8; 16]);
+                b.extend(ty.to_ne_bytes());
+                b.extend(code.to_ne_bytes());
+                b.extend((on as i32).to_ne_bytes());
+            }
+            // (Mice have none, and say so.)
+            let _ = d.file.write(&b);
+        }
     }
 
     /// The events waiting on device `fd`. One that is gone is forgotten.
@@ -343,6 +365,7 @@ pub mod key {
     pub const RIGHTSHIFT: u16 = 54;
     pub const LEFTALT: u16 = 56;
     pub const CAPSLOCK: u16 = 58;
+    pub const NUMLOCK: u16 = 69;
     pub const F4: u16 = 62;
     pub const RIGHTCTRL: u16 = 97;
     pub const RIGHTALT: u16 = 100;
@@ -355,14 +378,30 @@ pub mod key {
 }
 
 /// Modifier state, as Wayland's wl_keyboard.modifiers reports it (the
-/// usual xkb masks: Shift 1, Lock 2, Control 4, Mod1 8, Mod4 64).
-#[derive(Default, Clone, Copy, PartialEq)]
+/// usual xkb masks: Shift 1, Lock 2, Control 4, Mod1 8, Mod2 (Num Lock) 16,
+/// Mod4 64).
+#[derive(Clone, Copy, PartialEq)]
 pub struct Mods {
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,
     pub logo: bool,
     pub caps: bool,
+    pub num: bool,
+}
+
+impl Default for Mods {
+    /// Num Lock is on: the keypad types digits until somebody turns it off.
+    fn default() -> Mods {
+        Mods {
+            shift: false,
+            ctrl: false,
+            alt: false,
+            logo: false,
+            caps: false,
+            num: true,
+        }
+    }
 }
 
 impl Mods {
@@ -375,6 +414,7 @@ impl Mods {
             key::LEFTALT | key::RIGHTALT => self.alt = down,
             key::LEFTMETA | key::RIGHTMETA => self.logo = down,
             key::CAPSLOCK if down => self.caps = !self.caps,
+            key::NUMLOCK if down => self.num = !self.num,
             _ => {}
         }
         *self != before
@@ -386,6 +426,6 @@ impl Mods {
             | (self.logo as u32) << 6
     }
     pub fn locked(&self) -> u32 {
-        (self.caps as u32) << 1
+        (self.caps as u32) << 1 | (self.num as u32) << 4
     }
 }

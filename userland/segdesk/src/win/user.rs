@@ -753,7 +753,7 @@ fn virtual_key(code: u32) -> u32 {
 
 /// The character a key types, with the modifiers' mask of Wayland's.
 fn typed(code: u32, mods: u32) -> Option<u16> {
-    let b = crate::segterm::key_bytes(code, mods & 7, false);
+    let b = crate::segterm::key_bytes(code, mods & 0x17, false);
     match (code, &b[..]) {
         (14, _) => Some(if mods & 4 != 0 { 0x7f } else { 8 }),
         (28 | 96, _) => Some(13),
@@ -2393,7 +2393,7 @@ api! { table;
         if m.id != WM_KEYDOWN && m.id != WM_SYSKEYDOWN { return 0; }
         gui(|g| {
             let mods = g.conn.as_ref().map_or(0, |c| c.mods);
-            let caps = if mods & 2 != 0 { 2 } else { 0 };
+            let caps = mods & 0x12;
             let held = |g: &Gui, k: usize, b: u32| if g.keys[k] & 0x80 != 0 { b } else { 0 };
             let mods = caps | held(g, 0x10, 1) | held(g, 0x11, 4);
             let Some(c) = typed(m.l as u32 >> 16 & 0xff, mods) else { return 0 };

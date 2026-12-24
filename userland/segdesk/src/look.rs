@@ -118,13 +118,19 @@ pub fn mark(cv: &mut Canvas, t: &Theme, cx: i32, cy: i32, behind: u32) {
     cv.line(fx - 10.0, fy + 10.0, fx + 10.0, fy - 10.0, 2.4, rgb(behind));
 }
 
-/// A title bar button's sign: 0 minimize, 1 maximize, 2 close.
+/// A title bar button's sign: 0 minimize, 1 maximize, 2 close, 3 restore.
 fn sign(cv: &mut Canvas, pixel: bool, which: u8, cx: f32, cy: f32, ink: u32) {
     if pixel {
         let (x, y) = (cx as i32, cy as i32);
         match which {
             0 => cv.fill(Rect::new(x - 5, y + 2, 10, P), ink),
             1 => outline(cv, Rect::new(x - 5, y - 5, 10, 10), P, ink),
+            // Two windows: restore.
+            3 => {
+                outline(cv, Rect::new(x - 5, y - 2, 8, 8), P, ink);
+                cv.fill(Rect::new(x - 2, y - 5, 8, P), ink);
+                cv.fill(Rect::new(x + 4, y - 5, P, 8), ink);
+            }
             _ => {
                 for i in 0..5 {
                     cv.fill(Rect::new(x - 5 + 2 * i, y - 5 + 2 * i, P, P), ink);
@@ -136,6 +142,10 @@ fn sign(cv: &mut Canvas, pixel: bool, which: u8, cx: f32, cy: f32, ink: u32) {
     }
     match which {
         0 => cv.line(cx - 5.0, cy + 3.0, cx + 5.0, cy + 3.0, 1.6, ink),
+        3 => {
+            cv.line(cx - 5.0, cy - 2.5, cx, cy + 3.0, 1.6, ink);
+            cv.line(cx, cy + 3.0, cx + 5.0, cy - 2.5, 1.6, ink);
+        }
         1 => {
             cv.line(cx - 5.0, cy + 2.5, cx, cy - 3.0, 1.6, ink);
             cv.line(cx, cy - 3.0, cx + 5.0, cy + 2.5, 1.6, ink);
@@ -148,6 +158,17 @@ fn sign(cv: &mut Canvas, pixel: bool, which: u8, cx: f32, cy: f32, ink: u32) {
 }
 
 impl Desk {
+    /// Where the window that is dragged goes when it is let go.
+    pub(crate) fn draw_drop(&self, cv: &mut Canvas, r: Rect) {
+        let (t, r) = (self.theme, r.grow(-6));
+        if t.pixel {
+            cv.fill(r, rgba(t.accent, 70));
+            outline(cv, r, 2 * P, rgb(t.accent));
+        } else {
+            cv.round_rect(r, t.radius, rgba(t.accent, 80));
+        }
+    }
+
     pub(crate) fn draw_window(
         &self,
         cv: &mut Canvas,
@@ -163,7 +184,8 @@ impl Desk {
         let g = s.geo();
         let active = self.focus == Some(win.key);
         let Some((bar, close, max, min)) = self.title_rects(i) else {
-            if !matches!(s.geometry, Some(g) if g.x > 0 || g.y > 0) {
+            // (Those with a shadow of their own have room for it.)
+            if !matches!(s.geometry, Some(g) if g.x > 0 || g.y > 0) && win.snap.is_none() {
                 if t.pixel {
                     cv.fill(Rect::new(win.x + 6, win.y + 6, g.w, g.h), rgba(0, 110));
                 } else {
@@ -276,7 +298,8 @@ impl Desk {
                 };
                 cv.circle(cx, cy, 11.0, col);
             }
-            sign(cv, t.pixel, which, cx, cy, ink);
+            let full = which == 1 && win.snap == Some(Snap::Full);
+            sign(cv, t.pixel, if full { 3 } else { which }, cx, cy, ink);
         }
         // The content's backdrop, for clients slow to draw.
         cv.fill(Rect::new(win.x, win.y, g.w, g.h), rgb(t.content));

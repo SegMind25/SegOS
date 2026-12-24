@@ -8,7 +8,7 @@ use crate::font::Font;
 use crate::gfx::{Canvas, Rect, lerp, rgb, rgba};
 use crate::icons::{self, Icon};
 use crate::look;
-use crate::segterm::{Wl, key_bytes, memfd};
+use crate::segterm::{Wl, key_bytes, keypad, memfd};
 use crate::sys::{self, POLLIN, PollFd};
 use crate::theme::Theme;
 use crate::wire::{Args, Event, messages};
@@ -739,7 +739,8 @@ pub fn run(name: &str, args: &[String], w: i32, h: i32, app: &mut dyn App) {
 
 /// The key press an event of key `code` is, with the modifiers' mask.
 fn key_of(code: u32, mods: u32) -> Key {
-    let bytes = key_bytes(code, mods & 3, false);
+    let code = keypad(code, mods);
+    let bytes = key_bytes(code, mods & 0x13, false);
     let ch = match bytes[..] {
         [b @ 0x20..0x7f] => Some(b as char),
         _ => None,

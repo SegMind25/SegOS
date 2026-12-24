@@ -173,11 +173,17 @@ pub struct Surface {
     /// The largest and smallest size the client wants.
     pub limits: [(i32, i32); 2],
     pub popup: u32,
+    /// Its program draws the frame itself: it says where its window is
+    /// within its surface. (One that is maximized has no shadow around it,
+    /// but its frame it has.)
+    pub own_frame: bool,
     /// Window geometry (xdg_surface.set_window_geometry), surface-local.
     pub geometry: Option<Rect>,
     pub configured: bool,
     /// The size it was last sent.
     pub sent: (i32, i32),
+    /// Its size when it was sent that, if it differed.
+    pub before_sent: Option<(i32, i32)>,
     /// It has the whole screen, without the panel.
     pub full: bool,
     /// It asked to be maximized before it was on the screen.
@@ -198,6 +204,15 @@ impl Surface {
     /// The window geometry, or the whole surface.
     pub fn geo(&self) -> Rect {
         self.geometry.unwrap_or(Rect::new(0, 0, self.w, self.h))
+    }
+    /// Its size, or the one it was sent and has not drawn itself in yet.
+    pub fn size_to_be(&self) -> (i32, i32) {
+        let g = self.geo();
+        if self.before_sent == Some((g.w, g.h)) {
+            self.sent
+        } else {
+            (g.w, g.h)
+        }
     }
 }
 
@@ -311,13 +326,83 @@ pub struct Win {
     pub minimized: bool,
     /// When it was opened: the order of the task bar's buttons.
     pub opened: u32,
-    /// Its place before it was maximized.
+    /// The part of the screen it fills: with `saved`, or neither.
+    pub snap: Option<Snap>,
+    /// Its place before it filled one.
     pub saved: Option<(i32, i32, i32, i32)>,
     /// The same, before it had the whole screen.
     pub before: Option<(i32, i32, i32, i32)>,
     /// The right and bottom edges that stay where they are while the
     /// window is resized by its left or top one.
     pub anchor: (Option<i32>, Option<i32>),
+}
+
+/// Parts of the screen a window can fill.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Snap {
+    /// It is maximized.
+    Full,
+    Left,
+    Right,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl Snap {
+    pub fn right(self) -> bool {
+        matches!(self, Snap::Right | Snap::TopRight | Snap::BottomRight)
+    }
+    /// The part of a screen this wide and high (the panel is not in it).
+    pub fn rect(self, w: i32, h: i32) -> Rect {
+        let (x, y) = (w / 2, h / 2);
+        match self {
+            Snap::Full => Rect::new(0, 0, w, h),
+            Snap::Left => Rect::new(0, 0, x, h),
+            Snap::Right => Rect::new(x, 0, w - x, h),
+            Snap::TopLeft => Rect::new(0, 0, x, y),
+            Snap::TopRight => Rect::new(x, 0, w - x, y),
+            Snap::BottomLeft => Rect::new(0, y, x, h - y),
+            Snap::BottomRight => Rect::new(x, y, w - x, h - y),
+        }
+    }
+    /// Where a window goes that is let go with the pointer at (`x`, `y`):
+    /// the sides are halves, their ends quarters, the top is all of it.
+    pub fn at(x: i32, y: i32, w: i32, h: i32) -> Option<Snap> {
+        const NEAR: i32 = 3;
+        let (left, right) = (x < NEAR, x >= w - NEAR);
+        let (high, low) = (y < h / 4, y >= h - h / 4);
+        Some(match () {
+            _ if y < NEAR && x < w / 8 || left && high => Snap::TopLeft,
+            _ if y < NEAR && x >= w - w / 8 || right && high => Snap::TopRight,
+            _ if left && low => Snap::BottomLeft,
+            _ if right && low => Snap::BottomRight,
+            _ if left => Snap::Left,
+            _ if right => Snap::Right,
+            _ if y < NEAR => Snap::Full,
+            _ => return None,
+        })
+    }
+    /// Where Super and an arrow (its key code) take a window from here;
+    /// None: back to its own place.
+    pub fn go(from: Option<Snap>, code: u16) -> Option<Snap> {
+        use crate::input::key::{DOWN, LEFT, UP};
+        Some(match (from, code) {
+            (Some(Snap::Left), UP) => Snap::TopLeft,
+            (Some(Snap::Left), DOWN) => Snap::BottomLeft,
+            (Some(Snap::Right), UP) => Snap::TopRight,
+            (Some(Snap::Right), DOWN) => Snap::BottomRight,
+            (Some(Snap::TopLeft), DOWN) => Snap::Left,
+            (Some(Snap::TopRight), DOWN) => Snap::Right,
+            (Some(Snap::BottomLeft), UP) => Snap::Left,
+            (Some(Snap::BottomRight), UP) => Snap::Right,
+            (_, UP) => Snap::Full,
+            (_, DOWN) => return None,
+            (_, LEFT) => Snap::Left,
+            _ => Snap::Right,
+        })
+    }
 }
 
 /// What the pointer looks like.
@@ -361,6 +446,10 @@ pub struct Drag {
     pub key: SKey,
     pub dx: i32,
     pub dy: i32,
+    /// The pointer went somewhere since: a click alone moves nothing.
+    pub moved: bool,
+    /// Where the window goes when it is let go here.
+    pub to: Option<Snap>,
     /// Resizing by these edges (xdg_toplevel's: 1 top, 2 bottom, 4 left,
     /// 8 right), or 0 when the window is moved.
     pub edges: u32,
@@ -622,9 +711,7 @@ impl Desk {
         }
         match s.ssd {
             Some(v) => v,
-            // Clients that draw their own frame and shadow say so with a
-            // window geometry inset from the surface.
-            None => !matches!(s.geometry, Some(g) if g.x > 0 || g.y > 0),
+            None => !s.own_frame,
         }
     }
 
@@ -812,5 +899,137 @@ pub mod tests {
         // That of one's own is.
         t.ask(k.s, 0, &[]);
         assert!(t.told().contains(&(1, 1, vec![k.s])));
+    }
+
+    /// Presses at one place, goes to another (in two steps), and lets go.
+    fn drag(t: &mut Tester, from: (i32, i32), to: (i32, i32)) {
+        let go = |t: &mut Tester, x: i32, y: i32| {
+            let (dx, dy) = (x as f64 - t.d.px, y as f64 - t.d.py);
+            t.d.pointer_motion(dx, dy);
+        };
+        go(t, from.0, from.1);
+        t.d.pointer_button(crate::input::BTN_LEFT, true);
+        go(t, (from.0 + to.0) / 2, (from.1 + to.1) / 2);
+        go(t, to.0, to.1);
+        t.d.pointer_button(crate::input::BTN_LEFT, false);
+    }
+
+    /// The last size and states the toplevel was sent.
+    fn sent(t: &mut Tester, top: u32) -> (u32, u32, Vec<u32>) {
+        let all = t.told();
+        let (_, _, a) = all.iter().rfind(|e| (e.0, e.1) == (top, 0)).unwrap();
+        (a[0], a[1], a[3..].to_vec())
+    }
+
+    #[test]
+    fn windows_snap_to_edges_and_come_back() {
+        let mut t = Tester::new();
+        let (k, top) = t.window(400, 300, None);
+        let (deco, area) = (crate::shell::TITLE, 800 - crate::shell::PANEL);
+        let title = |t: &Tester| {
+            let w = t.d.wins.last().unwrap();
+            (w.x + 100, w.y - deco / 2)
+        };
+        let own = (t.d.wins[0].x, t.d.wins[0].y);
+        // The right edge: half the screen.
+        let from = title(&t);
+        drag(&mut t, from, (1279, 400));
+        assert_eq!(t.d.wins[0].snap, Some(Snap::Right));
+        assert_eq!((t.d.wins[0].x, t.d.wins[0].y), (640, deco));
+        let (w, h, states) = sent(&mut t, top);
+        assert_eq!((w, h), (640, (area - deco) as u32));
+        assert!(states.contains(&6) && !states.contains(&1), "{states:?}");
+        t.size(k, 640, area - deco, None);
+        // From there to a corner: a quarter.
+        let from = title(&t);
+        drag(&mut t, from, (0, 2));
+        assert_eq!(t.d.wins[0].snap, Some(Snap::TopLeft));
+        assert_eq!(sent(&mut t, top).0, 640);
+        t.size(k, 640, area / 2 - deco, None);
+        // Away from the edges it has its own size again.
+        let from = title(&t);
+        drag(&mut t, from, (600, 400));
+        assert_eq!(t.d.wins[0].snap, None);
+        assert_eq!((sent(&mut t, top).0, t.d.wins[0].saved), (400, None));
+        t.size(k, 400, 300, None);
+        // The top maximizes; restoring puts it back.
+        let was = (t.d.wins[0].x, t.d.wins[0].y);
+        assert_ne!(was, own);
+        t.d.snap(k, Some(Snap::Full));
+        assert!(sent(&mut t, top).2.contains(&1));
+        t.d.snap(k, None);
+        assert_eq!((t.d.wins[0].x, t.d.wins[0].y), was);
+        assert_eq!(sent(&mut t, top).0, 400);
+    }
+
+    #[test]
+    fn corners_and_sides() {
+        let at = |x, y| Snap::at(x, y, 1000, 600);
+        assert_eq!(at(0, 300), Some(Snap::Left));
+        assert_eq!(at(999, 599), Some(Snap::BottomRight));
+        assert_eq!(at(500, 0), Some(Snap::Full));
+        assert_eq!(at(990, 0), Some(Snap::TopRight));
+        assert_eq!((at(500, 599), at(500, 300)), (None, None));
+        // The quarters are the whole, with odd sizes too.
+        let all = [
+            Snap::TopLeft,
+            Snap::TopRight,
+            Snap::BottomLeft,
+            Snap::BottomRight,
+        ];
+        let sum: i32 = all
+            .iter()
+            .map(|q| q.rect(1365, 733))
+            .map(|r| r.w * r.h)
+            .sum();
+        assert_eq!(sum, 1365 * 733);
+    }
+
+    #[test]
+    fn own_frames_stay_when_maximized() {
+        let mut t = Tester::new();
+        let (k, top) = t.window(400, 300, Some(20));
+        assert!(!t.d.decorated(k));
+        t.ask(top, 9, &[]);
+        let (w, h, states) = sent(&mut t, top);
+        assert_eq!((w, h), (1280, (800 - crate::shell::PANEL) as u32));
+        assert!(states.contains(&1));
+        // Maximized, its shadow is gone: it still has its own frame.
+        t.size(k, w as i32, h as i32, Some(0));
+        assert!(!t.d.decorated(k));
+        t.ask(top, 10, &[]);
+        assert_eq!(sent(&mut t, top).0, 400);
+        // One that draws none has ours.
+        let (other, _) = t.window(300, 200, None);
+        assert!(t.d.decorated(other));
+    }
+
+    #[test]
+    fn one_click_with_a_tooltip_open_arrives() {
+        let mut t = Tester::new();
+        let (k, _) = t.window(400, 300, None);
+        let pointer = t.id();
+        t.ask(5, 0, &[pointer]);
+        let (positioner, s, x, pop) = (t.id(), t.id(), t.id(), t.id());
+        t.ask(7, 1, &[positioner]);
+        t.ask(positioner, 1, &[50, 20]);
+        t.ask(positioner, 2, &[10, 10, 5, 5]);
+        t.ask(3, 0, &[s]);
+        t.ask(7, 2, &[x, s]);
+        let parent = t.d.surface(k).unwrap().xdg;
+        t.ask(x, 2, &[pop, parent, positioner]);
+        t.ask(s, 6, &[]);
+        t.ask(x, 4, &[1]);
+        t.size(SKey { c: 1, s }, 50, 20, None);
+        assert_eq!(t.d.pops.len(), 1);
+        let (px, py) = (t.d.wins[0].x + 300, t.d.wins[0].y + 200);
+        t.told();
+        drag(&mut t, (px, py), (px, py));
+        let buttons = t
+            .told()
+            .iter()
+            .filter(|e| (e.0, e.1) == (pointer, 3))
+            .count();
+        assert_eq!(buttons, 2);
     }
 }

@@ -851,9 +851,19 @@ pub(crate) fn memfd(len: usize) -> io::Result<RawFd> {
     Ok(std::os::fd::IntoRawFd::into_raw_fd(f))
 }
 
+/// The key that a keypad's key is without Num Lock: an arrow, Home, ...
+pub(crate) fn keypad(key: u32, mods: u32) -> u32 {
+    const PLAIN: [u32; 13] = [102, 103, 104, 74, 105, 0, 106, 78, 107, 108, 109, 110, 111];
+    match key {
+        71..=83 if mods & 16 == 0 => PLAIN[(key - 71) as usize],
+        k => k,
+    }
+}
+
 /// What a key sends (a US keyboard), with the modifiers' mask (Shift 1,
 /// Caps Lock 2, Control 4, Alt 8).
 pub(crate) fn key_bytes(key: u32, mods: u32, app_cursor: bool) -> Vec<u8> {
+    let key = keypad(key, mods);
     let shift = mods & 1 != 0;
     let caps = mods & 2 != 0;
     let ctrl = mods & 4 != 0;
@@ -920,7 +930,7 @@ pub(crate) fn key_bytes(key: u32, mods: u32, app_cursor: bool) -> Vec<u8> {
         55 => b"*".to_vec(),
         74 => b"-".to_vec(),
         78 => b"+".to_vec(),
-        // The keypad's digits and point, as with Num Lock on.
+        // The keypad's digits and point.
         71..=83 => vec![b"789-456+1230."[(key - 71) as usize]],
         k if (k as usize) < PLAIN.len() && PLAIN[k as usize] != 0 => {
             let mut c = if shift {

@@ -456,11 +456,21 @@ impl Desk {
             (Kind::XdgSurface(s), 3) => {
                 let r = Rect::new(a.i32(), a.i32(), a.i32(), a.i32());
                 let r = (r.w > 0 && r.h > 0).then_some(r);
-                if let Some(sf) = self.surface_mut(key(s))
-                    && sf.geometry != r
-                {
+                let k = key(s);
+                let Some(sf) = self.surface_mut(k) else {
+                    return Ok(());
+                };
+                let first = !std::mem::replace(&mut sf.own_frame, true);
+                if sf.geometry != r {
                     sf.geometry = r;
                     self.dirty = true;
+                }
+                // Our title bar was counted until now.
+                let snap = self.win_index(k).and_then(|i| self.wins[i].snap);
+                if first && snap.is_some() {
+                    self.snap(k, snap);
+                } else if first && self.surface(k).is_some_and(|s| s.start_max) {
+                    self.maximize(k, true);
                 }
             }
             (Kind::XdgSurface(s), 4) => {
@@ -920,14 +930,23 @@ impl Desk {
             return;
         }
         let mut states = Vec::new();
-        let maximized = match self.win_index(k) {
-            Some(i) => self.wins[i].saved.is_some(),
-            None => s.start_max,
+        let snap = match self.win_index(k) {
+            Some(i) => self.wins[i].snap,
+            None => s.start_max.then_some(Snap::Full),
         };
-        if s.full {
-            states.push(2);
-        } else if maximized {
-            states.push(1);
+        let knows_tiles = self.clients.get(&k.c).is_some_and(|c| c.ver(toplevel) >= 2);
+        match snap {
+            _ if s.full => states.push(2),
+            Some(Snap::Full) => states.push(1),
+            // Edges that touch something: 5 left, 6 right, 7 top, 8 bottom.
+            Some(Snap::Left | Snap::Right) if knows_tiles => {
+                states.extend([5 + snap.is_some_and(Snap::right) as u32, 7, 8]);
+            }
+            Some(p) if knows_tiles => {
+                let low = matches!(p, Snap::BottomLeft | Snap::BottomRight);
+                states.extend([5 + p.right() as u32, 7 + low as u32]);
+            }
+            _ => {}
         }
         if self.drag.is_some_and(|d| d.key == k && d.edges != 0) {
             states.push(3);
@@ -936,6 +955,9 @@ impl Desk {
             states.push(4);
         }
         if let Some(s) = self.surface_mut(k) {
+            let g = s.geo();
+            let new = (w, h) != (0, 0) && (w, h) != (g.w, g.h);
+            s.before_sent = new.then_some((g.w, g.h));
             s.sent = (w, h);
         }
         let serial = self.next_serial();

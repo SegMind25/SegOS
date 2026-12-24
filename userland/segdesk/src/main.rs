@@ -190,7 +190,10 @@ fn run(args: &[String]) -> std::io::Result<()> {
     news::watch(&d.news);
     d.cursor_changed = true;
     match x::Door::open() {
-        Ok(door) => d.x11 = Some(door),
+        Ok(door) => {
+            eprintln!("segdesk: X11 programs on {}", door.display);
+            d.x11 = Some(door);
+        }
         Err(e) => eprintln!("segdesk: X11 programs cannot run: {e}"),
     }
     for (i, a) in args.iter().enumerate() {
@@ -224,6 +227,7 @@ fn serve(
 ) -> std::io::Result<()> {
     let mut last_frame = Instant::now() - FRAME;
     let mut last_minute = u64::MAX;
+    let mut lights = None;
     while !d.quit {
         let waiting = d.check_lock();
         if d.quit {
@@ -278,6 +282,12 @@ fn serve(
             revents: 0,
         }];
         devices.look_again();
+        // (A keyboard may have come since.)
+        let now = (d.mods.num, d.mods.caps, devices.devices());
+        if lights.as_ref() != Some(&now) {
+            devices.lights(now.0, now.1);
+            lights = Some(now);
+        }
         let input_fds = devices.fds();
         for &fd in &input_fds {
             fds.push(PollFd {

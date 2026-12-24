@@ -171,6 +171,9 @@ impl Desk {
                     self.draw_window(&mut cv, i, font.as_mut(), bold.as_mut());
                 }
             }
+            if let Some(r) = self.drop_rect() {
+                self.draw_drop(&mut cv, r);
+            }
             for i in 0..self.pops.len() {
                 let k = self.pops[i].key;
                 self.draw_tree(&mut cv, k);
@@ -261,6 +264,7 @@ impl Desk {
             y,
             minimized: false,
             opened,
+            snap: saved.map(|_| Snap::Full),
             saved,
             before,
             anchor: (None, None),
@@ -290,11 +294,12 @@ impl Desk {
                 key: k,
                 dx: self.px as i32 - w.x,
                 dy: self.py as i32 - w.y,
+                moved: false,
+                to: None,
                 edges: 0,
                 from: (0, 0),
                 asked: (0, 0),
             });
-            self.wins[i].anchor = (None, None);
         }
     }
 
@@ -304,9 +309,11 @@ impl Desk {
             return;
         };
         let w = &mut self.wins[i];
-        if edges == 0 || w.saved.is_some() {
+        if edges == 0 || w.snap == Some(Snap::Full) {
             return;
         }
+        // One that filled a part of the screen has a size of its own now.
+        (w.snap, w.saved) = (None, None);
         w.anchor = (
             (edges & 4 != 0).then_some(w.x + g.w),
             (edges & 1 != 0).then_some(w.y + g.h),
@@ -315,6 +322,8 @@ impl Desk {
             key: k,
             dx: self.px as i32,
             dy: self.py as i32,
+            moved: true,
+            to: None,
             edges,
             from: (g.w, g.h),
             asked: (g.w, g.h),
@@ -363,7 +372,7 @@ impl Desk {
     /// The edges of window `i` at (`x`, `y`), just outside it.
     fn edges_at(&self, i: usize, x: i32, y: i32) -> u32 {
         let w = &self.wins[i];
-        if w.saved.is_some() || !self.decorated(w.key) {
+        if w.snap == Some(Snap::Full) || !self.decorated(w.key) {
             return 0;
         }
         let Some(g) = self.surface(w.key).map(|s| s.geo()) else {
@@ -382,23 +391,89 @@ impl Desk {
             | edge(x >= r.x + r.w - near, 8)
     }
 
-    /// Puts `k` in one half of the screen.
-    fn tile(&mut self, k: SKey, right: bool) {
-        let Some(i) = self.win_index(k) else { return };
+    /// The place and size of `k`'s contents where it fills `snap`.
+    fn snapped(&self, k: SKey, snap: Snap) -> Rect {
         let deco = if self.decorated(k) { TITLE } else { 0 };
-        let g = self
-            .surface(k)
-            .map(|s| s.geo())
-            .unwrap_or(Rect::new(0, 0, 0, 0));
+        let r = snap.rect(self.w, self.h - PANEL);
+        Rect::new(r.x, r.y + deco, r.w, r.h - deco)
+    }
+
+    /// Has a window on the screen fill a part of it, or gives it its own
+    /// place back. Whatever comes of it, its program is sent a size: some
+    /// (GTK's) draw nothing until they are.
+    pub fn snap(&mut self, k: SKey, to: Option<Snap>) {
+        let to = to.filter(|_| !self.fixed(k));
+        let Some(i) = self.win_index(k) else { return };
+        let Some((own, sent)) = self.surface(k).map(|s| (s.size_to_be(), s.sent)) else {
+            return;
+        };
+        let place = to.map(|t| self.snapped(k, t));
         let win = &mut self.wins[i];
         win.anchor = (None, None);
-        if win.saved.is_none() {
-            win.saved = Some((win.x, win.y, g.w, g.h));
-        }
-        win.x = if right { self.w / 2 } else { 0 };
-        win.y = deco;
-        self.configure(k, self.w / 2, self.h - PANEL - deco);
+        win.snap = to;
+        let (w, h) = if let (Some(p), Some(t)) = (place, to) {
+            if win.saved.is_none() {
+                win.saved = Some((win.x, win.y, own.0, own.1));
+            }
+            (win.x, win.y) = (p.x, p.y);
+            if t.right() {
+                // One that takes less, or more, still ends at the edge.
+                win.anchor.0 = Some(p.x + p.w);
+            }
+            (p.w, p.h)
+        } else {
+            match win.saved.take() {
+                Some((x, y, w, h)) => {
+                    (win.x, win.y) = (x, y);
+                    (w, h)
+                }
+                // Restored already: the same again.
+                None => sent,
+            }
+        };
+        self.configure(k, w, h);
         self.dirty = true;
+    }
+
+    /// Moves the window that is dragged to the pointer.
+    fn move_drag(&mut self) {
+        let Some(mut d) = self.drag.filter(|d| d.edges == 0) else {
+            return;
+        };
+        let Some(i) = self.win_index(d.key) else {
+            return;
+        };
+        let (x, y) = (self.px as i32, self.py as i32);
+        if !d.moved {
+            let w = &self.wins[i];
+            let still = (x - d.dx - w.x).abs() < 8 && (y - d.dy - w.y).abs() < 8;
+            if w.snap.is_some() && still {
+                return;
+            }
+            d.moved = true;
+            if w.snap.is_some() {
+                // It has its own size again, with the pointer as far along
+                // its title bar as before.
+                let wide = self.surface(d.key).map_or(1, |s| s.geo().w).max(1);
+                let own = w.saved.map_or(wide, |s| s.2);
+                d.dx = d.dx * own / wide;
+                self.snap(d.key, None);
+            }
+        }
+        let top = if self.decorated(d.key) { TITLE } else { 0 };
+        let area = self.h - PANEL;
+        d.to = Snap::at(x, y, self.w, area).filter(|_| !self.fixed(d.key));
+        let w = &mut self.wins[i];
+        w.anchor = (None, None);
+        (w.x, w.y) = (x - d.dx, (y - d.dy).max(top));
+        self.drag = Some(d);
+        self.dirty = true;
+    }
+
+    /// The part of the screen the dragged window goes to if let go now.
+    pub(crate) fn drop_rect(&self) -> Option<Rect> {
+        let to = self.drag?.to?;
+        Some(to.rect(self.w, self.h - PANEL))
     }
 
     /// The keys for the volume and the screen's light; false for others.
@@ -466,7 +541,8 @@ impl Desk {
             }
             return;
         };
-        let (all, deco) = (self.full_size(k), self.decorated(k));
+        let all = self.full_size(k);
+        let part = self.wins[i].snap.map(|p| self.snapped(k, p));
         let win = &mut self.wins[i];
         win.anchor = (None, None);
         let (w, h) = if on {
@@ -476,65 +552,41 @@ impl Desk {
             (win.x, win.y) = (0, 0);
             all
         } else {
-            match win.before.take() {
-                Some(_) if win.saved.is_some() => {
-                    (win.x, win.y) = (0, if deco { TITLE } else { 0 });
-                    all
+            match (win.before.take(), part) {
+                (Some(_), Some(p)) => {
+                    (win.x, win.y) = (p.x, p.y);
+                    (p.w, p.h)
                 }
-                Some((x, y, w, h)) => {
+                (Some((x, y, w, h)), _) => {
                     (win.x, win.y) = (x, y);
                     (w, h)
                 }
-                None => sent,
+                _ => sent,
             }
         };
         self.configure(k, w, h);
         self.dirty = true;
     }
 
-    /// Maximizes or restores a window. Whatever comes of it, its program is
-    /// sent a size: some (GTK's) draw nothing until they are.
+    /// Maximizes or restores a window.
     pub fn maximize(&mut self, k: SKey, on: bool) {
+        if self.win_index(k).is_some() {
+            return self.snap(k, on.then_some(Snap::Full));
+        }
         let on = on && !self.fixed(k);
-        let Some(i) = self.win_index(k) else {
-            let Some(s) = self.surface_mut(k) else { return };
-            s.start_max = on;
-            // Before its first commit it is sent none.
-            if s.configured {
-                let (w, h) = self.default_size(k);
-                self.configure(k, w, h);
-            }
-            return;
-        };
-        let full = self.full_size(k);
-        let sent = self.surface(k).map_or((0, 0), |s| s.sent);
-        let deco = if self.decorated(k) { TITLE } else { 0 };
-        let g = self
-            .surface(k)
-            .map(|s| s.geo())
-            .unwrap_or(Rect::new(0, 0, 0, 0));
-        let win = &mut self.wins[i];
-        win.anchor = (None, None);
-        let (w, h) = if on {
-            if win.saved.is_none() {
-                win.saved = Some((win.x, win.y, g.w, g.h));
-            }
-            win.x = 0;
-            win.y = deco;
-            full
-        } else {
-            match win.saved.take() {
-                Some((x, y, w, h)) => {
-                    win.x = x;
-                    win.y = y;
-                    (w, h)
-                }
-                // Restored already: the same again.
-                None => sent,
-            }
-        };
-        self.configure(k, w, h);
-        self.dirty = true;
+        let Some(s) = self.surface_mut(k) else { return };
+        s.start_max = on;
+        // Before its first commit it is sent no size.
+        if s.configured {
+            let (w, h) = self.default_size(k);
+            self.configure(k, w, h);
+        }
+    }
+
+    /// What the button in the title bar, and a double click on it, do.
+    fn maximize_or_not(&mut self, k: SKey) {
+        let is = self.win_index(k).and_then(|i| self.wins[i].snap);
+        self.maximize(k, is != Some(Snap::Full));
     }
 
     pub fn minimize(&mut self, k: SKey) {
@@ -609,11 +661,8 @@ impl Desk {
         if self.win_index(k).is_none() {
             return;
         }
-        let g = self
-            .surface(k)
-            .map(|s| s.geo())
-            .unwrap_or(Rect::new(0, 0, 0, 0));
-        self.configure(k, g.w, g.h);
+        let (w, h) = self.surface(k).map_or((0, 0), |s| s.size_to_be());
+        self.configure(k, w, h);
     }
 
     /// The surface under the pointer and the point on it.
@@ -854,12 +903,8 @@ impl Desk {
         if let Some(d) = self.drag {
             if d.edges != 0 {
                 self.resize_drag();
-            } else if let Some(i) = self.win_index(d.key) {
-                let top = if self.decorated(d.key) { TITLE } else { 0 };
-                let w = &mut self.wins[i];
-                w.x = self.px as i32 - d.dx;
-                w.y = (self.py as i32 - d.dy).max(top);
-                self.dirty = true;
+            } else {
+                self.move_drag();
             }
             return;
         }
@@ -914,7 +959,19 @@ impl Desk {
             return;
         }
         if !down && self.drag.is_some() && button == BTN_LEFT {
-            self.drag = None;
+            let d = self.drag.take();
+            if d.is_some_and(|d| d.moved) {
+                // (Not the first half of a double click.)
+                self.last_click = None;
+            }
+            if let Some((k, to)) = d.and_then(|d| Some((d.key, d.to?))) {
+                self.snap(k, Some(to));
+            }
+            // (The window's program saw the button go down, if it asked for
+            // this: the pointer comes to it anew.)
+            self.held = 0;
+            self.pointer_target(None);
+            self.pointer_motion(0.0, 0.0);
             return;
         }
         if self.held > 0 {
@@ -951,6 +1008,9 @@ impl Desk {
             return;
         }
         if y >= self.h - self.panel() {
+            if down {
+                self.dismiss_popups();
+            }
             if down && button == BTN_LEFT {
                 match self.hover {
                     Hover::Launcher => {
@@ -973,15 +1033,15 @@ impl Desk {
             }
             return;
         }
-        // A click outside the popups closes them.
-        if down && !self.pops.is_empty() {
-            let inside = self.pops.iter().any(|p| {
-                matches!((self.surface(p.key), self.origin(p.key)), (Some(s), Some((ox, oy))) if Rect::new(ox, oy, s.w, s.h).contains(x, y))
-            });
-            if !inside {
-                self.dismiss_popups();
-                return;
-            }
+        // A click on what is not their program's closes popups; its own
+        // clicks it gets, and knows itself what they mean for its menus.
+        // (Never is one lost: a button's tooltip is a popup too.)
+        let theirs = |d: &Desk| {
+            let over = d.ptr_focus.map(|f| f.c);
+            d.pops.iter().any(|p| Some(p.key.c) != over)
+        };
+        if down && theirs(self) {
+            self.dismiss_popups();
         }
         let pop = |k| self.pops.iter().any(|p| p.key == k);
         if self.ptr_focus.is_some_and(pop) {
@@ -1005,8 +1065,7 @@ impl Desk {
                 if close.contains(x, y) {
                     self.close(k);
                 } else if max.contains(x, y) {
-                    let on = self.wins[i].saved.is_none();
-                    self.maximize(k, on);
+                    self.maximize_or_not(k);
                 } else if min.contains(x, y) {
                     self.minimize(k);
                 } else {
@@ -1016,8 +1075,7 @@ impl Desk {
                     self.last_click = Some((Instant::now(), k));
                     self.focus_window(Some(k));
                     if double {
-                        let on = self.wins.last().is_some_and(|w| w.saved.is_none());
-                        self.maximize(k, on);
+                        self.maximize_or_not(k);
                     } else {
                         self.begin_move(k);
                     }
@@ -1170,12 +1228,9 @@ impl Desk {
             }
             if m.logo {
                 let tiled = match (code, self.focus) {
-                    (key::LEFT | key::RIGHT, Some(k)) => {
-                        self.tile(k, code == key::RIGHT);
-                        true
-                    }
-                    (key::UP | key::DOWN, Some(k)) => {
-                        self.maximize(k, code == key::UP);
+                    (key::LEFT | key::RIGHT | key::UP | key::DOWN, Some(k)) => {
+                        let from = self.win_index(k).and_then(|i| self.wins[i].snap);
+                        self.snap(k, Snap::go(from, code));
                         true
                     }
                     (key::D, _) => {
