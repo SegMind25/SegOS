@@ -34,7 +34,11 @@ const DRIVERS: [&str; 17] = [
     "usb/typec",
     "virtio",
 ];
-const FILE_SYSTEMS: [&str; 5] = ["btrfs", "ext4", "f2fs", "squashfs", "xfs"];
+/// (exFAT and NTFS, and efivarfs: a live system that Ventoy started is a
+/// file on its stick, see ventoy.rs.)
+const FILE_SYSTEMS: [&str; 9] = [
+    "btrfs", "efivarfs", "exfat", "ext4", "f2fs", "nls", "ntfs3", "squashfs", "xfs",
+];
 const MORE: [&str; 3] = ["loop", "overlay", "vmd"];
 
 pub fn main(args: &[String]) -> io::Result<()> {

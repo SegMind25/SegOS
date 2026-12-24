@@ -13,6 +13,7 @@ mod make;
 mod modules;
 mod start;
 mod sys;
+mod ventoy;
 
 fn main() {
     if std::process::id() == 1 {

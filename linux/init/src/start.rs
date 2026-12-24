@@ -9,7 +9,7 @@
 
 use crate::modules::Modules;
 use crate::sys::{self, MOVE, NODEV, NOEXEC, NOSUID, RDONLY};
-use crate::{cpio, gpt};
+use crate::{cpio, gpt, ventoy};
 use std::collections::BTreeSet;
 use std::fs::{self, File};
 use std::io::{self, Write};
@@ -172,7 +172,7 @@ fn wait_for<T>(
 }
 
 /// The names of the whole disks.
-fn disks() -> impl Iterator<Item = String> {
+pub fn disks() -> impl Iterator<Item = String> {
     let all = fs::read_dir("/sys/block").into_iter().flatten().flatten();
     all.map(|e| e.file_name().to_string_lossy().into_owned())
         .filter(|n| !["loop", "ram", "zram"].iter().any(|p| n.starts_with(p)))
@@ -202,24 +202,11 @@ fn live(loader: &mut Loader, guid: &str) -> Result<(), String> {
     for m in ["loop", "squashfs", "overlay"] {
         loader.load(m);
     }
-    let mut seen = BTreeSet::new();
-    let (disk, (offset, len)) = wait_for(loader, "the live system", || {
-        for name in disks() {
-            // (One without a disc in it, or that is busy, is asked again.)
-            let Ok(mut f) = File::open(format!("/dev/{name}")) else {
-                continue;
-            };
-            if seen.contains(&name) {
-                continue;
-            }
-            match gpt::find(&mut f, guid) {
-                Ok(Some(place)) => return Some((f, place)),
-                Ok(None) => drop(seen.insert(name)),
-                Err(_) => {}
-            }
-        }
-        None
-    })?;
+    loader.load("efivarfs");
+    let (disk, (offset, len)) = match ventoy::param() {
+        Some(p) => from_ventoy(loader, &p, guid)?,
+        None => on_a_disk(loader, guid)?,
+    };
     let error = |what: &'static str| move |e: io::Error| format!("{what}: {e}");
     let device = sys::loop_device(&disk, offset, len).map_err(error("loop device"))?;
     for d in ["/run/live/system", "/run/live/new"] {
@@ -235,6 +222,48 @@ fn live(loader: &mut Loader, guid: &str) -> Result<(), String> {
     let layers =
         "lowerdir=/run/live/system,upperdir=/run/live/new/files,workdir=/run/live/new/work";
     sys::mount_at("overlay", ROOT, "overlay", 0, layers).map_err(error("overlay"))
+}
+
+/// Where the live system is: a disk (a USB stick or a DVD) and the place
+/// in it of the partition with this GUID.
+type Place = (File, (u64, u64));
+
+/// The live system on one of the disks, where its GPT says.
+fn on_a_disk(loader: &mut Loader, guid: &str) -> Result<Place, String> {
+    let mut seen = BTreeSet::new();
+    wait_for(loader, "the live system", || {
+        for name in disks() {
+            // (One without a disc in it, or that is busy, is asked again.)
+            let Ok(mut f) = File::open(format!("/dev/{name}")) else {
+                continue;
+            };
+            if seen.contains(&name) {
+                continue;
+            }
+            match gpt::find(&mut f, guid) {
+                Ok(Some(place)) => return Some((f, place)),
+                Ok(None) => drop(seen.insert(name)),
+                Err(_) => {}
+            }
+        }
+        None
+    })
+}
+
+/// Ventoy started this system: the live system is in the disc's file on
+/// Ventoy's stick, where the disc's GPT says.
+fn from_ventoy(loader: &mut Loader, p: &ventoy::Param, guid: &str) -> Result<Place, String> {
+    say(&format!("started by Ventoy, from {}", p.path));
+    for m in ["exfat", "ntfs3", "nls_utf8"] {
+        loader.load(m);
+    }
+    let partition = wait_for(loader, "Ventoy's USB stick", || ventoy::partition(p))?;
+    let mut file = ventoy::open(p, &partition).map_err(|e| format!("{}: {e}", p.path))?;
+    match gpt::find(&mut file, guid) {
+        Ok(Some(place)) => Ok((file, place)),
+        Ok(None) => Err(format!("{} is not this SegOS disc", p.path)),
+        Err(e) => Err(format!("{}: {e}", p.path)),
+    }
 }
 
 /// Goes on as the system's own first program, in its root directory.
