@@ -64,6 +64,7 @@
             <li><a href="#steam">Steam and games</a></li>
             <li><a href="#desktops">Use another desktop</a></li>
             <li><a href="#update">Update</a></li>
+            <li><a href="#upgrade">Upgrade to a new SegOS</a></li>
             <li><a href="#wrong">When something fails</a></li>
           </ol>
         </nav>
@@ -181,7 +182,7 @@
         </section>
         <section id="update">
           <h2>Update</h2>
-          <p>Press <strong>Update</strong> next to the clock when it is there, or open <em>Update SegOS</em> in the launcher. It updates the system, your programs, the AUR&rsquo;s and SegOS&rsquo;s own desktop. Your files and settings stay.</p>
+          <p>Press <strong>Update</strong> next to the clock when it is there, or open <em>Update SegOS</em> in the launcher. It updates the system, your programs and the AUR&rsquo;s. Your files and settings stay.</p>
           <figure class="cmd">
             <figcaption>The same in the Terminal</figcaption>
             <pre><code>segos-update</code></pre>
@@ -190,7 +191,35 @@
             <figcaption>Only look</figcaption>
             <pre><code>segos-update --check</code></pre>
           </figure>
-          <p class="notice"><strong>Version 0.1.0</strong> only knows Artix&rsquo;s packages. The <a data-notes href="https://github.com/SegMind25/SegOS/releases">release notes</a> say how to bring it up to date once by hand.</p>
+        </section>
+        <section id="upgrade">
+          <h2>Upgrade to a new SegOS</h2>
+          <p>Does <em>Update</em> say &ldquo;there is nothing to do&rdquo; although a new SegOS is out? Versions <strong>0.1.0</strong> and <strong>0.2.0</strong> cannot fetch SegOS itself. Bring it up to date by hand: no USB stick is needed, and your files and programs stay. Make a backup of what matters first, and have your SegOS stick at hand.</p>
+          <figure class="cmd">
+            <figcaption>1. See which version you have</figcaption>
+            <pre><code>pacman -Q segos-linux</code></pre>
+          </figure>
+          <figure class="cmd">
+            <figcaption>2. Update everything else</figcaption>
+            <pre><code>sudo pacman -Syu</code></pre>
+          </figure>
+          <figure class="cmd">
+            <figcaption>3. Download the new version and check it</figcaption>
+            <pre><code>cd ~
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.0</span>/segos-linux-<span data-version>0.2.0</span>-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.0</span>/SHA256SUMS
+sha256sum --ignore-missing -c SHA256SUMS</code></pre>
+          </figure>
+          <p>The last line has to end in <strong>OK</strong>. If it does not, stop there and download again.</p>
+          <figure class="cmd">
+            <figcaption>4. Install it</figcaption>
+            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.2.0</span>-1-x86_64.pkg.tar.zst</code></pre>
+          </figure>
+          <figure class="cmd">
+            <figcaption>5. Only from 0.1.0: the launcher&rsquo;s new list of programs</figcaption>
+            <pre><code>sudo mv /etc/segdesk/apps.pacnew /etc/segdesk/apps</code></pre>
+          </figure>
+          <p>This replaces the launcher&rsquo;s list: leave it out if you changed that file yourself. &ldquo;No such file&rdquo; is fine. Then restart the computer; the first command now names the new version.</p>
         </section>
         <section id="wrong">
           <h2>When something fails</h2>
@@ -235,6 +264,8 @@
       if (!iso) return;
       for (const a of document.querySelectorAll("[data-iso]")) a.href = iso.browser_download_url;
       for (const a of document.querySelectorAll("[data-notes]")) a.href = release.html_url;
+      const version = release.tag_name.replace("linux-v", "");
+      for (const v of document.querySelectorAll("[data-version]")) v.textContent = version;
       // (In the visitor's own time zone.)
       const at = new Date(release.published_at).toLocaleDateString("en-GB", { dateStyle: "long" });
       for (const p of document.querySelectorAll("[data-release]")) {

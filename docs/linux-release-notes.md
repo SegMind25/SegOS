@@ -53,9 +53,11 @@ sudo pacman -Syu
 curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.0/segos-linux-0.2.0-1-x86_64.pkg.tar.zst
 sha256sum segos-linux-0.2.0-1-x86_64.pkg.tar.zst
 sudo pacman -U ./segos-linux-0.2.0-1-x86_64.pkg.tar.zst
+sudo mv /etc/segdesk/apps.pacnew /etc/segdesk/apps
 ```
 
-Then restart.
+The last line gives the launcher its new list of programs (not if you changed
+that file yourself). Then restart.
 
 `SHA256SUMS` has the checksum: `sha256sum -c SHA256SUMS`.
 
