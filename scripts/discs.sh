@@ -18,6 +18,7 @@
 #   --no-firefox     leave Firefox off the own-kernel disc (a smaller download)
 #   --qemu-read      let your user read the Ventoy sticks (read only, until
 #                    they are unplugged), to try them in QEMU without root
+#   --checksums      also keep a .sha256 file next to each disc
 #   -h, --help       this text
 #
 # Both discs take root for one step (pacman in a chroot): sudo asks for the
@@ -28,7 +29,7 @@ set -euo pipefail
 usage() { sed -n '2,/^set -euo/p' "$0" | sed '$d; s/^# \{0,1\}//'; }
 
 REPO=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
-WHAT=both OUT="$HOME/SegOS-ISOs" VENTOY=0 USB= BUILD=1 QEMU_READ=0
+WHAT=both OUT="$HOME/SegOS-ISOs" VENTOY=0 USB= BUILD=1 QEMU_READ=0 SUMS=0
 declare -a ENVS=(SEGOS_NO_ARCH=1)
 while [ $# -gt 0 ]; do
     case $1 in
@@ -39,6 +40,7 @@ while [ $# -gt 0 ]; do
         --no-build) BUILD=0 ;;
         --no-firefox) ENVS+=(SEGOS_NO_FIREFOX=1) ;;
         --qemu-read) QEMU_READ=1 ;;
+        --checksums) SUMS=1 ;;
         -h|--help) usage; exit 0 ;;
         *) echo "unknown: $1 (see --help)" >&2; exit 2 ;;
     esac
@@ -86,7 +88,9 @@ if [ $BUILD = 1 ]; then
         env "${ENVS[@]}" cargo xtask $(command "$e") 2>&1 | tee "$log" | grep --line-buffered -v "is not installed"
         [ "${PIPESTATUS[0]}" = 0 ] || { say "FAILED: $(name "$e") (see $REPO/$log)"; exit 1; }
         cp "$(built "$e")" "$OUT/$(name "$e")"
-        (cd "$OUT" && sha256sum "$(name "$e")" > "$(name "$e").sha256")
+        if [ $SUMS = 1 ]; then
+            (cd "$OUT" && sha256sum "$(name "$e")" > "$(name "$e").sha256")
+        fi
         sync
         say "saved $OUT/$(name "$e")"
     done
@@ -108,11 +112,21 @@ if [ $VENTOY = 1 ]; then
         say "copying to the Ventoy stick $part ($mounted)"
         for e in "${EDITIONS[@]}"; do
             n=$(name "$e")
-            cp "$OUT/$n" "$OUT/$n.sha256" "$mounted/"
+            cp "$OUT/$n" "$mounted/"
+            if [ -f "$OUT/$n.sha256" ]; then
+                cp "$OUT/$n.sha256" "$mounted/"
+            fi
         done
         sync
+        # Each copy, read back, against the disc it was copied from.
         for e in "${EDITIONS[@]}"; do
-            (cd "$mounted" && sha256sum -c "$(name "$e").sha256")
+            n=$(name "$e")
+            if cmp -s "$OUT/$n" "$mounted/$n"; then
+                echo "$n: the copy is the same"
+            else
+                say "$n: the copy on $part differs: copy it again"
+                exit 1
+            fi
         done
         if [ $QEMU_READ = 1 ]; then
             need_root
