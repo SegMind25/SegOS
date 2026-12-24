@@ -15,7 +15,7 @@ pub const GLOBALS: &[(&str, u32)] = &[
     ("wl_shm", 1),
     ("wl_seat", 5),
     ("wl_output", 3),
-    ("xdg_wm_base", 2),
+    ("xdg_wm_base", 3),
     ("wl_data_device_manager", 3),
     ("wl_subcompositor", 1),
     ("zxdg_decoration_manager_v1", 1),
@@ -24,6 +24,8 @@ pub const GLOBALS: &[(&str, u32)] = &[
     ("wp_cursor_shape_manager_v1", 1),
     ("ext_data_control_manager_v1", 1),
     ("xdg_activation_v1", 1),
+    ("wp_viewporter", 1),
+    ("zxdg_output_manager_v1", 3),
     // Only offered when the GPU draws in 3D: it stays last.
     ("zwp_linux_dmabuf_v1", 4),
 ];
@@ -381,6 +383,41 @@ impl Desk {
             // (There is no second clipboard, that the middle button pastes.)
             (Kind::ControlDevice, 2) => {}
             (Kind::ControlManager | Kind::ControlDevice, _) => self.remove_obj(c, obj),
+            (Kind::Viewporter, 1) => {
+                let (id, s) = (a.u32(), a.u32());
+                self.add_obj(c, id, Kind::Viewport(s), 1);
+            }
+            (Kind::Viewport(s), op) => {
+                let next = self.surface_mut(key(s)).map(|s| &mut s.view_next);
+                let v = [a.i32(), a.i32(), a.i32(), a.i32()];
+                match (op, next) {
+                    (0, next) => {
+                        if let Some(n) = next {
+                            *n = View::default();
+                        }
+                        self.remove_obj(c, obj);
+                    }
+                    // (-1 takes it back.)
+                    (1, Some(n)) => n.part = (v[2] > 0 && v[3] > 0).then_some(v),
+                    (2, Some(n)) => n.size = (v[0] > 0 && v[1] > 0).then_some((v[0], v[1])),
+                    _ => {}
+                }
+            }
+            (Kind::Outputs, 1) => {
+                let (id, output) = (a.u32(), a.u32());
+                self.add_obj(c, id, Kind::OutputPlace, o.ver);
+                self.send(c, Event::new(id, 0).i32(0).i32(0));
+                self.send(c, Event::new(id, 1).i32(self.w).i32(self.h));
+                if o.ver >= 2 {
+                    self.send(c, Event::new(id, 3).string("Screen"));
+                }
+                if o.ver >= 3 {
+                    self.send(c, Event::new(output, 2));
+                } else {
+                    self.send(c, Event::new(id, 2));
+                }
+            }
+            (Kind::Viewporter | Kind::Outputs | Kind::OutputPlace, _) => self.remove_obj(c, obj),
             (Kind::Activation, 1) => {
                 let id = a.u32();
                 self.add_obj(c, id, Kind::Token, 1);
@@ -517,6 +554,7 @@ impl Desk {
                     2 => p.anchor_rect = (a.i32(), a.i32(), a.i32(), a.i32()),
                     3 => p.anchor = a.u32(),
                     4 => p.gravity = a.u32(),
+                    5 => p.adjust = a.u32(),
                     6 => p.offset = (a.i32(), a.i32()),
                     _ => {}
                 }
@@ -609,6 +647,10 @@ impl Desk {
                 self.dirty = true;
                 self.remove_obj(c, obj);
             }
+            (Kind::Popup(s), 2) => {
+                let (positioner, token) = (a.u32(), a.u32());
+                self.move_popup(key(s), obj, positioner, token);
+            }
             (Kind::Popup(_), _) => {}
             (Kind::DecoManager, 1) => {
                 let (id, toplevel) = (a.u32(), a.u32());
@@ -662,6 +704,8 @@ impl Desk {
             "wp_cursor_shape_manager_v1" => Kind::ShapeManager,
             "ext_data_control_manager_v1" => Kind::ControlManager,
             "xdg_activation_v1" => Kind::Activation,
+            "wp_viewporter" => Kind::Viewporter,
+            "zxdg_output_manager_v1" => Kind::Outputs,
             _ => Kind::DecoManager,
         };
         self.add_obj(c, id, kind, ver);
@@ -758,52 +802,8 @@ impl Desk {
             _ => return,
         };
         let p = cl.positioners.get(&positioner).copied().unwrap_or_default();
-        let (ax, ay, aw, ah) = p.anchor_rect;
-        // Anchor point on the anchor rectangle, then the popup placed
-        // from it by gravity (1 top, 2 bottom, 3 left, 4 right, then the
-        // corners top-left, bottom-left, top-right, bottom-right).
-        let left = |v: u32| matches!(v, 3 | 5 | 6);
-        let right = |v: u32| matches!(v, 4 | 7 | 8);
-        let top = |v: u32| matches!(v, 1 | 5 | 7);
-        let bottom = |v: u32| matches!(v, 2 | 6 | 8);
-        let px = if left(p.anchor) {
-            ax
-        } else if right(p.anchor) {
-            ax + aw
-        } else {
-            ax + aw / 2
-        };
-        let py = if top(p.anchor) {
-            ay
-        } else if bottom(p.anchor) {
-            ay + ah
-        } else {
-            ay + ah / 2
-        };
-        let mut x = if left(p.gravity) {
-            px - p.w
-        } else if right(p.gravity) {
-            px
-        } else {
-            px - p.w / 2
-        } + p.offset.0;
-        let mut y = if top(p.gravity) {
-            py - p.h
-        } else if bottom(p.gravity) {
-            py
-        } else {
-            py - p.h / 2
-        } + p.offset.1;
-        // Keep it on the screen (slide).
         let pk = SKey { c, s: parent };
-        if let (Some((ox, oy)), Some(ps)) = (self.origin(pk), self.surface(pk)) {
-            let g = ps.geo();
-            let (sx, sy) = (ox + g.x + x, oy + g.y + y);
-            let max_x = self.w - p.w;
-            let max_y = self.h - self.panel() - p.h;
-            x += sx.clamp(0, max_x.max(0)) - sx;
-            y += sy.clamp(0, max_y.max(0)) - sy;
-        }
+        let (x, y) = self.popup_place(pk, &p);
         if let Some(sf) = self.surface_mut(SKey { c, s }) {
             sf.role = Role::Popup;
             sf.popup = _id;
@@ -824,6 +824,39 @@ impl Desk {
         }
     }
 
+    /// Where a popup goes, from its parent's window geometry.
+    fn popup_place(&self, parent: SKey, p: &Positioner) -> (i32, i32) {
+        match (self.origin(parent), self.surface(parent)) {
+            (Some((ox, oy)), Some(s)) => {
+                let g = s.geo();
+                p.place((ox + g.x, oy + g.y), (self.w, self.h - self.panel()))
+            }
+            _ => p.wish(false, false),
+        }
+    }
+
+    /// An open popup is to go elsewhere (xdg_popup.reposition).
+    fn move_popup(&mut self, k: SKey, popup: u32, positioner: u32, token: u32) {
+        let p = self.clients.get(&k.c).and_then(|cl| {
+            let p = cl.positioners.get(&positioner)?;
+            Some(*p)
+        });
+        let parent = self.pops.iter().find(|o| o.key == k).map(|o| o.parent);
+        let (Some(p), Some(parent)) = (p, parent) else {
+            return;
+        };
+        let (x, y) = self.popup_place(parent, &p);
+        for o in self.pops.iter_mut().filter(|o| o.key == k) {
+            (o.x, o.y) = (x, y);
+        }
+        let serial = self.next_serial();
+        let xdg = self.surface(k).map_or(0, |s| s.xdg);
+        self.send(k.c, Event::new(popup, 2).u32(token));
+        self.send(k.c, Event::new(popup, 0).i32(x).i32(y).i32(p.w).i32(p.h));
+        self.send(k.c, Event::new(xdg, 0).u32(serial));
+        self.dirty = true;
+    }
+
     fn commit(&mut self, k: SKey) {
         let Some(cl) = self.clients.get_mut(&k.c) else {
             return;
@@ -835,10 +868,22 @@ impl Desk {
         let mut changed = Rect::default();
         let shape = |s: &Surface| (s.w, s.h, s.geo(), s.opaque);
         let was = shape(s);
+        let seen = std::mem::replace(&mut s.view, s.view_next) != s.view;
+        if s.attach.is_some() || seen {
+            // What the program drew, not what was made of it.
+            if !s.raw.0.is_empty() {
+                (s.pix, s.w, s.h) = std::mem::take(&mut s.raw);
+            }
+            if seen {
+                changed = Rect::new(0, 0, s.w, s.h);
+            }
+        }
+        let drawn = s.attach.is_some() || seen;
         if let Some(att) = s.attach.take() {
             match att.and_then(|b| cl.buffers.get(&b).map(|buf| (b, buf))) {
                 Some((id, buf)) => {
-                    changed = copy_buffer(buf, s, &mut self.copier);
+                    let all = changed;
+                    changed = copy_buffer(buf, s, &mut self.copier).union(&all);
                     release = Some(id);
                 }
                 None => {
@@ -846,6 +891,13 @@ impl Desk {
                     s.w = 0;
                     s.h = 0;
                 }
+            }
+        }
+        if drawn && let Some((pix, w, h)) = s.view.apply(&s.pix, s.w, s.h) {
+            s.raw = (std::mem::replace(&mut s.pix, pix), s.w, s.h);
+            (s.w, s.h) = (w, h);
+            if changed != Rect::default() {
+                changed = Rect::new(0, 0, w, h);
             }
         }
         let pending = std::mem::take(&mut s.frames_pending);

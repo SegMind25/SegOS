@@ -19,7 +19,7 @@ plasma) list="plasma-desktop plasma-workspace plasma-nm plasma-pa powerdevil blu
 xfce) list="xfce4 network-manager-applet $x11" ;;
 lxqt) list="lxqt breeze-icons network-manager-applet $x11" ;;
 gnome) list="gnome-shell gnome-session gnome-control-center gnome-console nautilus xorg-xwayland" ;;
-sway) list="sway swaybg foot wmenu xorg-xwayland" ;;
+sway) list="sway swaybg foot fuzzel xorg-xwayland" ;;
 *) usage ;;
 esac
 trap wait_a_moment EXIT

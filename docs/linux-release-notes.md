@@ -22,10 +22,11 @@ disk.
   stick first, and make a backup before you install it.
 - Other desktops (Plasma, Xfce, LXQt, GNOME, Sway) can be added in Settings.
   That is new and was not tried on real PCs yet.
-- **Games were not tried yet.** Wayland and X11 programs draw with the
-  graphics card; for X11 ones that is new, and was tried with `glxgears` in
-  a virtual machine only. What a card draws is copied to the screen, by the
-  card itself where that is faster; that costs some speed.
+- X11 programs, Steam and most games among them, run on **Xwayland**, as on
+  other Linux systems. *Steam (full screen)* on the login screen starts games
+  as on a Steam Deck. Not every game runs on Linux:
+  [protondb.com](https://www.protondb.com) and
+  [areweanticheatyet.com](https://areweanticheatyet.com) tell which.
 
 ### New in 0.2.0
 
@@ -36,6 +37,9 @@ disk.
 - A launcher with search and pins, light and dark mode, a quick panel with
   sound, light, Wi-Fi and Bluetooth, notifications, clipboard history,
   keyboard layouts, pictures of a part of the screen.
+- X11 programs run on Xwayland instead of SegOS's own X server, which is
+  still there where Xwayland is not.
+- Menus open upwards where there is no room below.
 - Archives; *Get Programs* for Artix and the AUR.
 - A program that waits for the graphics card no longer holds up the desktop.
 

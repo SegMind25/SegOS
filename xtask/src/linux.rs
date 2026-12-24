@@ -88,6 +88,14 @@ const PACKAGES: &[&str] = &[
     "lib32-vulkan-intel",
     "lib32-vulkan-radeon",
     "lib32-vulkan-nouveau",
+    // X11 programs, which Steam and almost all games are: the X server they
+    // are made with, and a full-screen home for games.
+    "xorg-xwayland",
+    "xwayland-satellite",
+    "xorg-xrandr",
+    "gamescope",
+    "ntsync-autoload",
+    "vulkan-tools",
     // The network, Bluetooth and sound.
     // (iwd does NetworkManager's Wi-Fi: it needs its own service.)
     "networkmanager-dinit",
@@ -146,6 +154,8 @@ const NEEDS: &[&str] = &[
     "xdg-user-dirs",
     "xdg-utils",
     "xkeyboard-config",
+    "xorg-xwayland",
+    "xwayland-satellite",
 ];
 
 const OURS: &str = "segos-linux";

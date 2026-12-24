@@ -200,10 +200,10 @@ fn graphical_login(m: &mut Machine) -> Result<(), String> {
     count(m, desktop, "1", 60)?;
     count(m, "ls /run/user/1000 | grep -c 'wayland-1$'", "1", 30)?;
     println!("xtask: install: the login screen starts the user's desktop");
-    // The user's terminal, from the launcher (Terminal comes first).
+    // The user's terminal, from the launcher.
     crate::send_key("meta_l")?;
     std::thread::sleep(Duration::from_secs(1));
-    crate::type_usb("\n")?;
+    crate::type_usb("terminal\n")?;
     std::thread::sleep(Duration::from_secs(3));
     crate::type_usb("ls -l $(tty) > /tmp/term.txt\n")?;
     let owned = "grep -c '^crw--w---- .* user .*/dev/pts/0$' /tmp/term.txt";

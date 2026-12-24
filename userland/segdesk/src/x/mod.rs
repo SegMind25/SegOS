@@ -324,13 +324,22 @@ pub struct Server {
     log: bool,
 }
 
-/// The desktop's side: the sockets of X11 programs, for which segx is
-/// started when one connects.
+/// Xwayland, the X server that programs and games are made and tried with,
+/// and what makes its windows ordinary ones of the desktop.
+const XWAYLAND: [&str; 2] = ["/usr/bin/xwayland-satellite", "/usr/bin/Xwayland"];
+
+/// The desktop's side: the sockets of X11 programs, for which a server is
+/// started when one connects: Xwayland, or segx where there is none.
 pub struct Door {
     listeners: Vec<UnixListener>,
     /// What DISPLAY is for programs.
     pub display: String,
     server: Option<std::process::Child>,
+    /// Xwayland is here, and was not seen to fail.
+    real: bool,
+    /// When the server was started, and how often it ended at once.
+    since: Instant,
+    ended: u32,
 }
 
 impl Door {
@@ -344,6 +353,10 @@ impl Door {
                         listeners,
                         display: format!(":{n}"),
                         server: None,
+                        real: XWAYLAND.iter().all(|p| std::path::Path::new(p).exists())
+                            && std::env::var_os("SEGDESK_SEGX").is_none(),
+                        since: Instant::now(),
+                        ended: 0,
                     });
                 }
                 Err(e) => last = e,
@@ -352,7 +365,7 @@ impl Door {
         Err(last)
     }
 
-    /// What to wait on: nothing while segx takes the calls itself.
+    /// What to wait on: nothing while the server takes the calls itself.
     pub fn fds(&self) -> Vec<RawFd> {
         if self.server.is_some() {
             return Vec::new();
@@ -361,11 +374,24 @@ impl Door {
     }
 
     pub fn start(&mut self, socket: &str, runtime: &str) -> std::io::Result<()> {
-        let mut c = std::process::Command::new("/proc/self/exe");
-        c.arg("--segx");
+        let mut c = match self.real {
+            true => std::process::Command::new(XWAYLAND[0]),
+            false => std::process::Command::new("/proc/self/exe"),
+        };
+        c.arg(if self.real { &self.display } else { "--segx" });
         for l in &self.listeners {
             sys::set_cloexec(l.as_raw_fd(), false)?;
-            c.args(["--fd", &l.as_raw_fd().to_string()]);
+            let name = if self.real { "-listenfd" } else { "--fd" };
+            c.args([name, &l.as_raw_fd().to_string()]);
+        }
+        eprintln!(
+            "segdesk: X11 programs run on {}",
+            if self.real { "Xwayland" } else { "segx" }
+        );
+        self.since = Instant::now();
+        if self.real {
+            // (It repeats all that Xwayland says of each start.)
+            c.env("RUST_LOG", "warn,xwayland_process=error");
         }
         c.env("WAYLAND_DISPLAY", socket)
             .env("XDG_RUNTIME_DIR", runtime);
@@ -378,7 +404,17 @@ impl Door {
     }
 
     pub fn reap(&mut self) {
-        self.server.take_if(|s| !matches!(s.try_wait(), Ok(None)));
+        let gone = |s: &mut std::process::Child| !matches!(s.try_wait(), Ok(None));
+        if self.server.take_if(gone).is_none() || !self.real {
+            return;
+        }
+        // Twice at once: it does not work here, and segx may.
+        let quick = self.since.elapsed() < Duration::from_secs(5);
+        self.ended = if quick { self.ended + 1 } else { 0 };
+        if self.ended >= 2 {
+            eprintln!("segdesk: Xwayland does not run: X11 programs get segx");
+            self.real = false;
+        }
     }
 }
 

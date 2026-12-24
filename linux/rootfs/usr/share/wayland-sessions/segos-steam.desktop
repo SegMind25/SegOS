@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=Steam (full screen)
+Comment=Games only, as on a Steam Deck: with a controller too
+Exec=gamescope -e -- steam -gamepadui
+Type=Application

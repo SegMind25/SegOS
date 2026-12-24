@@ -75,6 +75,12 @@ pub enum Kind {
     ControlDevice,
     ControlSource,
     ControlOffer(Cid, u32),
+    /// Pictures shown at another size, or in part (wp_viewporter).
+    Viewporter,
+    Viewport(u32),
+    /// Where the screen is among the others (xdg-output).
+    Outputs,
+    OutputPlace,
     /// Programs that bring another's window to the front, with a token.
     Activation,
     Token,
@@ -152,6 +158,55 @@ pub struct Positioner {
     pub anchor: u32,
     pub gravity: u32,
     pub offset: (i32, i32),
+    /// What may be done if it does not fit: 1 and 2 slide it, 4 and 8 put
+    /// it on the other side (sideways, up and down).
+    pub adjust: u32,
+}
+
+impl Positioner {
+    /// Where it is to be, or that on the other side: the anchor point on
+    /// the anchor rectangle, then the popup placed from it by gravity (1
+    /// top, 2 bottom, 3 left, 4 right, then the corners top-left,
+    /// bottom-left, top-right, bottom-right).
+    pub fn wish(&self, flip_x: bool, flip_y: bool) -> (i32, i32) {
+        // -1, 0 or 1 for each direction.
+        let way = |v: u32| {
+            let x = matches!(v, 4 | 7 | 8) as i32 - matches!(v, 3 | 5 | 6) as i32;
+            let y = matches!(v, 2 | 6 | 8) as i32 - matches!(v, 1 | 5 | 7) as i32;
+            (if flip_x { -x } else { x }, if flip_y { -y } else { y })
+        };
+        let (x, y, w, h) = self.anchor_rect;
+        let ((ax, ay), (gx, gy)) = (way(self.anchor), way(self.gravity));
+        let (ox, oy) = self.offset;
+        (
+            x + w * (ax + 1) / 2 + self.w * (gx - 1) / 2 + if flip_x { -ox } else { ox },
+            y + h * (ay + 1) / 2 + self.h * (gy - 1) / 2 + if flip_y { -oy } else { oy },
+        )
+    }
+
+    /// The same, but on a screen of `room`, where its parent is at `from`.
+    pub fn place(&self, from: (i32, i32), room: (i32, i32)) -> (i32, i32) {
+        let fits = |at: i32, from: i32, len: i32, room: i32| {
+            let at = at + from;
+            at >= 0 && at + len <= room
+        };
+        let own = self.wish(false, false);
+        let other = self.wish(true, true);
+        let one = |own, other, from, len, room, flip: bool| {
+            if fits(own, from, len, room) {
+                return own;
+            }
+            if flip && fits(other, from, len, room) {
+                return other;
+            }
+            // (Also if it did not ask for it: it is no use out there.)
+            (own + from).clamp(0, (room - len).max(0)) - from
+        };
+        (
+            one(own.0, other.0, from.0, self.w, room.0, self.adjust & 4 != 0),
+            one(own.1, other.1, from.1, self.h, room.1, self.adjust & 8 != 0),
+        )
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Default, Debug)]
@@ -172,6 +227,11 @@ pub struct Surface {
     pub pix: Vec<u32>,
     pub w: i32,
     pub h: i32,
+    /// The part of it that is shown and its size, and the next ones.
+    pub view: View,
+    pub view_next: View,
+    /// If those are not the picture's own: what the program drew.
+    pub raw: (Vec<u32>, i32, i32),
     pub opaque: bool,
     pub mapped: bool,
     /// Frame callbacks to answer after the next frame.
@@ -207,6 +267,59 @@ pub struct Surface {
     /// The client chose its decorations (xdg-decoration): Some(true)
     /// for ours, Some(false) for its own.
     pub ssd: Option<bool>,
+}
+
+/// What a wp_viewport says: a part of the picture (x, y, width, height, in
+/// 256ths), and the size to show it at.
+#[derive(Default, Clone, Copy, PartialEq, Debug)]
+pub struct View {
+    pub part: Option<[i32; 4]>,
+    pub size: Option<(i32, i32)>,
+}
+
+impl View {
+    /// Shows a `w` by `h` picture so; None if it is to stay as it is.
+    pub fn apply(&self, pix: &[u32], w: i32, h: i32) -> Option<(Vec<u32>, i32, i32)> {
+        let all = [0, 0, w * 256, h * 256];
+        let [x, y, pw, ph] = self.part.unwrap_or(all);
+        let (tw, th) = self.size.unwrap_or(((pw + 255) / 256, (ph + 255) / 256));
+        if ([x, y, pw, ph], tw, th) == (all, w, h) || w <= 0 || h <= 0 || pw <= 0 || ph <= 0 {
+            return None;
+        }
+        // (Not larger than any screen.)
+        let (tw, th) = (tw.clamp(1, 16384), th.clamp(1, 16384));
+        // For each row or column: the two it is between, and how far.
+        let steps = |from: i32, len: i32, to: i32, most: i32| -> Vec<(usize, usize, u32)> {
+            (0..to as i64)
+                .map(|i| {
+                    let at = from as i64 + (2 * i + 1) * len as i64 / (2 * to as i64) - 128;
+                    // (Not between the part and what is beside it.)
+                    let (first, last) = (from as i64, from as i64 + (len as i64 - 256).max(0));
+                    let at = at.clamp(first, last).clamp(0, (most as i64 - 1) * 256);
+                    let a = (at / 256) as usize;
+                    (a, (a + 1).min(most as usize - 1), (at % 256) as u32)
+                })
+                .collect()
+        };
+        let mix = |a: u32, b: u32, n: u32| {
+            let two = |p: u32| p & 0xff_00ff;
+            let low = (two(a) * (256 - n) + two(b) * n) >> 8 & 0xff_00ff;
+            let high = (two(a >> 8) * (256 - n) + two(b >> 8) * n) & 0xff00_ff00;
+            low | high
+        };
+        let (cols, w) = (steps(x, pw, tw, w), w as usize);
+        let mut out = Vec::with_capacity((tw * th) as usize);
+        for (r0, r1, n) in steps(y, ph, th, h) {
+            let (r0, r1) = (&pix[r0 * w..][..w], &pix[r1 * w..][..w]);
+            out.extend(cols.iter().map(|&(a, b, m)| {
+                if m == 0 && n == 0 {
+                    return r0[a];
+                }
+                mix(mix(r0[a], r0[b], m), mix(r1[a], r1[b], m), n)
+            }));
+        }
+        Some((out, tw, th))
+    }
 }
 
 impl Surface {
@@ -1191,6 +1304,60 @@ pub mod tests {
         assert!(t.d.clients[&1].queue.is_empty() && t.d.clients[&1].drawing.is_none());
         assert_eq!(t.d.surface(k).unwrap().w, 4);
         assert!(t.told().iter().any(|e| e.0 == call));
+    }
+
+    #[test]
+    fn pictures_at_another_size() {
+        let pix = [1, 2, 3, 4];
+        let v = |part, size| View { part, size }.apply(&pix, 2, 2);
+        assert_eq!(v(None, None), None);
+        assert_eq!(v(None, Some((2, 2))), None);
+        let one = Some([256, 256, 256, 256]);
+        assert_eq!(v(one, None), Some((vec![4], 1, 1)));
+        assert_eq!(v(one, Some((2, 1))), Some((vec![4, 4], 2, 1)));
+        let (big, w, h) = v(None, Some((4, 4))).unwrap();
+        assert_eq!((big[0], big[3], big[15], w, h), (1, 2, 4, 4, 4));
+        // Through a program's requests: the window has the size told, and
+        // its picture's own once the viewport is gone.
+        let mut t = Tester::new();
+        let (k, _) = t.window(300, 200, None);
+        let n = crate::proto::GLOBALS
+            .iter()
+            .position(|g| g.0 == "wp_viewporter");
+        let (m, p) = (t.id(), t.id());
+        t.ask(2, 0, &[n.unwrap() as u32 + 1, 0, 99, m]);
+        t.ask(m, 1, &[p, k.s]);
+        t.ask(p, 2, &[600, 400]);
+        assert_eq!(t.d.surface(k).unwrap().w, 300);
+        t.ask(k.s, 6, &[]);
+        let s = t.d.surface(k).unwrap();
+        assert_eq!((s.w, s.h, s.pix.len()), (600, 400, 240_000));
+        t.ask(p, 0, &[]);
+        t.ask(k.s, 6, &[]);
+        assert_eq!(t.d.surface(k).unwrap().w, 300);
+    }
+
+    #[test]
+    fn menus_open_up_where_there_is_no_room_below() {
+        // Below a button, its left edges in line.
+        let mut p = Positioner {
+            w: 100,
+            h: 200,
+            anchor_rect: (10, 50, 40, 20),
+            anchor: 6,
+            gravity: 8,
+            offset: (0, 2),
+            adjust: 2 | 8,
+        };
+        assert_eq!(p.place((0, 0), (800, 600)), (10, 72));
+        // Low on the screen: above it, not over it.
+        assert_eq!(p.place((0, 500), (800, 600)), (10, 50 - 200 - 2));
+        // No room there either, or it did not say so: moved.
+        assert_eq!(p.place((0, 80), (800, 300)), (10, 20));
+        p.adjust = 2;
+        assert_eq!(p.place((0, 500), (800, 600)), (10, -100));
+        // At the right edge it is moved to the left.
+        assert_eq!(p.place((750, 0), (800, 600)).0, -50);
     }
 
     #[test]
