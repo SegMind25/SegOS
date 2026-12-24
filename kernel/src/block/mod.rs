@@ -8,6 +8,7 @@
 
 pub mod cache;
 pub mod gpt;
+pub mod ventoy;
 
 use crate::abi::{Errno, KResult};
 use crate::fs::{self, FileType, Inode};

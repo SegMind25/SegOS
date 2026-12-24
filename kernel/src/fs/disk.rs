@@ -57,8 +57,16 @@ fn is_ours(dev: &Arc<dyn BlockDevice>) -> bool {
 /// starts from): the one segboot came from has its root behind its boot
 /// partition. If that disk has none, or the firmware did not say which it
 /// is, any other will do.
-fn candidates(boot: &BootInfo) -> Vec<Arc<dyn BlockDevice>> {
+fn candidates(boot: &BootInfo, ventoy: bool) -> Vec<Arc<dyn BlockDevice>> {
     let mut all: Vec<_> = crate::block::all().into_iter().filter(is_ours).collect();
+    if ventoy {
+        // Started from Ventoy: the disc in the file on its stick.
+        all.sort_by_key(|d| {
+            d.part()
+                .is_none_or(|p| p.disk != crate::block::ventoy::NAME)
+        });
+        return all;
+    }
     match boot.boot_from {
         BootFrom::Partition => {
             let from = crate::block::all().into_iter().find(|d| {
@@ -110,8 +118,11 @@ fn wait_for_boot_disk(boot: &BootInfo) {
 /// system needs on it: /dev, /proc, /sys, tmpfs on /tmp and /run, and on /root while disk
 /// file systems are read-only. Returns the device used.
 pub fn mount_root(boot: &BootInfo) -> Option<alloc::string::String> {
-    wait_for_boot_disk(boot);
-    for dev in candidates(boot) {
+    let ventoy = crate::block::ventoy::find();
+    if !ventoy {
+        wait_for_boot_disk(boot);
+    }
+    for dev in candidates(boot, ventoy) {
         let Ok((root, info)) = mount_ext4(dev.clone()) else {
             continue;
         };
