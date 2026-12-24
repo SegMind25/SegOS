@@ -1610,8 +1610,9 @@ fn shell_session(img: &Path) -> Result<(), String> {
     }
     // What is mounted in a second place keeps its first path, and leaves
     // upwards from there (weston finds the display through /sys).
+    // (Said in one piece: the kernel's own lines come between two writes.)
     steps.push((
-        "mkdir -p /tmp/b/s; mount --bind /sys /tmp/b/s; (cd /sys/class; echo \"BIND-$(/bin/pwd -P)\"; cd /sys/..; echo \"UP-$(/bin/pwd -P)\") | tr '\\n' ' '; stat -f -c %T /tmp/b/s /dev | tr '\\n' ' '; umount /tmp/b/s",
+        "mkdir -p /tmp/b/s; mount --bind /sys /tmp/b/s; echo \"$( (cd /sys/class; echo \"BIND-$(/bin/pwd -P)\"; cd /sys/..; echo \"UP-$(/bin/pwd -P)\"; stat -f -c %T /tmp/b/s /dev) | tr '\\n' ' ')\"; umount /tmp/b/s",
         "BIND-/sys/class UP-/ sysfs tmpfs ",
     ));
     // SegOS's accounts: a new administrator is a normal user (the
