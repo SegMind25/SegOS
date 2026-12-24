@@ -1,6 +1,9 @@
 # SegOS
 
-<img src="site/assets/desktop.png" alt="The SegOS desktop with its launcher open.">
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
+  <img src="docs/images/banner-light.png" alt="SegOS: its desktop with programs open.">
+</picture>
 
 A light Linux system with a retro desktop **written from scratch in Rust**,
 on the Linux zen kernel, dinit and the packages of
