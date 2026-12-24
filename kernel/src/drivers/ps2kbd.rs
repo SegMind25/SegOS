@@ -186,6 +186,12 @@ fn translate(k: &mut Keys, code: u8) -> Key {
     }
     match MAP.get(key as usize) {
         Some(&(lower, upper)) if lower != 0 => Key::Char(lower, upper),
+        // The keypad (0x47-0x53): digits, - + and the point, as with Num
+        // Lock on.
+        None if (0x47..=0x53).contains(&key) => {
+            let c = b"789-456+1230."[(key - 0x47) as usize];
+            Key::Char(c, c)
+        }
         _ => Key::Nothing,
     }
 }

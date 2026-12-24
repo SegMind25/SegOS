@@ -920,6 +920,8 @@ pub(crate) fn key_bytes(key: u32, mods: u32, app_cursor: bool) -> Vec<u8> {
         55 => b"*".to_vec(),
         74 => b"-".to_vec(),
         78 => b"+".to_vec(),
+        // The keypad's digits and point, as with Num Lock on.
+        71..=83 => vec![b"789-456+1230."[(key - 71) as usize]],
         k if (k as usize) < PLAIN.len() && PLAIN[k as usize] != 0 => {
             let mut c = if shift {
                 SHIFTED[k as usize]
