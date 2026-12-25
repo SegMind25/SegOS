@@ -2,25 +2,28 @@
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
-  <img src="docs/images/banner-light.png" alt="SegOS: its desktop with programs open.">
+  <img src="docs/images/banner-light.png" alt="SegOS: one light Linux, made to play, talk and work. KDE Plasma in its pixel-art look.">
 </picture>
 
-A light Linux system with a retro desktop **written from scratch in Rust**,
-on the Linux zen kernel, dinit and the packages of
-[Artix Linux](https://artixlinux.org).
+A light Linux system with **KDE Plasma** in its own pixel-art look and
+**tools of its own in Rust**, on the Linux zen kernel, dinit and the packages
+of [Artix Linux](https://artixlinux.org).
 
 [Website](https://seglinux.vercel.app) ·
 [Download the ISO](https://github.com/SegMind25/SegOS/releases) (the newest
 `linux-v` release) · [Roadmap](https://seglinux.vercel.app/roadmap)
 
-- **Its own desktop** (`userland/segdesk`): window manager, login screen,
-  launcher, files, text editor, image viewer, archives, calculator, system
-  monitor, settings, terminal and installer; seven themes, light and dark.
-  No third-party crates.
+- **KDE Plasma, made light**: no blur, splash screen or file indexer; seven
+  looks, light and dark.
+- **Its own tools in Rust** (`userland/segdesk`): login screen, installer,
+  what starts sound and the microphone, *SegOS Settings*, and light programs
+  beside KDE's (files, text editor, image viewer, archives, calculator,
+  system monitor, terminal). No third-party crates.
 - **Linux's drivers and programs**: `pacman`, Steam, Firefox, and
   `segos-get` for Artix and the AUR.
 - **One update** for all of it: `segos-update`, or the button.
-- **Other desktops** from Settings: Plasma, Xfce, LXQt, GNOME, Sway.
+- **Other desktops** from SegOS Settings: COSMIC (written in Rust), Hyprland,
+  niri, Xfce, LXQt, GNOME, Sway.
 
 SegOS is young. It is tested in virtual machines and has run on few real PCs.
 
@@ -38,7 +41,8 @@ it, installed systems get Artix's updates but not SegOS's own.
 ## The Rust kernel
 
 The repository also holds an operating system without Linux: SegOS's own
-kernel, bootloader and Windows layer, with the same desktop (`segos.iso`).
+kernel, bootloader and Windows layer, with a desktop of its own in Rust
+(`segos.iso`).
 The rest of this file is about that one. It has no drivers for Wi-Fi nor for
 AMD's and NVIDIA's graphics cards.
 
