@@ -28,6 +28,19 @@ disk.
   [protondb.com](https://www.protondb.com) and
   [areweanticheatyet.com](https://areweanticheatyet.com) tell which.
 
+### New in 0.2.4
+
+- `segos-check` in the terminal looks through the whole system (graphics,
+  games, heat, memory, services, packages) and says what is wrong.
+- Gaming mode no longer takes the power that Intel graphics in the processor
+  need: turning it on could make games slower there.
+- Full-screen games that draw a smaller picture have it made larger by the
+  graphics card, not by the processor.
+- Settings that CachyOS has, too: no waiting for large pages, no watchdogs,
+  ntsync always there, and memory is not compressed twice.
+- Fixed: after a change of the swap's size, its quick part was gone until the
+  next start.
+
 ### New in 0.2.3
 
 - Games run smoother: the pictures of a full-screen game go straight to the
@@ -77,14 +90,14 @@ disk.
 
 ### From an older one
 
-0.1.0 to 0.2.2 update Artix's packages only. Once, by hand (the checksum is that in
+0.1.0 to 0.2.3 update Artix's packages only. Once, by hand (the checksum is that in
 this release's `SHA256SUMS`):
 
 ```bash
 sudo pacman -Syu
-curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.3/segos-linux-0.2.3-1-x86_64.pkg.tar.zst
-sha256sum segos-linux-0.2.3-1-x86_64.pkg.tar.zst
-sudo pacman -U ./segos-linux-0.2.3-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.4/segos-linux-0.2.4-1-x86_64.pkg.tar.zst
+sha256sum segos-linux-0.2.4-1-x86_64.pkg.tar.zst
+sudo pacman -U ./segos-linux-0.2.4-1-x86_64.pkg.tar.zst
 sudo mv /etc/segdesk/apps.pacnew /etc/segdesk/apps
 ```
 

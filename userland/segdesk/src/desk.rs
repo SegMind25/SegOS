@@ -114,6 +114,8 @@ pub struct Pool {
     pub slot: Option<crate::copier::Slot>,
     /// It as the screen can show it; Some(None) if it cannot.
     pub fb: Option<Option<Rc<crate::drm::Fb>>>,
+    /// It as the card's process knows it, to be drawn larger.
+    pub known: Option<crate::copier::Known>,
 }
 
 /// Pixel formats of dma-bufs: the DRM code, the modifier and the wl_shm
@@ -386,6 +388,16 @@ impl Surface {
     /// The window geometry, or the whole surface.
     pub fn geo(&self) -> Rect {
         self.geometry.unwrap_or(Rect::new(0, 0, self.w, self.h))
+    }
+    /// Makes what is shown of the picture its program drew, if that is not
+    /// all of it as it is.
+    pub fn show_view(&mut self) -> bool {
+        let Some((pix, w, h)) = self.view.apply(&self.pix, self.w, self.h) else {
+            return false;
+        };
+        self.raw = (std::mem::replace(&mut self.pix, pix), self.w, self.h);
+        (self.w, self.h) = (w, h);
+        true
     }
     /// Its size, or the one it was sent and has not drawn itself in yet.
     pub fn size_to_be(&self) -> (i32, i32) {
@@ -1380,6 +1392,7 @@ pub mod tests {
             gpu: Some((FORMATS[0].0, 0)),
             slot: None,
             fb: None,
+            known: None,
         }));
         sys::close_fd(memory);
         let id = t.id();

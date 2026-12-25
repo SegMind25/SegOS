@@ -173,6 +173,16 @@ pub fn render_node() -> Option<PathBuf> {
     of_screen().or_else(|| nodes("renderD").into_iter().next())
 }
 
+/// A buffer as others can be given it.
+fn exported(file: &File, handle: u32) -> io::Result<i32> {
+    let mut p = [0u8; 12];
+    put32(&mut p, 0, handle);
+    put32(&mut p, 4, 0o2_000_002); // DRM_CLOEXEC | DRM_RDWR
+    let nr = iowr(b'd', HANDLE_TO_FD, p.len());
+    sys::ioctl_bytes(file.as_raw_fd(), nr, &mut p)?;
+    Ok(get32(&p, 8) as i32)
+}
+
 /// Whether the processor can read what this graphics card draws, as the
 /// desktop does: some drivers (for virtual machines) do not let it.
 pub fn readable(node: &Path) -> bool {
@@ -185,12 +195,7 @@ pub fn readable(node: &Path) -> bool {
     let look = |card: PathBuf| -> io::Result<()> {
         let file = OpenOptions::new().read(true).write(true).open(card)?;
         let (handle, _map, pitch) = dumb(file.as_raw_fd(), 64, 64)?;
-        let mut p = [0u8; 12];
-        put32(&mut p, 0, handle);
-        put32(&mut p, 4, 0o2_000_002); // DRM_CLOEXEC | DRM_RDWR
-        let nr = iowr(b'd', HANDLE_TO_FD, p.len());
-        sys::ioctl_bytes(file.as_raw_fd(), nr, &mut p)?;
-        let fd = get32(&p, 8) as i32;
+        let fd = exported(&file, handle)?;
         let map = Map::new(fd, pitch * 64, 0, false);
         sys::close_fd(fd);
         map.map(|_| ())

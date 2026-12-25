@@ -5,8 +5,8 @@
 //! The buffer of such a picture is its program's again only once another
 //! one is on the screen.
 
-use crate::copier::Source;
-use crate::desk::{Buffer, Desk, Role, SKey};
+use crate::copier::{Known, Source};
+use crate::desk::{Buffer, Desk, Role, SKey, View};
 use crate::drm::{Fb, Importer};
 use crate::gfx::Rect;
 use crate::proto::SHM_XRGB;
@@ -25,6 +25,8 @@ pub struct Held {
 pub struct Direct {
     /// Makes buffers ones the screen can show; None if it cannot.
     pub importer: Option<Importer>,
+    /// Buffers that smaller pictures are drawn into.
+    blanks: Vec<(Known, Rc<Fb>)>,
     /// The window whose last picture goes to the screen as it is. (Its
     /// surface does not have that picture.)
     next: Option<(SKey, Rc<Held>)>,
@@ -33,8 +35,8 @@ pub struct Direct {
     /// What the screen shows, and what it changes to.
     shown: Option<Rc<Held>>,
     coming: Option<Rc<Held>>,
-    /// It was said that this works.
-    said: bool,
+    /// What was said of it last.
+    said: String,
 }
 
 impl Desk {
@@ -61,21 +63,40 @@ impl Desk {
 
     /// The picture that a commit of `k` brings, if it can go to the screen
     /// as it is.
-    fn whole_screen(&self, k: SKey) -> Option<Rc<Held>> {
-        let importer = self.direct.importer.as_ref()?;
-        let cl = self.clients.get(&k.c)?;
-        let s = cl.surfaces.get(&k.s)?;
-        let id = s.attach??;
-        let buf = cl.buffers.get(&id)?;
+    /// Err says why not, if that is worth telling.
+    fn whole_screen(&mut self, k: SKey) -> Result<Rc<Held>, &'static str> {
+        if self.direct.importer.is_none() || !self.alone(k) {
+            return Err("");
+        }
+        let found = (self.clients.get(&k.c)).and_then(|cl| {
+            let s = cl.surfaces.get(&k.s)?;
+            let id = s.attach??;
+            Some((s, id, cl.buffers.get(&id)?.clone()))
+        });
+        let (s, id, buf) = found.ok_or("")?;
         let mut pool = buf.pool.borrow_mut();
-        let (format, modifier) = pool.gpu?;
+        let (format, modifier) = pool.gpu.ok_or("not in the graphics card's memory")?;
+        if buf.format != SHM_XRGB {
+            return Err("they can be seen through");
+        }
+        let view = s.view_next;
+        let screen = (self.w, self.h);
+        // One of another size that is to fill the screen.
+        let stretched = view.size == Some(screen) && (buf.w, buf.h) != screen;
+        if stretched && !(View { size: None, ..view }).whole(buf.w, buf.h) {
+            return Err("only a part of them is shown");
+        }
         // (The first one of a new size is drawn: much depends on it.)
-        if (buf.w, buf.h) != (self.w, self.h)
-            || buf.format != SHM_XRGB
-            || !s.view_next.whole(buf.w, buf.h)
-            || !self.alone(k)
-        {
-            return None;
+        if !stretched && ((buf.w, buf.h) != screen || !view.whole(buf.w, buf.h)) {
+            return Err("");
+        }
+        // One that is still held is given back once.
+        let d = &self.direct;
+        let next = d.next.as_ref().map(|n| &n.1);
+        let held = [next, d.shown.as_ref(), d.coming.as_ref()];
+        let is = |h: &&Rc<Held>| h.c == k.c && h.id == id && Rc::ptr_eq(&h.buf.pool, &buf.pool);
+        if let Some(h) = held.into_iter().flatten().find(is) {
+            return Ok(h.clone());
         }
         let from = Source {
             fd: pool.fd,
@@ -87,24 +108,68 @@ impl Desk {
             modifier,
             map: None,
         };
-        let fb = pool.fb.get_or_insert_with(|| importer(&from).map(Rc::new));
-        let fb = fb.clone()?;
+        let fb = if stretched {
+            if pool.known.is_none() {
+                pool.known = self.copier.know(&from);
+            }
+            let known = pool.known.as_ref().ok_or("the card does not copy")?;
+            self.stretch(known)
+                .ok_or("the card does not stretch them")?
+        } else {
+            let import = self.direct.importer.as_ref().ok_or("")?;
+            let fb = pool.fb.get_or_insert_with(|| import(&from).map(Rc::new));
+            fb.clone().ok_or("the screen does not take them")?
+        };
         drop(pool);
-        // One that is still held is given back once.
-        let d = &self.direct;
-        let next = d.next.as_ref().map(|n| &n.1);
-        let mut held = [next, d.shown.as_ref(), d.coming.as_ref()]
-            .into_iter()
-            .flatten();
-        let same = held.find(|h| h.c == k.c && h.id == id && Rc::ptr_eq(&h.buf.pool, &buf.pool));
-        Some(same.cloned().unwrap_or_else(|| {
-            Rc::new(Held {
-                c: k.c,
-                id,
-                buf: buf.clone(),
-                fb,
-            })
+        Ok(Rc::new(Held {
+            c: k.c,
+            id,
+            buf,
+            fb,
         }))
+    }
+
+    /// Has the card draw a picture as large as the screen, into a buffer
+    /// that is not in use.
+    fn stretch(&mut self, from: &Known) -> Option<Rc<Fb>> {
+        let d = &mut self.direct;
+        let free = |b: &(Known, Rc<Fb>)| Rc::strong_count(&b.1) == 1;
+        let at = match d.blanks.iter().position(free) {
+            Some(i) => i,
+            None => {
+                // (Shown, coming, next, and the one that takes its place.)
+                if d.blanks.len() >= 4 {
+                    return None;
+                }
+                let (known, fd, stride) = self.copier.make(self.w, self.h)?;
+                let fb = d.importer.as_ref().and_then(|import| {
+                    import(&Source {
+                        fd,
+                        w: self.w,
+                        h: self.h,
+                        offset: 0,
+                        stride,
+                        format: crate::desk::FORMATS[2].0,
+                        modifier: 0,
+                        map: None,
+                    })
+                });
+                crate::sys::close_fd(fd);
+                d.blanks.push((known, Rc::new(fb?)));
+                d.blanks.len() - 1
+            }
+        };
+        let (to, fb) = &d.blanks[at];
+        let done = self.copier.stretch(from, to);
+        done.then(|| fb.clone())
+    }
+
+    /// Says once how a full-screen program's pictures are shown.
+    fn say(&mut self, what: String) {
+        if self.direct.said != what {
+            eprintln!("segdesk: {what}");
+            self.direct.said = what;
+        }
     }
 
     /// Takes a commit's picture for the screen. False: it is to be copied,
@@ -122,7 +187,15 @@ impl Desk {
             }
             return false;
         }
-        let Some(held) = self.whole_screen(k) else {
+        let held = self.whole_screen(k);
+        if let Err(why) = held
+            && !why.is_empty()
+        {
+            self.say(format!(
+                "a full-screen program's pictures are copied: {why}"
+            ));
+        }
+        let Ok(held) = held else {
             if ours {
                 // (The new picture is copied right after this.)
                 let old = self.direct.next.take();
@@ -169,6 +242,7 @@ impl Desk {
         };
         if let Some(s) = (self.clients.get_mut(&k.c)).and_then(|c| c.surfaces.get_mut(&k.s)) {
             crate::proto::copy_buffer(&h.buf, s, &mut self.copier);
+            s.show_view();
         }
         self.dirty = true;
         self.give_back(Some(h));
@@ -202,9 +276,15 @@ impl Desk {
             self.land();
             return;
         }
-        if !std::mem::replace(&mut self.direct.said, true) {
-            eprintln!("segdesk: a full-screen program's pictures go straight to the screen");
-        }
+        let whole = (h.buf.w, h.buf.h) == (self.w, self.h);
+        let how = if whole {
+            ""
+        } else {
+            ", made larger by the card"
+        };
+        self.say(format!(
+            "a full-screen program's pictures go straight to the screen{how}"
+        ));
         self.direct.coming = Some(h);
     }
 
@@ -251,6 +331,7 @@ mod tests {
             gpu: Some((FORMATS[2].0, 0)),
             slot: None,
             fb: None,
+            known: None,
         };
         let id = t.id();
         let b = Buffer {

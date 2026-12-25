@@ -508,6 +508,19 @@ pub fn test(iso: &Path) -> Result<(), String> {
         "OTHER-1",
         30,
     )?;
+    // The quick part of the swap is there after the change, too; and the
+    // system's own check finds nothing wrong with what this machine has.
+    m.run(
+        "echo QUICK-$(grep -c zram0 /proc/swaps)-$(cat /sys/module/zswap/parameters/enabled)",
+        "QUICK-1-N",
+        30,
+    )?;
+    m.run(
+        "segos-check > /tmp/check; grep -A2 BAD /tmp/check; \
+         echo CHECK-$(grep -cE 'OK .*(ntsync|All that should|package needs|file is missing)' /tmp/check)",
+        "CHECK-4",
+        240,
+    )?;
     // What sharing the screen needs.
     m.run(
         "ls /usr/bin/segshare /usr/lib/xdg-desktop-portal-wlr \

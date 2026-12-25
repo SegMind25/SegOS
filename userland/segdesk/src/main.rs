@@ -248,6 +248,7 @@ fn serve(
         screen.period
     };
     d.direct.importer = screen.importer();
+    sys::in_time();
     let mut last_frame = Instant::now() - frame;
     let mut last_minute = u64::MAX;
     let mut lights = None;
