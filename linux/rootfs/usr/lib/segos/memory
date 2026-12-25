@@ -25,6 +25,9 @@ start() {
 	[ $quick -gt $all ] && quick=$all
 	if [ $quick -gt 0 ]; then
 		modprobe zram 2>/dev/null
+		# (Taken away with the last swap, it is made again.)
+		[ -e /dev/zram0 ] || cat /sys/class/zram-control/hot_add > /dev/null 2>&1
+		udevadm settle -t 5 2>/dev/null
 		zramctl /dev/zram0 --algorithm zstd --size "${quick}K" &&
 			mkswap -q /dev/zram0 && swapon -p 100 /dev/zram0 || quick=0
 		# (Else the kernel would compress what goes there once more.)

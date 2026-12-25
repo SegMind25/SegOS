@@ -97,19 +97,23 @@ failed=$(dinitctl list 2> /dev/null | sed -n 's/.*X.*\] //p' | cut -d' ' -f1)
 for p in pipewire wireplumber; do
 	pidof $p > /dev/null || no "$p does not run: no sound" "Log out and in again."
 done
+online=0
 if ping -c 1 -W 3 artixlinux.org > /dev/null 2>&1; then
+	online=1
 	ok "The internet works"
 else
 	no "No internet, or no answer" "Click the clock, then Network."
 fi
 
 head "Packages"
-broken=$(pacman -Dk 2>&1 | grep -v '^No database errors') || broken=
+broken=$(pacman -Dk 2>&1 | grep -v '^No database errors\|^warning: database file') || broken=
 [ -z "$broken" ] && ok "Nothing that a package needs is missing" || no "Packages do not fit together" "$broken"
 gone=$(pacman -Qkq 2> /dev/null | grep -v ' /\(etc\|var\|run\|proc\|sys\|dev\)/' | grep -v '/$' | wc -l)
 [ "$gone" = 0 ] && ok "No program's file is missing" || no "$gone files of programs are missing" "See: pacman -Qkq"
-new=$(checkupdates 2> /dev/null | wc -l)
-[ "$new" = 0 ] && ok "No updates found" || note "$new updates: Update SegOS in the menu, or segos-update"
+if [ $online = 1 ]; then
+	new=$(timeout 60 checkupdates 2> /dev/null | wc -l)
+	[ "$new" = 0 ] && ok "No updates found" || note "$new updates: Update SegOS in the menu, or segos-update"
+fi
 
 if [ $bad = 0 ]; then
 	head "All is well"
