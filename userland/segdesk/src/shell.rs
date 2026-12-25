@@ -323,6 +323,7 @@ impl Desk {
     /// Draws what changed into `self.frame`, and says which rows of it
     /// that is.
     pub fn compose(&mut self) -> (i32, i32) {
+        self.land();
         let screen = Rect::new(0, 0, self.w, self.h);
         let damage = self.damage.take();
         let clip = if self.dirty || self.lock.is_some() {

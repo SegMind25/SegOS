@@ -162,6 +162,7 @@ impl Desk {
                     fd,
                     gpu: None,
                     slot: None,
+                    fb: None,
                 }));
                 self.add_obj(c, id, Kind::Pool, 1);
                 if let Some(cl) = self.clients.get_mut(&c) {
@@ -908,6 +909,9 @@ impl Desk {
     }
 
     fn commit(&mut self, k: SKey) {
+        if self.commit_direct(k) {
+            return;
+        }
         let Some(cl) = self.clients.get_mut(&k.c) else {
             return;
         };
@@ -1090,7 +1094,7 @@ impl Desk {
         if let Some(cl) = self.clients.get_mut(&c) {
             cl.outfds.push(fd);
         }
-        let n = crate::desk::FORMATS.len() as u32;
+        let n = gpu.formats;
         self.send(c, Event::new(id, 1).u32(n * 16));
         self.send(c, Event::new(id, 2).array(&dev));
         self.send(c, Event::new(id, 4).array(&dev));
@@ -1129,14 +1133,20 @@ impl Desk {
             }
             return false;
         };
-        let len = offset as usize + stride as usize * h as usize;
+        // (Tiles are whole.)
+        let rows = match modifier {
+            X_TILED => (h as usize).next_multiple_of(8),
+            _ => h as usize,
+        };
+        let len = offset as usize + stride as usize * rows;
         let map = Map::new(fd, len, 0, false).ok();
-        let shown = map.is_some();
+        let shown = map.is_some() || self.copier.on();
         let pool = Rc::new(RefCell::new(Pool {
             map,
             fd,
             gpu: Some((format, modifier)),
             slot: None,
+            fb: None,
         }));
         cl.buffers.insert(
             id,
@@ -1312,14 +1322,25 @@ impl Desk {
     }
 }
 
+/// One row of a picture in Intel's tiles (`X_TILED`).
+fn untiled(bytes: &[u8], stride: usize, y: usize, len: usize, line: &mut Vec<u8>) {
+    line.clear();
+    let row = y / 8 * 8 * stride + y % 8 * 512;
+    for from in (0..len).step_by(512) {
+        let n = (len - from).min(512);
+        let at = row + from * 8;
+        match bytes.get(at..at + n) {
+            Some(b) => line.extend_from_slice(b),
+            None => line.resize(line.len() + n, 0),
+        }
+    }
+}
+
 /// Copies an shm buffer's pixels into the surface.
 /// Takes the picture in `buf`; returns the part of it that is new.
-fn copy_buffer(buf: &Buffer, s: &mut Surface, copier: &mut Copier) -> Rect {
+pub fn copy_buffer(buf: &Buffer, s: &mut Surface, copier: &mut Copier) -> Rect {
     let mut pool = buf.pool.borrow_mut();
     let pool = &mut *pool;
-    let Some(map) = &pool.map else {
-        return Rect::default();
-    };
     let copied = pool.gpu.is_some_and(|(format, modifier)| {
         let from = Source {
             fd: pool.fd,
@@ -1329,13 +1350,16 @@ fn copy_buffer(buf: &Buffer, s: &mut Surface, copier: &mut Copier) -> Rect {
             stride: buf.stride,
             format,
             modifier,
-            map: Some(map),
+            map: pool.map.as_ref(),
         };
         copier.fetch(&mut pool.slot, &from)
     });
     let (map, offset, stride) = match &pool.slot {
         Some(slot) if copied => (&slot.map, 0, buf.w as usize * 4),
-        _ => (map, buf.offset, buf.stride),
+        _ => match &pool.map {
+            Some(map) => (map, buf.offset, buf.stride),
+            None => return Rect::default(),
+        },
     };
     let mapped = pool.gpu.is_some() && !copied;
     let (w, h) = (buf.w.max(0) as usize, buf.h.max(0) as usize);
@@ -1352,8 +1376,15 @@ fn copy_buffer(buf: &Buffer, s: &mut Surface, copier: &mut Copier) -> Rect {
     if s.pix.len() != w * h {
         s.pix = vec![0; w * h];
     }
+    let tiled = mapped && pool.gpu.is_some_and(|g| g.1 == X_TILED);
+    let mut line = Vec::new();
     for y in 0..h {
-        let row = &bytes[offset + y * stride..offset + y * stride + w * 4];
+        let row = if tiled {
+            untiled(&bytes[offset..], stride, y, w * 4, &mut line);
+            &line[..]
+        } else {
+            &bytes[offset + y * stride..offset + y * stride + w * 4]
+        };
         let old = &mut s.pix[y * w..(y + 1) * w];
         let new = || {
             row.chunks_exact(4)
@@ -1380,4 +1411,24 @@ fn copy_buffer(buf: &Buffer, s: &mut Surface, copier: &mut Copier) -> Rect {
     }
     let (x, y) = (left as i32, top as i32);
     Rect::new(x, y, right as i32 - x, bottom as i32 - y)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn tiles_are_put_in_rows() {
+        // Two tiles by two: each byte says which row and tile it is of.
+        let mut b = vec![0u8; 4 * 4096];
+        for (i, b) in b.iter_mut().enumerate() {
+            let (tile, row) = (i / 4096, i % 4096 / 512);
+            *b = ((tile / 2 * 8 + row) * 2 + tile % 2) as u8;
+        }
+        let mut line = Vec::new();
+        for y in 0..16 {
+            super::untiled(&b, 1024, y, 700, &mut line);
+            assert_eq!(line.len(), 700);
+            assert!(line[..512].iter().all(|&b| b as usize == y * 2));
+            assert!(line[512..].iter().all(|&b| b as usize == y * 2 + 1));
+        }
+    }
 }

@@ -22,6 +22,7 @@ mod capture;
 mod clip;
 mod copier;
 mod desk;
+mod direct;
 mod disk;
 mod drm;
 mod edit;
@@ -72,11 +73,8 @@ use desk::{Client, Desk};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::UnixListener;
 use std::process::Command;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use sys::{POLLERR, POLLHUP, POLLIN, POLLOUT, PollFd};
-
-/// The shortest time between two frames.
-const FRAME: Duration = Duration::from_millis(16);
 
 fn main() {
     let args: Vec<String> = std::env::args().collect();
@@ -242,7 +240,15 @@ fn serve(
     devices: &mut input::Devices,
     listener: Option<&UnixListener>,
 ) -> std::io::Result<()> {
-    let mut last_frame = Instant::now() - FRAME;
+    // The screen says when it can take the next picture. Those of virtual
+    // machines say so at once: there the clock counts too.
+    let frame = if screen.flips {
+        screen.period * 3 / 4
+    } else {
+        screen.period
+    };
+    d.direct.importer = screen.importer();
+    let mut last_frame = Instant::now() - frame;
     let mut last_minute = u64::MAX;
     let mut lights = None;
     while !d.quit {
@@ -283,11 +289,20 @@ fn serve(
             let _ = screen.set_cursor(&image, at);
             screen.move_cursor(d.px as i32, d.py as i32);
         }
-        let since = last_frame.elapsed();
-        if (d.dirty || d.damage.is_some()) && since >= FRAME {
+        let ready = screen.flipping().is_none() && last_frame.elapsed() >= frame;
+        if d.undrawn() {
+            if ready && (d.direct_waits() || d.frames_wait()) {
+                d.show_direct(|fb| screen.show(fb));
+                d.frame_done();
+                last_frame = Instant::now();
+            }
+        } else if (d.dirty || d.damage.is_some()) && ready {
             let (y0, y1) = d.compose();
             if y0 < y1 {
                 screen.present(&d.frame, y0, y1);
+                if screen.flipping().is_none() {
+                    d.screen_changed();
+                }
             }
             d.frame_done();
             last_frame = Instant::now();
@@ -300,8 +315,12 @@ fn serve(
         }
         d.feed_captures();
         flush_all(d);
-        let timeout = if d.dirty || d.damage.is_some() {
-            FRAME.saturating_sub(last_frame.elapsed()).as_millis() as i32
+        let due = d.dirty || d.damage.is_some() || d.direct_waits() || d.frames_wait();
+        let timeout = if screen.flipping().is_some() {
+            100
+        } else if due {
+            let left = frame.saturating_sub(last_frame.elapsed());
+            left.as_micros().div_ceil(1000) as i32
         } else if waiting {
             50
         } else {
@@ -370,7 +389,16 @@ fn serve(
             events: POLLIN,
             revents: 0,
         });
+        let flip = fds.len();
+        fds.push(PollFd {
+            fd: screen.flipping().unwrap_or(-1),
+            events: POLLIN,
+            revents: 0,
+        });
         sys::wait(&mut fds, timeout)?;
+        if screen.flipping().is_some() && screen.flipped(fds[flip].revents & POLLIN != 0) {
+            d.screen_changed();
+        }
         if fds[wake].revents & POLLIN != 0 {
             let _ = std::io::Read::read(&mut &d.wake.0, &mut [0; 256]);
             d.dirty = true;

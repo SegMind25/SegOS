@@ -112,10 +112,13 @@ pub struct Pool {
     pub gpu: Option<(u32, u64)>,
     /// Where the card copies it to.
     pub slot: Option<crate::copier::Slot>,
+    /// It as the screen can show it; Some(None) if it cannot.
+    pub fb: Option<Option<Rc<crate::drm::Fb>>>,
 }
 
 /// Pixel formats of dma-bufs: the DRM code, the modifier and the wl_shm
 /// format they are read as. The modifiers are "linear" and "not told".
+/// (`X_TILED` comes with them on Intel's cards.)
 pub const FORMATS: [(u32, u64, u32); 4] = [
     (0x3432_5241, 0, 0),
     (0x3432_5241, 0x00ff_ffff_ffff_ffff, 0),
@@ -123,27 +126,43 @@ pub const FORMATS: [(u32, u64, u32); 4] = [
     (0x3432_5258, 0x00ff_ffff_ffff_ffff, 1),
 ];
 
+/// Intel's: tiles of 512 bytes by 8 rows. All its cards draw into that
+/// faster than into rows, and can show it.
+pub const X_TILED: u64 = 1 << 56 | 1;
+
 /// The GPU programs draw with, when it does 3D.
 pub struct Gpu {
     /// The render node's device number.
     pub dev: u64,
-    /// `FORMATS`, as a file for the clients.
+    /// The formats and modifiers, as a file for the clients, and how many.
     pub table: RawFd,
+    pub formats: u32,
     pub node: std::path::PathBuf,
 }
 
 impl Gpu {
     fn find() -> Option<Gpu> {
         use std::os::unix::fs::MetadataExt;
-        let node = crate::drm::render_node().filter(|n| crate::drm::readable(n))?;
+        // (SEGDESK_CARD: also one that only the card itself can copy from.)
+        let any = std::env::var_os("SEGDESK_CARD").is_some();
+        let node = crate::drm::render_node().filter(|n| any || crate::drm::readable(n))?;
         let dev = std::fs::metadata(&node).ok()?.rdev();
         let mut t = Vec::new();
-        for (format, modifier, _) in FORMATS {
+        let mut all: Vec<_> = FORMATS.iter().map(|f| (f.0, f.1)).collect();
+        if crate::drm::intel(&node) {
+            all.extend([(FORMATS[0].0, X_TILED), (FORMATS[2].0, X_TILED)]);
+        }
+        for &(format, modifier) in &all {
             t.extend_from_slice(&(format as u64).to_ne_bytes());
             t.extend_from_slice(&modifier.to_ne_bytes());
         }
         let table = sys::memfd_with(&t).ok()?;
-        Some(Gpu { dev, table, node })
+        Some(Gpu {
+            dev,
+            table,
+            formats: all.len() as u32,
+            node,
+        })
     }
 }
 
@@ -154,6 +173,7 @@ impl Drop for Pool {
     }
 }
 
+#[derive(Clone)]
 pub struct Buffer {
     pub pool: Rc<RefCell<Pool>>,
     pub offset: usize,
@@ -298,6 +318,12 @@ pub struct View {
 }
 
 impl View {
+    /// Whether it shows all of a `w` by `h` picture as it is.
+    pub fn whole(&self, w: i32, h: i32) -> bool {
+        self.part.is_none_or(|p| p == [0, 0, w * 256, h * 256])
+            && self.size.is_none_or(|s| s == (w, h))
+    }
+
     /// Shows a `w` by `h` picture so; None if it is to stay as it is.
     pub fn apply(&self, pix: &[u32], w: i32, h: i32) -> Option<(Vec<u32>, i32, i32)> {
         let all = [0, 0, w * 256, h * 256];
@@ -329,14 +355,28 @@ impl View {
         };
         let (cols, w) = (steps(x, pw, tw, w), w as usize);
         let mut out = Vec::with_capacity((tw * th) as usize);
+        // The two rows, already as wide as they are to be: in a picture
+        // that is made larger most are needed again for the next row.
+        let mut wide = [(usize::MAX, Vec::new()), (usize::MAX, Vec::new())];
         for (r0, r1, n) in steps(y, ph, th, h) {
-            let (r0, r1) = (&pix[r0 * w..][..w], &pix[r1 * w..][..w]);
-            out.extend(cols.iter().map(|&(a, b, m)| {
-                if m == 0 && n == 0 {
-                    return r0[a];
+            if wide[1].0 == r0 {
+                wide.swap(0, 1);
+            }
+            for (have, r) in wide.iter_mut().zip([r0, r1]) {
+                if have.0 != r {
+                    let row = &pix[r * w..][..w];
+                    have.0 = r;
+                    have.1.clear();
+                    let all = cols.iter().map(|&(a, b, m)| mix(row[a], row[b], m));
+                    have.1.extend(all);
                 }
-                mix(mix(r0[a], r0[b], m), mix(r1[a], r1[b], m), n)
-            }));
+            }
+            let (a, b) = (&wide[0].1, &wide[1].1);
+            if n == 0 {
+                out.extend_from_slice(a);
+            } else {
+                out.extend(a.iter().zip(b).map(|(&a, &b)| mix(a, b, n)));
+            }
         }
         Some((out, tw, th))
     }
@@ -672,6 +712,7 @@ pub struct Desk {
     pub gpu: Option<Gpu>,
     /// Gets the pictures out of its memory.
     pub copier: crate::copier::Copier,
+    pub direct: crate::direct::Direct,
     pub serial: u32,
     pub mods: Mods,
     pub keys_down: Vec<u32>,
@@ -808,6 +849,7 @@ impl Desk {
             dropped: None,
             gpu,
             copier,
+            direct: Default::default(),
             serial: 1,
             mods: Mods::default(),
             keys_down: Vec::new(),
@@ -1337,6 +1379,7 @@ pub mod tests {
             fd: fence.into_raw_fd(),
             gpu: Some((FORMATS[0].0, 0)),
             slot: None,
+            fb: None,
         }));
         sys::close_fd(memory);
         let id = t.id();

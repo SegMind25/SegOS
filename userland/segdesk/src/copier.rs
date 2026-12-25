@@ -5,7 +5,7 @@
 //! there. It is started when a program shows its first such picture.
 
 use crate::sys::{self, Map, POLLIN, PollFd};
-use segcopy::{ADD, COPY, DROP, NOT_TOLD, WORDS};
+use segcopy::{ADD, COPY, DROP, WORDS};
 use std::cell::RefCell;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -78,6 +78,11 @@ impl Copier {
         }
     }
 
+    /// Whether the card may be able to copy.
+    pub fn on(&self) -> bool {
+        !matches!(self.state, State::Off)
+    }
+
     /// Starts the process if it was not: it takes a moment to be ready.
     pub fn start(&mut self) {
         let (State::Idle, Some(node)) = (&self.state, &self.node) else {
@@ -109,7 +114,7 @@ impl Copier {
     /// Has the card copy a buffer into its slot, which is made the first
     /// time. False: the processor is to read the buffer itself.
     pub fn fetch(&mut self, slot: &mut Option<Slot>, s: &Source) -> bool {
-        if self.direct && s.modifier != NOT_TOLD {
+        if self.direct && s.modifier == 0 {
             return false;
         }
         self.start();
@@ -144,7 +149,7 @@ impl Copier {
         };
         // What the processor sees, before the card copies: that may bring
         // the picture over for the processor as well.
-        let told = s.modifier != NOT_TOLD && !self.settled;
+        let told = s.modifier == 0 && !self.settled;
         let own = slot.as_ref().filter(|_| told).and_then(|slot| {
             let began = Instant::now();
             let read = read(s)?;
