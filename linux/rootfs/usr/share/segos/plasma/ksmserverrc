@@ -1,0 +1,3 @@
+# Starts with an empty desktop, not with all that was open.
+[General]
+loginMode=emptySession

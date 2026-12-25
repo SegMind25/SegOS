@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Terminal
-Comment=A command line
+Name=SegOS Terminal
+Comment=A command line (light, in Rust)
 Exec=segterm
 Icon=utilities-terminal
 Categories=System;TerminalEmulator;

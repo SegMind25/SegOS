@@ -1,32 +1,52 @@
-SegOS is a light Linux system with its own retro desktop, written in Rust,
+SegOS is a light Linux system with KDE Plasma and its own tools in Rust,
 on the **Linux zen kernel** with the packages of
 [Artix Linux](https://artixlinux.org).
 
 **Download `segos-linux.iso`**, write it to a USB stick or start it in a
-virtual machine, and choose *Install SegOS* in the launcher to put it on a
+virtual machine, and choose *Install SegOS* on the desktop to put it on a
 disk.
 
-- 64-bit PC with UEFI, Secure Boot off; 2 GB of memory; a disk of at least
-  8 GB to install on.
+- 64-bit PC with UEFI, Secure Boot off; 4 GB of memory; a disk of at least
+  20 GB to install on.
 - Linux's drivers: Wi-Fi, Bluetooth, sound, and Intel's, AMD's and NVIDIA's
   graphics with Mesa's open drivers.
-- On the disc: SegOS's desktop and its programs, Firefox, Steam. More with
+- On the disc: KDE Plasma and its programs, Firefox, Steam. More with
   `sudo pacman -S NAME`.
-- Updates: the *Update* button, *Update SegOS* in the launcher, or
-  `segos-update`: Artix's packages, the AUR's, and SegOS's own desktop.
+- Updates: the message when there are some, *Update SegOS* in the menu, or
+  `segos-update`: Artix's packages, the AUR's, and SegOS itself.
 - Tuned for quick answers: compressed swap, BBR for the network, GameMode,
   and a gaming mode the installer offers.
 - It installs next to Windows or another Linux, into free space on the
   disk, or takes a whole disk and erases it.
 - Tested in virtual machines, **on few real PCs**: try it from the USB
   stick first, and make a backup before you install it.
-- Other desktops (Hyprland, niri, Plasma, Xfce, LXQt, GNOME, Sway) can be added in Settings.
+- Other desktops (COSMIC, Hyprland, niri, Xfce, LXQt, GNOME, Sway) can be
+  added in SegOS Settings.
   That is new and was not tried on real PCs yet.
 - X11 programs, Steam and most games among them, run on **Xwayland**, as on
   other Linux systems. *Steam (full screen)* on the login screen starts games
   as on a Steam Deck. Not every game runs on Linux:
   [protondb.com](https://www.protondb.com) and
   [areweanticheatyet.com](https://areweanticheatyet.com) tell which.
+
+### New in 0.3.0
+
+- **KDE Plasma is the desktop.** SegOS's own is no longer offered; the login
+  screen, the installer and the tools in Rust stay. Updating from an older
+  SegOS brings Plasma along (about 400 MB), and keeps your files.
+- **Sound and microphone in every desktop.** Artix starts neither with a
+  session, and SegOS only did in its own desktop: in Plasma, Xfce and others
+  there was none. Now `segos-session`, in Rust, starts them before the desktop
+  and again if they end. New loudspeakers start at 70 %, not at 40.
+- **Light:** no blur, no splash screen, no program that reads all files; short
+  animations, and none on small computers. Whatever you change in System
+  Settings counts instead.
+- SegOS's seven looks for Plasma, light and dark, with their wallpapers.
+- `segos-check` also looks at the loudspeakers and the microphone.
+- COSMIC, a whole desktop written in Rust, in *SegOS Settings*, Desktops.
+- SegOS's own programs in Rust (files, text editor, image viewer, calculator,
+  archives, system monitor, terminal) are in the menu beside KDE's.
+- *SegOS Settings* has gaming mode, swap, hardware and other desktops.
 
 ### New in 0.2.5
 
@@ -99,19 +119,18 @@ disk.
 
 ### From an older one
 
-0.1.0 to 0.2.4 update Artix's packages only. Once, by hand (the checksum is that in
+0.1.0 to 0.2.5 update Artix's packages only. Once, by hand (the checksum is that in
 this release's `SHA256SUMS`):
 
 ```bash
 sudo pacman -Syu
-curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.5/segos-linux-0.2.5-1-x86_64.pkg.tar.zst
-sha256sum segos-linux-0.2.5-1-x86_64.pkg.tar.zst
-sudo pacman -U ./segos-linux-0.2.5-1-x86_64.pkg.tar.zst
-sudo mv /etc/segdesk/apps.pacnew /etc/segdesk/apps
+curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.3.0/segos-linux-0.3.0-1-x86_64.pkg.tar.zst
+sha256sum segos-linux-0.3.0-1-x86_64.pkg.tar.zst
+sudo pacman -U ./segos-linux-0.3.0-1-x86_64.pkg.tar.zst
 ```
 
-The last line gives the launcher its new list of programs (not if you changed
-that file yourself). Then restart.
+Then restart. The first line is needed: without it `pacman -U` asks for
+packages that the mirrors no longer have.
 
 `SHA256SUMS` has the checksum: `sha256sum -c SHA256SUMS`.
 

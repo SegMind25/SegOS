@@ -101,6 +101,7 @@ pub fn programs(dest: &Path) -> Result<(), String> {
         "segshare",
         "seginstall",
         "segos-gamemode",
+        "segos-session",
         "segos-theme",
         "segos-hardware",
     ] {

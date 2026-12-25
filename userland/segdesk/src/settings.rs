@@ -34,6 +34,14 @@ const PAGES: [(Icon, &str); 12] = [
     (Icon::Info, "About"),
 ];
 
+/// The pages for other desktops, which have the rest in their own settings.
+const THERE: [&str; 5] = ["Desktops", "Power", "Memory", "Hardware", "About"];
+
+/// Whether this runs in a desktop that is not SegOS's own.
+fn elsewhere() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| !d.is_empty() && d != "SegOS")
+}
+
 fn read(f: &str) -> String {
     std::fs::read_to_string(f)
         .unwrap_or_default()
@@ -144,6 +152,7 @@ impl Facts {
 
 struct Settings {
     page: usize,
+    elsewhere: bool,
     /// The themes' pictures, and whether they are the light ones.
     pictures: Option<(bool, Vec<Vec<u32>>)>,
     radio: Radio,
@@ -167,8 +176,10 @@ pub fn main(args: &[String]) {
                 .iter()
                 .position(|x| x.1.to_lowercase().starts_with(&p.to_lowercase()))
         });
+    let first = if elsewhere() { 1 } else { 0 };
     let mut s = Settings {
-        page: page.unwrap_or(0),
+        elsewhere: elsewhere(),
+        page: page.unwrap_or(first),
         devices: None,
         pictures: None,
         radio: Radio::default(),
@@ -214,7 +225,7 @@ impl Settings {
             .chain(command.iter().copied())
             .map(|s| s.as_ref())
             .collect();
-        if let Err(e) = ui::start("segterm", &args) {
+        if let Err(e) = ui::start(ui::terminal(), &args) {
             self.say = Some(e.to_string());
         }
     }
@@ -341,6 +352,7 @@ impl Settings {
             let on = s.id == now;
             let text = match (s.id.as_str(), s.x11) {
                 (sessions::OWN, _) => "The one you see, light and quick",
+                ("plasma", _) => "SegOS's own look, light and with everything",
                 (_, true) => "Installed (X11)",
                 _ => "Installed (Wayland)",
             };
@@ -374,7 +386,7 @@ impl Settings {
             let r = c.line(ui, o.name, o.text, 100);
             if ui.button(Rect::new(r.x, r.y + 14, r.w, 30), "Install", Look::Plain) {
                 let args = ["-e", DESKTOPS, o.id].map(std::ffi::OsStr::new);
-                if let Err(e) = ui::start("segterm", &args) {
+                if let Err(e) = ui::start(ui::terminal(), &args) {
                     self.say = Some(e.to_string());
                 }
             }
@@ -468,7 +480,7 @@ impl Settings {
         );
         let on = self.facts.gaming;
         let gaming = r;
-        if let Some(mut v) = self.facts.light {
+        if let Some(mut v) = self.facts.light.filter(|_| !self.elsewhere) {
             let text = format!("{:.0} %", v * 100.0);
             let r = c.line(ui, "The screen's light", &text, 260);
             let moved = ui.slider(6, Rect::new(r.x, r.y + 18, r.w, 22), &mut v);
@@ -488,6 +500,9 @@ impl Settings {
                 self.terminal(&["sudo", "segos-gamemode", to]);
             }
             self.facts.gaming = !on;
+        }
+        if self.elsewhere {
+            return;
         }
         for (name, text, label, what) in [
             (
@@ -638,7 +653,10 @@ impl App for Settings {
     }
 
     fn frame(&mut self, ui: &mut Ui) {
-        ui.title = "Settings".into();
+        ui.title = match self.elsewhere {
+            true => "SegOS Settings".into(),
+            false => "Settings".into(),
+        };
         // Other programs change these too.
         if self.looked.elapsed() > Duration::from_secs(5) && !ui.down {
             self.facts = Facts::read();
@@ -648,8 +666,10 @@ impl App for Settings {
         let masked = covered.then(|| ui.mask());
         ui.fill(Rect::new(0, 0, ui.w, ui.h), ui.bg());
         ui.fill(Rect::new(0, 0, SIDE, ui.h), ui.side());
-        for (i, (icon, name)) in PAGES.iter().enumerate() {
-            let r = Rect::new(8, 12 + 36 * i as i32, SIDE - 16, 32);
+        let shown = PAGES.iter().enumerate();
+        let shown = shown.filter(|(_, p)| !self.elsewhere || THERE.contains(&p.1));
+        for (at, (i, (icon, name))) in shown.enumerate() {
+            let r = Rect::new(8, 12 + 36 * at as i32, SIDE - 16, 32);
             if ui.nav(r, *icon, name, self.page == i) {
                 self.page = i;
                 self.off = 0;

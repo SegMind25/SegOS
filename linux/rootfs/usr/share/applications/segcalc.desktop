@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Calculator
-Comment=Work out sums
+Name=SegOS Calculator
+Comment=Work out sums (light, in Rust)
 Exec=segcalc
 Icon=accessories-calculator
 Categories=Utility;Calculator;

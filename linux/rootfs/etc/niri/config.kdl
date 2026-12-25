@@ -43,7 +43,7 @@ binds {
     Mod+T { spawn "kitty"; }
     Mod+Return { spawn "kitty"; }
     Mod+D { spawn "fuzzel"; }
-    Mod+E { spawn "segfiles"; }
+    Mod+E { spawn "dolphin"; }
     Mod+L { spawn "swaylock" "-c" "1a1b26"; }
     Mod+Shift+E { spawn "/usr/lib/segos/leave"; }
     Print { screenshot-screen; }

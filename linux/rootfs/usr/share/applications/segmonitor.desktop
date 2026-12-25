@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=System Monitor
-Comment=What runs and how busy it is
+Name=SegOS System Monitor
+Comment=What runs and how busy it is (light, in Rust)
 Exec=segmonitor
 Icon=utilities-system-monitor
 Categories=System;Monitor;

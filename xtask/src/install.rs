@@ -49,6 +49,9 @@ impl Machine {
         if !args.iter().any(|a| a == "-display") {
             qemu.args(["-display", "none"]);
         }
+        if let Some(config) = crate::audio_input() {
+            qemu.env("ALSA_CONFIG_PATH", config);
+        }
         let mut child = qemu
             .args(args)
             .env("SDL_VIDEODRIVER", "offscreen")

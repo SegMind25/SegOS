@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Files
-Comment=Folders and files
+Name=SegOS Files
+Comment=Folders and files (light, in Rust)
 Exec=segfiles %f
 Icon=system-file-manager
 Categories=System;FileManager;

@@ -128,6 +128,7 @@ struct Ids {
     buffer: u32,
     frame: u32,
     sync: u32,
+    frames: u32,
 }
 
 struct Buffer {
@@ -317,6 +318,12 @@ impl App {
         wl.send(Event::new(self.ids.xsurface, 1).u32(self.ids.toplevel));
         wl.send(Event::new(self.ids.toplevel, 2).string("Terminal"));
         wl.send(Event::new(self.ids.toplevel, 3).string("segterm"));
+        if self.ids.frames != 0 {
+            let frame = wl.id();
+            let new = Event::new(self.ids.frames, 1);
+            wl.send(new.u32(frame).u32(self.ids.toplevel));
+            wl.send(Event::new(frame, 1).u32(2));
+        }
         wl.send(Event::new(self.ids.surface, 6));
         wl.flush(&[])
     }
@@ -390,6 +397,7 @@ impl App {
                 "wl_compositor" => self.ids.compositor = self.bind(name, &iface, ver.min(4)),
                 "wl_shm" => self.ids.shm = self.bind(name, &iface, 1),
                 "xdg_wm_base" => self.ids.wm = self.bind(name, &iface, ver.min(2)),
+                "zxdg_decoration_manager_v1" => self.ids.frames = self.bind(name, &iface, 1),
                 "wl_seat" if self.ids.seat == 0 => {
                     self.ids.seat = self.bind(name, &iface, ver.min(5))
                 }

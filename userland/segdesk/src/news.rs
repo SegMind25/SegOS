@@ -39,12 +39,11 @@ fn can_update() -> bool {
 }
 
 /// Starts looking, if this SegOS can be updated: it is installed and has
-/// the key its updates are signed with.
-pub fn watch(new: &Arc<AtomicBool>) {
+/// the key its updates are signed with. Tells `say` after each look.
+fn look(mut say: impl FnMut(bool) + Send + 'static) {
     if Path::new("/etc/segos-live").exists() || !can_update() {
         return;
     }
-    let new = new.clone();
     std::thread::spawn(move || {
         // Not while the desktop and the network start.
         let mut wait = 60;
@@ -52,13 +51,30 @@ pub fn watch(new: &Arc<AtomicBool>) {
             std::thread::sleep(Duration::from_secs(wait));
             wait = match there_is() {
                 Some(yes) => {
-                    new.store(yes, Ordering::Relaxed);
+                    say(yes);
                     // Soon again if there is one: it may get installed.
                     if yes { 15 * 60 } else { 6 * 3600 }
                 }
                 None => 30 * 60,
             };
         }
+    });
+}
+
+/// Keeps `new` as it is.
+pub fn watch(new: &Arc<AtomicBool>) {
+    let new = new.clone();
+    look(move |yes| new.store(yes, Ordering::Relaxed));
+}
+
+/// Calls `tell` when there are updates where there were none.
+pub fn when_new(tell: impl Fn() + Send + 'static) {
+    let mut before = false;
+    look(move |yes| {
+        if yes && !before {
+            tell();
+        }
+        before = yes;
     });
 }
 

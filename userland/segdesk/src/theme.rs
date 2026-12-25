@@ -398,6 +398,11 @@ pub fn saved() -> &'static Theme {
         .unwrap_or(&all(light)[0])
 }
 
+/// What Plasma calls this look (see plasma.rs).
+pub fn plasma_name(t: &Theme) -> String {
+    format!("org.segos.{}{}", t.id, if t.light { ".light" } else { "" })
+}
+
 pub fn save(t: &Theme) -> std::io::Result<()> {
     write("theme", t.id)
 }

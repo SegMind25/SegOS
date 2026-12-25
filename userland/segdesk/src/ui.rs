@@ -652,6 +652,12 @@ pub fn home() -> std::path::PathBuf {
     std::env::var_os("HOME").map_or("/root".into(), Into::into)
 }
 
+/// The terminal of the desktop this runs in.
+pub fn terminal() -> &'static str {
+    let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
+    if kde { "konsole" } else { "segterm" }
+}
+
 /// Starts a program of the desktop without waiting for it.
 pub fn start(program: impl AsRef<std::ffi::OsStr>, args: &[&std::ffi::OsStr]) -> io::Result<()> {
     let mut child = std::process::Command::new(program).args(args).spawn()?;
@@ -675,6 +681,7 @@ struct Ids {
     buffer: u32,
     frame: u32,
     sync: u32,
+    frames: u32,
 }
 
 struct Window<'a> {
@@ -778,6 +785,12 @@ impl Window<'_> {
         wl.send(Event::new(ids.wm, 2).u32(ids.xsurface).u32(ids.surface));
         wl.send(Event::new(ids.xsurface, 1).u32(ids.toplevel));
         wl.send(Event::new(ids.toplevel, 3).string(name));
+        if ids.frames != 0 {
+            // The desktop draws the title bar: others than SegOS's ask.
+            let frame = wl.id();
+            wl.send(Event::new(ids.frames, 1).u32(frame).u32(ids.toplevel));
+            wl.send(Event::new(frame, 1).u32(2));
+        }
         wl.send(Event::new(ids.surface, 6));
         wl.flush(&[])
     }
@@ -841,6 +854,7 @@ impl Window<'_> {
                 "xdg_wm_base" => (&mut ids.wm, 2),
                 "wl_seat" => (&mut ids.seat, 5),
                 "wl_data_device_manager" => (&mut self.clip.manager, 3),
+                "zxdg_decoration_manager_v1" => (&mut ids.frames, 1),
                 _ => return,
             };
             if *slot == 0 {

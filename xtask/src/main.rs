@@ -683,31 +683,10 @@ fn qemu(img: &Path) -> Command {
         .arg(format!("format=raw,file={}", img.display()));
     // An HD Audio card whose output QEMU records (the shell session
     // checks what `aplay` played) and whose input is a tone.
-    let _ = std::fs::remove_file(root().join("target/audio.wav"));
-    let audio = match audio_input() {
-        Some(config) => {
-            cmd.env("ALSA_CONFIG_PATH", config);
-            let one = "try-poll=off,frequency=48000,channels=2,format=s16";
-            let side = |dir: &str| {
-                one.split(',')
-                    .fold(format!(",{dir}.dev=segos-{dir}"), |s, o| {
-                        format!("{s},{dir}.{o}")
-                    })
-            };
-            format!("alsa,id=snd0{}{}", side("in"), side("out"))
-        }
-        None => format!(
-            "wav,id=snd0,path={},out.frequency=48000,out.channels=2,out.format=s16",
-            root().join("target/audio.wav").display()
-        ),
-    };
-    let codec = if audio.starts_with("alsa") {
-        "hda-duplex,audiodev=snd0"
-    } else {
-        "hda-output,audiodev=snd0"
-    };
-    cmd.args(["-audiodev", &audio])
-        .args(["-device", "ich9-intel-hda", "-device", codec]);
+    cmd.args(sound_card());
+    if let Some(config) = audio_input() {
+        cmd.env("ALSA_CONFIG_PATH", config);
+    }
     // A USB controller with a keyboard and a mouse (the shell session
     // types on the keyboard through QMP).
     cmd.args(["-device", "qemu-xhci,id=xhci"])
@@ -882,6 +861,39 @@ fn parse_ppm(data: &[u8]) -> Result<(usize, usize, &[u8]), String> {
 /// The shell session played one second of a 440 Hz tone: QEMU's
 /// recording must hold it (about 48000 loud frames whose zero crossings
 /// give 440 Hz).
+/// QEMU's options for an HD Audio card with a microphone that hears a tone
+/// (see `audio_input`, whose file it needs in ALSA_CONFIG_PATH), or without
+/// one where QEMU has no ALSA.
+fn sound_card() -> Vec<String> {
+    let _ = std::fs::remove_file(root().join("target/audio.wav"));
+    let audio = match audio_input() {
+        Some(_) => {
+            let one = "try-poll=off,frequency=48000,channels=2,format=s16";
+            let side = |dir: &str| {
+                one.split(',')
+                    .fold(format!(",{dir}.dev=segos-{dir}"), |s, o| {
+                        format!("{s},{dir}.{o}")
+                    })
+            };
+            format!("alsa,id=snd0{}{}", side("in"), side("out"))
+        }
+        None => format!(
+            "wav,id=snd0,path={},out.frequency=48000,out.channels=2,out.format=s16",
+            root().join("target/audio.wav").display()
+        ),
+    };
+    let codec = if audio.starts_with("alsa") {
+        "hda-duplex,audiodev=snd0"
+    } else {
+        "hda-output,audiodev=snd0"
+    };
+    ["-audiodev", &audio, "-device", "ich9-intel-hda"]
+        .into_iter()
+        .chain(["-device", codec])
+        .map(String::from)
+        .collect()
+}
+
 /// A configuration for libasound, on which QEMU's sound then runs: its
 /// output goes to `target/audio.wav`, its input is a 1000 Hz tone from
 /// `target/tone.raw`. None where QEMU has no ALSA.

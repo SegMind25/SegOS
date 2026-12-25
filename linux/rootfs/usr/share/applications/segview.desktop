@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Image Viewer
-Comment=Look at pictures
+Name=SegOS Image Viewer
+Comment=Look at pictures (light, in Rust)
 Exec=segview %f
 Icon=image-viewer
 Categories=Graphics;Viewer;

@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Text Editor
-Comment=Write plain text
+Name=SegOS Text Editor
+Comment=Write plain text (light, in Rust)
 Exec=segedit %f
 Icon=accessories-text-editor
 Categories=Utility;TextEditor;

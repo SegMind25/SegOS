@@ -1,7 +1,7 @@
 [Desktop Entry]
 Type=Application
-Name=Archives
-Comment=Open and make zip, tar and other archives
+Name=SegOS Archives
+Comment=Open and make zip, tar and other archives (light, in Rust)
 Exec=segarchive %f
 Icon=package-x-generic
 Categories=Utility;Archiving;

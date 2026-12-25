@@ -68,6 +68,7 @@ unsafe extern "C" {
     fn setsid() -> c_int;
     fn setrlimit(what: c_int, limit: *const [u64; 2]) -> c_int;
     fn kill(pid: c_int, sig: c_int) -> c_int;
+    fn prctl(what: c_int, arg: c_ulong) -> c_int;
     fn sync();
     fn clock_gettime(clock: c_int, t: *mut [i64; 2]) -> c_int;
     fn syscall(nr: std::ffi::c_long, ...) -> std::ffi::c_long;
@@ -266,6 +267,15 @@ pub fn close_fd(fd: c_int) {
 /// Whether programs started from here do without `fd`.
 pub fn set_cloexec(fd: c_int, on: bool) -> io::Result<()> {
     check(unsafe { fcntl(fd, 2, on as c_int) } as isize).map(|_| ())
+}
+
+/// Has Linux end this program when the thread that started it ends.
+pub fn die_with_parent() -> io::Result<()> {
+    // SAFETY: PR_SET_PDEATHSIG with SIGTERM: numbers only.
+    match unsafe { prctl(1, 15) } {
+        0 => Ok(()),
+        _ => Err(io::Error::last_os_error()),
+    }
 }
 
 /// Starts a new session, without a terminal.

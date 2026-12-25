@@ -26,7 +26,7 @@ in_new() {
 in_boot ldconfig
 in_boot pacman-key --init
 in_boot pacman-key --populate artix
-skip='usr/share/man/* usr/share/info/* usr/share/doc/* usr/share/gtk-doc/* usr/share/locale/* !usr/share/locale/locale.alias'
+skip='usr/share/man/* usr/share/info/* usr/share/doc/* usr/share/gtk-doc/* usr/share/locale/* !usr/share/locale/locale.alias usr/share/wallpapers/Next/*'
 cat > "$boot/etc/segos-build.conf" <<END
 [options]
 Architecture = x86_64
@@ -92,8 +92,23 @@ in_new passwd -d segos
 echo segos > "$new/etc/segdesk/autologin"
 echo 'segos ALL=(ALL:ALL) NOPASSWD: ALL' > "$new/etc/sudoers.d/segos-live"
 chmod 0440 "$new/etc/sudoers.d/segos-live"
-echo 'Install SegOS | sudo --preserve-env=WAYLAND_DISPLAY,XDG_RUNTIME_DIR seginstall | Put SegOS on this computer' \
-	>> "$new/etc/segdesk/apps"
+# (In the user's own folders, which are not installed. Plasma starts what is
+# on the desktop without asking if it may be run.)
+for d in Desktop .local/share/applications; do
+	mkdir -p "$new/home/segos/$d"
+	cat > "$new/home/segos/$d/seginstall.desktop" <<END
+[Desktop Entry]
+Type=Application
+Name=Install SegOS
+Comment=Put SegOS on this computer
+Exec=sudo --preserve-env=WAYLAND_DISPLAY,XDG_RUNTIME_DIR seginstall
+Icon=system-software-install
+Categories=System;
+StartupWMClass=seginstall
+END
+	chmod 755 "$new/home/segos/$d/seginstall.desktop"
+done
+in_new chown -R segos:segos /home/segos
 
 in_new segos-initramfs
 rm -rf "$work/start"

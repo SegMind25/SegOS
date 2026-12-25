@@ -606,6 +606,7 @@ struct Ids {
     buffer: u32,
     frame: u32,
     sync: u32,
+    frames: u32,
 }
 
 /// A button or other clickable thing on the page drawn last.
@@ -777,6 +778,12 @@ impl App {
         wl.send(Event::new(self.ids.xsurface, 1).u32(self.ids.toplevel));
         wl.send(Event::new(self.ids.toplevel, 2).string("Install SegOS"));
         wl.send(Event::new(self.ids.toplevel, 3).string("seginstall"));
+        if self.ids.frames != 0 {
+            let frame = wl.id();
+            let new = Event::new(self.ids.frames, 1);
+            wl.send(new.u32(frame).u32(self.ids.toplevel));
+            wl.send(Event::new(frame, 1).u32(2));
+        }
         // A fixed size: min = max.
         wl.send(Event::new(self.ids.toplevel, 7).i32(W).i32(H));
         wl.send(Event::new(self.ids.toplevel, 8).i32(W).i32(H));
@@ -832,6 +839,7 @@ impl App {
                 "wl_compositor" => self.ids.compositor = self.bind(name, &iface, ver.min(4)),
                 "wl_shm" => self.ids.shm = self.bind(name, &iface, 1),
                 "xdg_wm_base" => self.ids.wm = self.bind(name, &iface, ver.min(2)),
+                "zxdg_decoration_manager_v1" => self.ids.frames = self.bind(name, &iface, 1),
                 "wl_seat" if self.ids.seat == 0 => {
                     self.ids.seat = self.bind(name, &iface, ver.min(5))
                 }
@@ -1373,17 +1381,23 @@ impl App {
             y,
             width,
             match !crate::gamemode::own_kernel() {
-                true => "SegOS is a light Linux system, built on Artix Linux, with a desktop written from scratch in Rust.",
+                true => "SegOS is a light Linux system, built on Artix Linux, with KDE Plasma made light by programs in Rust.",
                 false => "SegOS is an operating system with its own kernel, written from scratch in Rust, that runs Linux programs unchanged.",
             },
             INK,
         );
         y += 14;
         for (head, text) in [
-            (
-                "SegDesk",
-                "a light desktop with a panel, launcher and terminal",
-            ),
+            match !crate::gamemode::own_kernel() {
+                true => (
+                    "KDE Plasma",
+                    "the desktop, with everything a computer needs",
+                ),
+                false => (
+                    "SegDesk",
+                    "a light desktop with a panel, launcher and terminal",
+                ),
+            },
             (
                 "Applications",
                 if crate::gamemode::own_kernel() {

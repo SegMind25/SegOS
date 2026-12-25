@@ -1,0 +1,10 @@
+{
+    "KPlugin": {
+        "Authors": [ { "Name": "SegOS" } ],
+        "Description": "Breeze without see-through panels: no blur is needed to read them",
+        "Id": "segos",
+        "License": "LGPL",
+        "Name": "SegOS (solid)"
+    },
+    "X-Plasma-API": "5.0"
+}

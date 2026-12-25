@@ -1,11 +1,16 @@
-//! The desktops one can log in to: SegOS's own, and those that packages
-//! bring (Plasma, Xfce, Sway...), each a `.desktop` file. The login screen
+//! The desktops one can log in to: those that packages bring (Plasma, Xfce,
+//! Sway...), each a `.desktop` file. The Linux edition's is Plasma; SegOS's
+//! own is that of the edition with SegOS's kernel, and only here where there
+//! is no Plasma. The login screen
 //! starts the one that a user chose, there or in the settings.
 
 use crate::apps::entry;
 use std::path::{Path, PathBuf};
 
 pub const OWN: &str = "segos";
+
+/// The Linux edition's.
+const PLASMA: &str = "plasma";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Session {
@@ -33,6 +38,12 @@ pub struct Offer {
 
 pub const OFFERS: [Offer; 7] = [
     Offer {
+        id: "cosmic",
+        name: "COSMIC",
+        text: "A whole desktop written in Rust, much like Plasma. About 800 MB.",
+        file: "cosmic",
+    },
+    Offer {
         id: "hyprland",
         name: "Hyprland",
         text: "Windows in tiles, with smooth movement. About 500 MB.",
@@ -43,12 +54,6 @@ pub const OFFERS: [Offer; 7] = [
         name: "niri",
         text: "Tiles in a row that scrolls, written in Rust. About 400 MB.",
         file: "niri",
-    },
-    Offer {
-        id: "plasma",
-        name: "KDE Plasma",
-        text: "Much like Windows, very much to choose. About 1.5 GB.",
-        file: "plasma",
     },
     Offer {
         id: "xfce",
@@ -98,7 +103,7 @@ fn read(id: &str, text: &str, x11: bool) -> Option<Session> {
     })
 }
 
-/// All that are here, SegOS's own first.
+/// All that are here, the usual one first.
 pub fn all() -> Vec<Session> {
     let mut out = vec![Session {
         id: OWN.into(),
@@ -128,15 +133,34 @@ pub fn all() -> Vec<Session> {
             }
         }
     }
-    out
+    usual_first(out)
+}
+
+/// Plasma goes before the others, and replaces SegOS's own.
+fn usual_first(mut all: Vec<Session>) -> Vec<Session> {
+    if let Some(i) = all.iter().position(|s| s.id == PLASMA) {
+        let mut p = all.remove(i);
+        p.name = "KDE Plasma".into();
+        all.retain(|s| s.id != OWN);
+        all.insert(0, p);
+    }
+    all
 }
 
 fn file(home: &str) -> PathBuf {
     Path::new(home).join(".config/segdesk/session")
 }
 
-/// The one that the user with this home chose.
+/// The one that the user with this home chose; the usual one if they did
+/// not, or if it is gone.
 pub fn chosen(home: &str) -> String {
+    let all = all();
+    let id = wanted(home);
+    let known = all.iter().find(|s| s.id == id).unwrap_or(&all[0]);
+    known.id.clone()
+}
+
+fn wanted(home: &str) -> String {
     // (Only compared with the names there are, whatever the file is.)
     let text = std::fs::read_to_string(file(home)).unwrap_or_default();
     match text.trim() {
@@ -156,18 +180,20 @@ impl Session {
     pub fn command(&self) -> String {
         const LOG: &str = "> \"$XDG_RUNTIME_DIR/desktop.log\" 2>&1";
         const LAYOUTS: &str = "/usr/lib/segos/layouts";
+        // (Sound, and Plasma's settings.)
+        const AROUND: &str = "/usr/bin/segos-session";
         let quoted = self.exec.replace('\'', "'\\''");
         match (self.id.as_str(), self.x11) {
             (OWN, _) => "exec /usr/bin/segdesk > \"$XDG_RUNTIME_DIR/segdesk.log\" 2>&1".to_string(),
             (_, false) => {
                 format!(
                     "exec dbus-run-session -- /bin/sh -c \
-                     '[ ! -r {LAYOUTS} ] || . {LAYOUTS}; exec {quoted}' {LOG}"
+                     '[ ! -r {LAYOUTS} ] || . {LAYOUTS}; exec {AROUND} {quoted}' {LOG}"
                 )
             }
             // (startx takes the bus along itself.)
             (_, true) => format!(
-                "exec startx /bin/sh -c 'exec dbus-run-session -- {quoted}' -- :9 vt7 -keeptty {LOG}"
+                "exec startx /bin/sh -c 'exec dbus-run-session -- {AROUND} {quoted}' -- :9 vt7 -keeptty {LOG}"
             ),
         }
     }
@@ -185,7 +211,20 @@ mod tests {
         assert!(s.command().contains("startxfce4' -- :9 vt7"));
         assert_eq!(read("a b", t, false), None);
         assert_eq!(read("x", &format!("{t}Hidden=true\n"), false), None);
-        assert_eq!(all()[0].id, OWN);
+        let plasma = Session {
+            id: "plasma".into(),
+            ..s.clone()
+        };
+        let own = Session {
+            id: OWN.into(),
+            ..s.clone()
+        };
+        let ids = |v| usual_first(v).into_iter().map(|s| s.id).collect::<Vec<_>>();
+        assert_eq!(
+            ids(vec![own.clone(), s.clone(), plasma]),
+            ["plasma", "xfce"]
+        );
+        assert_eq!(ids(vec![own, s]), [OWN, "xfce"]);
         assert_eq!(chosen("/nowhere"), OWN);
     }
 }

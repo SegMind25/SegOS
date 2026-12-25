@@ -1,6 +1,6 @@
 #!/bin/sh
-# Adds another desktop beside SegOS's own, or takes it away again. The
-# login screen and the settings then have it to choose; SegOS's own stays.
+# Adds another desktop beside Plasma, or takes it away again. The login
+# screen and the settings then have it to choose; Plasma stays.
 #   segos-desktop NAME           adds it
 #   segos-desktop --remove NAME  takes it away
 wait_a_moment() {
@@ -8,14 +8,14 @@ wait_a_moment() {
 	read -r _
 }
 usage() {
-	echo "usage: segos-desktop [--remove] plasma | xfce | lxqt | gnome | sway |
+	echo "usage: segos-desktop [--remove] cosmic | xfce | lxqt | gnome | sway |
 		hyprland | niri" >&2
 	exit 2
 }
 remove=
 [ "$1" = --remove ] && remove=1 && shift
 x11="xorg-server xorg-xinit xf86-input-libinput"
-tiles="kitty fuzzel waybar mako swaybg swaylock grim brightnessctl playerctl xorg-xwayland"
+tiles="kitty fuzzel waybar mako swaybg swaylock grim brightnessctl playerctl"
 # (What Hyprland and niri share stays while the other one is here.)
 if [ -n "$remove" ]; then
 	case "$1" in
@@ -24,14 +24,14 @@ if [ -n "$remove" ]; then
 	esac
 fi
 case "$1" in
-plasma) list="plasma-desktop plasma-workspace plasma-nm plasma-pa powerdevil bluedevil kscreen konsole dolphin xorg-xwayland" ;;
+cosmic) list="cosmic-session cosmic-terminal cosmic-text-editor cosmic-viewer" ;;
 xfce) list="xfce4 network-manager-applet $x11" ;;
 lxqt) list="lxqt breeze-icons network-manager-applet $x11" ;;
-gnome) list="gnome-shell gnome-session gnome-control-center gnome-console nautilus xorg-xwayland" ;;
-sway) list="sway swaybg foot fuzzel xorg-xwayland" ;;
+gnome) list="gnome-shell gnome-session gnome-control-center gnome-console nautilus" ;;
+sway) list="sway swaybg foot fuzzel xdg-desktop-portal-wlr" ;;
 # (Hyprland's own launcher does not fit Artix's packages at times.)
 hyprland) list="hyprland xdg-desktop-portal-hyprland $tiles" ;;
-niri) list="niri $tiles" ;;
+niri) list="niri xwayland-satellite xdg-desktop-portal-wlr $tiles" ;;
 *) usage ;;
 esac
 trap wait_a_moment EXIT
@@ -46,7 +46,7 @@ sudo /usr/lib/segos/keyring || exit 1
 if sudo pacman -Syu --needed -- $list; then
 	echo
 	echo "It is installed. Log out: the button bottom left on the login screen"
-	echo "chooses the desktop. SegOS's own is still there."
+	echo "chooses the desktop. Plasma is still there."
 else
 	echo
 	echo "It was not installed: the lines above say why."

@@ -1,0 +1,3 @@
+# Searching looks at the names of files; no program reads all of them.
+[Basic Settings]
+Indexing-Enabled=false

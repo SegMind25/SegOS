@@ -91,7 +91,6 @@ const PACKAGES: &[&str] = &[
     // X11 programs, which Steam and almost all games are: the X server they
     // are made with, and a full-screen home for games.
     "xorg-xwayland",
-    "xwayland-satellite",
     "xorg-xrandr",
     "gamescope",
     "ntsync-autoload",
@@ -114,7 +113,6 @@ const PACKAGES: &[&str] = &[
     "xdg-user-dirs",
     "xdg-desktop-portal",
     "xdg-desktop-portal-gtk",
-    "xdg-desktop-portal-wlr",
     "dconf",
     "gsettings-desktop-schemas",
     "adwaita-icon-theme",
@@ -137,6 +135,36 @@ const PACKAGES: &[&str] = &[
     "squashfs-tools",
 ];
 
+/// The desktop, for our package and with it for the disc. (Not all of KDE's
+/// programs: those that a computer needs on its first day.)
+const PLASMA: &[&str] = &[
+    "plasma-desktop",
+    "plasma-workspace",
+    "kwin",
+    "plasma-nm",
+    "plasma-pa",
+    "powerdevil",
+    "power-profiles-daemon-dinit",
+    "bluedevil",
+    "kscreen",
+    "kinfocenter",
+    "plasma-systemmonitor",
+    "kde-gtk-config",
+    "breeze-gtk",
+    "polkit-kde-agent",
+    "xdg-desktop-portal-kde",
+    "dolphin",
+    "kio-admin",
+    "konsole",
+    "kate",
+    "ark",
+    "7zip",
+    "gwenview",
+    "spectacle",
+    "kcalc",
+    "ffmpegthumbs",
+];
+
 /// What our package needs, so that systems that are updated get it too.
 /// (Nothing that needs a kernel: on the disc ours comes before linux-zen, and
 /// pacman would choose another one.)
@@ -149,27 +177,36 @@ const NEEDS: &[&str] = &[
     "git",
     "iwd-dinit",
     "libarchive",
+    "libnotify",
     "librsvg",
     "networkmanager-dinit",
+    "noto-fonts",
     "openssl",
     "pacman-contrib",
     "pciutils",
+    "pipewire-alsa",
+    "pipewire-jack",
+    "pipewire-pulse",
+    "sof-firmware",
     "ttf-liberation",
     "vulkan-tools",
     "wireplumber",
     "xdg-desktop-portal",
     "xdg-desktop-portal-gtk",
-    "xdg-desktop-portal-wlr",
     "xdg-user-dirs",
     "xdg-utils",
     "xkeyboard-config",
     "xorg-xrandr",
     "xorg-xwayland",
-    "xwayland-satellite",
     "zenity",
 ];
 
 const OURS: &str = "segos-linux";
+
+/// What of Artix's is not needed beside it: a maker of initramfs, and the
+/// window in which KDE signs in to web accounts, which would bring a second
+/// browser along (qt6-webengine, 280 MB). Who wants that installs signon-ui.
+const PROVIDES: [&str; 2] = ["initramfs", "signon-ui"];
 
 /// The boot partition on the disc: a kernel, its drivers, microcode.
 const START_MIB: u64 = 128;
@@ -195,6 +232,11 @@ fn package() -> Result<PathBuf, String> {
         .arg(&tree))?;
     let bin = tree.join("usr/bin");
     desktop::programs(&bin)?;
+    // Plasma's looks are drawn by the desktop's own program.
+    let share = tree.join("usr/share");
+    run(Command::new(bin.join("segdesk"))
+        .arg("--plasma")
+        .arg(&share))?;
 
     let target = work.join("build");
     for (package, triple) in [
@@ -223,9 +265,12 @@ fn package() -> Result<PathBuf, String> {
          pkgdesc = SegOS's desktop, boot loader and settings\n\
          url = https://seglinux.vercel.app\nbuilddate = 0\npackager = SegOS\n\
          size = 0\narch = x86_64\nlicense = MIT OR Apache-2.0\n\
-         provides = initramfs\n"
+"
     );
-    for n in NEEDS {
+    for p in PROVIDES {
+        info.push_str(&format!("provides = {p}\n"));
+    }
+    for n in NEEDS.iter().chain(PLASMA) {
         info.push_str(&format!("depend = {n}\n"));
     }
     // Settings that people may have changed are kept.
@@ -311,9 +356,12 @@ pub fn iso() -> Result<PathBuf, String> {
     let mut packages = packages;
     // It makes the initramfs: none of Artix's makers of one is needed.
     let mut ours = Desc::new();
-    ours.insert("PROVIDES".into(), vec!["initramfs".into()]);
+    ours.insert("PROVIDES".into(), PROVIDES.map(String::from).into());
+    for p in PROVIDES {
+        packages.remove(p);
+    }
     packages.insert(OURS.into(), ("", ours));
-    let all = [PACKAGES, artix::BASE, &[OURS]].concat();
+    let all = [PACKAGES, PLASMA, artix::BASE, &[OURS]].concat();
     let mut files = artix::with_dependencies(&packages, &all)?;
     files.remove(OURS);
     artix::download(&files)?;
@@ -327,7 +375,8 @@ pub fn iso() -> Result<PathBuf, String> {
     };
     let script = root().join("xtask/src/linux.sh");
     let repo = artix::repo();
-    let names: Vec<&Path> = PACKAGES.iter().map(Path::new).collect();
+    let names = PACKAGES.iter().chain(PLASMA).map(Path::new);
+    let names: Vec<&Path> = names.collect();
     let paths = [&*script, &*system, &*repo, &*our, Path::new(level)];
     let log = artix::as_root(
         &[
@@ -378,7 +427,8 @@ pub fn iso() -> Result<PathBuf, String> {
     artix::as_root(&["rm", "-rf", "--one-file-system"], &[&system])?;
     let len = std::fs::metadata(&out).map_err(|e| e.to_string())?.len();
     println!("xtask: the Linux edition's disc has {} MB", len / 1_000_000);
-    if len >= 2 << 30 {
+    // (One for trying things is larger, and is not released.)
+    if len >= 2 << 30 && level != "3" {
         return Err("GitHub's releases take files of less than 2 GiB".into());
     }
     Ok(out)
@@ -406,6 +456,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
             .into();
         args.push("-drive".into());
         args.push(format!("if=virtio,format=raw,file={}", disk.display()));
+        args.extend(crate::sound_card());
         args.extend_from_slice(more);
         Machine::start(&args)
     };
@@ -416,12 +467,8 @@ pub fn test(iso: &Path) -> Result<(), String> {
             "READY-42",
             30,
         )?;
-        m.run(
-            "for i in $(seq 60); do grep -h 'segdesk: .* on ' $XDG_RUNTIME_DIR/segdesk.log && \
-             pidof wireplumber && break; sleep 1; done",
-            "wayland-1",
-            90,
-        )?;
+        plasma(m)?;
+        sound(m)?;
         m.run(
             "loginctl show-session --property=Active $(loginctl list-sessions --no-legend | \
              awk '/seat0/ { print $1; exit }')",
@@ -534,12 +581,25 @@ pub fn test(iso: &Path) -> Result<(), String> {
         "OTHERS-7",
         30,
     )?;
-    // What sharing the screen needs.
+    // Logging in as people do: with the password, on the screen. Then the
+    // screen is locked, and the password opens it again.
+    crate::type_usb(&format!("{PASSWORD}\n"))?;
+    plasma(&mut m)?;
     m.run(
-        "ls /usr/bin/segshare /usr/lib/xdg-desktop-portal-wlr \
-         /etc/xdg/xdg-desktop-portal-wlr/SegOS | wc -l | sed 's/^/SHARE-/'",
-        "SHARE-3",
-        30,
+        "grep -h ^Look /run/user/$(id -u)/segos-plasma/kdeglobals; \
+         sleep 5; loginctl lock-session $(loginctl list-sessions --no-legend | \
+         awk '/seat0/ { print $1; exit }'); \
+         for i in $(seq 60); do pidof kscreenlocker_greet > /dev/null && break; sleep 1; done; \
+         sleep 15; echo LOCKED-$(pidof kscreenlocker_greet | wc -w)",
+        "LOCKED-1",
+        120,
+    )?;
+    crate::type_usb(&format!("{PASSWORD}\n"))?;
+    m.run(
+        "for i in $(seq 40); do pidof kscreenlocker_greet > /dev/null || break; sleep 1; done; \
+         echo OPEN-$(pidof kscreenlocker_greet | wc -w)-$(pidof plasmashell | wc -w)",
+        "OPEN-0-1",
+        90,
     )?;
     m.run(
         &format!("echo '{PASSWORD}' | sudo -S segos-initramfs; echo MADE-$?"),
@@ -550,6 +610,59 @@ pub fn test(iso: &Path) -> Result<(), String> {
     let _ = std::fs::remove_file(&disk);
     gears(iso)?;
     println!("xtask: the Linux edition starts, installs, starts again and draws in 3D");
+    Ok(())
+}
+
+/// Waits for Plasma, and has the shell on the serial port speak to it.
+fn plasma(m: &mut Machine) -> Result<(), String> {
+    m.run(
+        "for i in $(seq 240); do P=$(pidof -s plasmashell) && [ -n \"$(tr '\\0' '\\n' < \
+         /proc/$P/environ 2>/dev/null | grep ^DISPLAY=)\" ] && break; sleep 1; done; \
+         while IFS= read -r l; do export \"$l\"; done < <(tr '\\0' '\\n' < /proc/$P/environ | \
+         grep -E '^(WAYLAND_DISPLAY|DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_[A-Z_]*)='); \
+         echo ON-$XDG_CURRENT_DESKTOP",
+        "ON-KDE",
+        300,
+    )?;
+    // The taskbar with its four programs, from SegOS's look.
+    m.run(
+        "for i in $(seq 60); do grep -q 'launchers=.*dolphin.*firefox.*steam.*konsole' \
+         ~/.config/plasma-org.kde.plasma.desktop-appletsrc 2>/dev/null && break; sleep 1; done; \
+         echo BAR-$(grep -c ^launchers= ~/.config/plasma-org.kde.plasma.desktop-appletsrc)-$(cat \
+         ~/.config/kdedefaults/package)",
+        "BAR-1-org.segos.",
+        90,
+    )?;
+    Ok(())
+}
+
+/// Something is heard from the loudspeakers, and the microphone hears the
+/// tone that the test's machine has for one.
+fn sound(m: &mut Machine) -> Result<(), String> {
+    m.run(
+        "for i in $(seq 60); do wpctl inspect @DEFAULT_AUDIO_SINK@ 2>/dev/null | \
+         grep -q 'alsa_output' && break; sleep 1; done; \
+         timeout 30 pw-play /usr/share/sounds/ocean/stereo/bell.oga; echo PLAYED-$?",
+        "PLAYED-0",
+        120,
+    )?;
+    let heard = super::read(&root().join("target/audio.wav"))?;
+    let samples = heard.get(44..).unwrap_or_default().chunks_exact(2);
+    let loudest = samples.map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs());
+    let loudest = loudest.max().unwrap_or(0);
+    println!("xtask: the loudspeakers' loudest: {loudest}");
+    if loudest < 1000 {
+        return Err("nothing was heard from the loudspeakers".into());
+    }
+    if crate::audio_input().is_some() {
+        m.run(
+            "timeout 6 pw-record --rate 48000 --channels 1 --format s16 /tmp/mic.wav; \
+             od -An -v -w2 -td2 -j 9000 /tmp/mic.wav | awk '$1 > m { m = $1 } \
+             END { print \"MIC-\" (m > 1000 ? \"HEARS\" : m) }'",
+            "MIC-HEARS",
+            60,
+        )?;
+    }
     Ok(())
 }
 
@@ -587,45 +700,32 @@ fn gears(iso: &Path) -> Result<(), String> {
         "READY-42",
         30,
     )?;
+    plasma(&mut m)?;
     m.run(
-        "for i in $(seq 60); do [ -S /tmp/.X11-unix/X0 ] && break; sleep 1; done; \
-         sudo cat /dev/vda > /tmp/gears; chmod +x /tmp/gears; \
-         { DISPLAY=:0 /tmp/gears -info > /tmp/said 2>&1 & }; \
+        "sudo cat /dev/vda > /tmp/gears; chmod +x /tmp/gears; \
+         { /tmp/gears -info > /tmp/said 2>&1 & }; \
          for i in $(seq 90); do grep -q 'frames in' /tmp/said && break; sleep 1; done; \
          grep -o '= virgl' /tmp/said",
         "= virgl",
         180,
     )?;
+    // Two pictures of the screen, as the Print key makes them: the faces of
+    // the gears each have one colour, and they turn.
     m.run(
-        "echo XWAYLAND-$(grep -c 'run on Xwayland' $XDG_RUNTIME_DIR/segdesk.log)-$(pidof Xwayland | wc -w)",
-        "XWAYLAND-1-1",
-        30,
+        "for n in 1 2; do timeout 60 spectacle -b -n -f -o /tmp/shot$n.ppm 2>/dev/null; sleep 2; \
+         done; echo SHOTS-$(ls /tmp/shot?.ppm | wc -l)",
+        "SHOTS-2",
+        150,
     )?;
-    // Two pictures: the faces of the gears each have one colour, and they
-    // turn. (The files are not compressed.)
-    let print = "{\"type\":\"qcode\",\"data\":\"print\"}";
-    for n in 1..=2 {
-        crate::qmp(&format!(
-            "{{\"execute\":\"send-key\",\"arguments\":{{\"keys\":[{print}]}}}}"
-        ))?;
-        m.run(
-            &format!(
-                "for i in $(seq 30); do [ $(ls ~/Pictures/*.png 2>/dev/null | wc -l) = {n} ] && \
-                 break; sleep 1; done; sleep 2; echo SHOT-$(ls ~/Pictures/*.png | wc -l)"
-            ),
-            &format!("SHOT-{n}"),
-            60,
-        )?;
-    }
     m.run(
-        "for f in ~/Pictures/*.png; do od -An -v -tx1 $f | tr -d ' \\n' > /tmp/shot; \
+        "for f in /tmp/shot?.ppm; do od -An -v -tx1 $f | tr -d ' \\n' > /tmp/shot; \
          for c in c11800 00c130 3030f2; do grep -c $c$c$c$c /tmp/shot; done; done | \
          tr -d '\\n' | sed 's/^/FACES-/'; echo",
         "FACES-111111",
         60,
     )?;
     m.run(
-        "echo PICTURES-$(md5sum ~/Pictures/*.png | cut -c1-32 | sort -u | wc -l)",
+        "echo PICTURES-$(md5sum /tmp/shot?.ppm | cut -c1-32 | sort -u | wc -l)",
         "PICTURES-2",
         30,
     )?;

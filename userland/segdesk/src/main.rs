@@ -52,11 +52,13 @@ mod pad;
 mod pictures;
 #[path = "../../../kernel/src/font.rs"]
 mod pixfont;
+mod plasma;
 mod png;
 mod proto;
 mod quick;
 mod radio;
 mod segterm;
+mod session;
 mod sessions;
 mod settings;
 mod share;
@@ -101,6 +103,15 @@ fn main() {
     }
     if name == "seginstall" || args.get(1).is_some_and(|a| a == "--install") {
         installer::main(&args);
+        return;
+    }
+    if name == "segos-session" {
+        session::main(&args);
+        return;
+    }
+    if let Some(i) = args.iter().position(|a| a == "--plasma") {
+        let dir = args.get(i + 1).map_or(".", |d| d.as_str());
+        plasma::write(dir.as_ref()).expect("write");
         return;
     }
     if name == "segos-gamemode" {

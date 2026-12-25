@@ -1,0 +1,5 @@
+# No second password after logging in. Networks keep theirs in files that
+# only root may read.
+[Wallet]
+Enabled=false
+First Use=false

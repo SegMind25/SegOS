@@ -67,11 +67,13 @@ fi
 
 head "Games"
 log=$XDG_RUNTIME_DIR/segdesk.log
+[ -e "$log" ] || log=/dev/null
 how=$(grep -h "a full-screen program's pictures" "$log" 2> /dev/null | tail -n 1)
 case $how in
 *straight*) ok "${how#segdesk: }" ;;
 *copied*) no "${how#segdesk: }" "Send this line to SegOS." ;;
-*) note "No full-screen game since you logged in: play one, then look again" ;;
+*) [ $log = /dev/null ] ||
+	note "No full-screen game since you logged in: play one, then look again" ;;
 esac
 grep -h "cannot go straight\|cannot be flipped" "$log" 2> /dev/null | sort -u | sed 's/^/       /'
 [ -e /dev/ntsync ] && ok "ntsync, for Windows games" ||
@@ -100,16 +102,31 @@ full=$(df --output=pcent / | tail -n 1 | tr -dc 0-9)
 head "Services"
 failed=$(dinitctl list 2> /dev/null | sed -n 's/.*X.*\] //p' | cut -d' ' -f1)
 [ -z "$failed" ] && ok "All that should run does" || no "Failed: $(echo $failed)" "Look: sudo dinitctl status NAME"
-for p in pipewire wireplumber; do
-	pidof $p > /dev/null || no "$p does not run: no sound" "Log out and in again."
-done
 online=0
 if ping -c 1 -W 3 artixlinux.org > /dev/null 2>&1; then
 	online=1
 	ok "The internet works"
 else
-	no "No internet, or no answer" "Click the clock, then Network."
+	no "No internet, or no answer" "Click the network sign beside the clock."
 fi
+
+head "Sound"
+for p in pipewire wireplumber pipewire-pulse; do
+	# (pipewire-pulse is pipewire under another name.)
+	pgrep -x $p > /dev/null || no "$p does not run: no sound" "Log out and in again."
+done
+grep -q '\[' /proc/asound/cards 2> /dev/null && ok "The kernel's sound card: $(sed -n 's/.*\]: //p' /proc/asound/cards | sed -n 1p)" ||
+	no "The kernel found no sound card" "Look: sudo dmesg | grep -iE 'snd|sof|audio'"
+for w in SINK:Speakers SOURCE:Microphone; do
+	name=$(wpctl inspect "@DEFAULT_AUDIO_${w%%:*}@" 2> /dev/null | sed -n 's/.*node.description = "\(.*\)"/\1/p')
+	level=$(wpctl get-volume "@DEFAULT_AUDIO_${w%%:*}@" 2> /dev/null | sed 's/^Volume: //')
+	case "$name:$level" in
+	: | *Dummy*) no "${w#*:}: none found" "A headset's shows when it is plugged in." ;;
+	*MUTED*) no "${w#*:}: $name is off (muted)" "Click the loudspeaker beside the clock." ;;
+	*:0.0*) no "${w#*:}: $name is nearly silent ($level)" "Click the loudspeaker beside the clock." ;;
+	*) ok "${w#*:}: $name, volume $level" ;;
+	esac
+done
 
 head "Packages"
 broken=$(pacman -Dk 2>&1 | grep -v '^No database errors\|^warning: database file') || broken=

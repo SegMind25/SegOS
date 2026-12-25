@@ -1,6 +1,6 @@
 #!/bin/sh
-# What Hyprland and niri do not bring themselves: sound, a bar, notifications
-# and a background. Started by /etc/xdg/hypr/hyprland.lua and
+# What Hyprland and niri do not bring themselves: a bar, notifications and a
+# background (sound is segos-session's). Started by /etc/xdg/hypr/hyprland.lua and
 # /etc/niri/config.kdl.
 once() {
 	command -v "$1" > /dev/null || return
@@ -8,9 +8,6 @@ once() {
 		"$@" &
 	fi
 }
-once pipewire
-once wireplumber
-once pipewire-pulse
 once mako
 once swaybg -c '#1a1b26'
 # (The user's own bar is taken where there is one.)

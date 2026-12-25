@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Update SegOS
+Comment=The newest version of everything
+Exec=konsole -e segos-update --ask
+Icon=system-software-update
+Categories=System;PackageManager;
+Keywords=update;upgrade;
