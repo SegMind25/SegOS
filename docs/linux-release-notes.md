@@ -42,6 +42,7 @@ disk.
   animations, and none on small computers. Whatever you change in System
   Settings counts instead.
 - SegOS's seven looks for Plasma, light and dark, with their wallpapers.
+- Sound goes before busy programs (rtkit), so that it does not crackle.
 - `segos-check` also looks at the loudspeakers and the microphone.
 - COSMIC, a whole desktop written in Rust, in *SegOS Settings*, Desktops.
 - SegOS's own programs in Rust (files, text editor, image viewer, calculator,

@@ -187,6 +187,8 @@ const NEEDS: &[&str] = &[
     "pipewire-alsa",
     "pipewire-jack",
     "pipewire-pulse",
+    // (Lets sound go before busy programs.)
+    "rtkit",
     "sof-firmware",
     "ttf-liberation",
     "vulkan-tools",
@@ -361,7 +363,7 @@ pub fn iso() -> Result<PathBuf, String> {
         packages.remove(p);
     }
     packages.insert(OURS.into(), ("", ours));
-    let all = [PACKAGES, PLASMA, artix::BASE, &[OURS]].concat();
+    let all = [PACKAGES, NEEDS, PLASMA, artix::BASE, &[OURS]].concat();
     let mut files = artix::with_dependencies(&packages, &all)?;
     files.remove(OURS);
     artix::download(&files)?;
@@ -590,16 +592,20 @@ pub fn test(iso: &Path) -> Result<(), String> {
          sleep 5; loginctl lock-session $(loginctl list-sessions --no-legend | \
          awk '/seat0/ { print $1; exit }'); \
          for i in $(seq 60); do pidof kscreenlocker_greet > /dev/null && break; sleep 1; done; \
-         sleep 15; echo LOCKED-$(pidof kscreenlocker_greet | wc -w)",
+         sleep 30; echo LOCKED-$(pidof kscreenlocker_greet | wc -w)",
         "LOCKED-1",
         120,
     )?;
+    // (Any key brings up the field for it. Slow machines take a while, and
+    // lose what is typed before.)
+    crate::send_key("shift")?;
+    std::thread::sleep(std::time::Duration::from_secs(20));
     crate::type_usb(&format!("{PASSWORD}\n"))?;
     m.run(
-        "for i in $(seq 40); do pidof kscreenlocker_greet > /dev/null || break; sleep 1; done; \
+        "for i in $(seq 60); do pidof kscreenlocker_greet > /dev/null || break; sleep 1; done; \
          echo OPEN-$(pidof kscreenlocker_greet | wc -w)-$(pidof plasmashell | wc -w)",
         "OPEN-0-1",
-        90,
+        120,
     )?;
     m.run(
         &format!("echo '{PASSWORD}' | sudo -S segos-initramfs; echo MADE-$?"),
