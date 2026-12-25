@@ -27,6 +27,9 @@ start() {
 		modprobe zram 2>/dev/null
 		zramctl /dev/zram0 --algorithm zstd --size "${quick}K" &&
 			mkswap -q /dev/zram0 && swapon -p 100 /dev/zram0 || quick=0
+		# (Else the kernel would compress what goes there once more.)
+		zs=/sys/module/zswap/parameters/enabled
+		[ $quick -gt 0 ] && [ -w $zs ] && echo N > $zs
 	fi
 	rest=$(((all - quick) / 1024))
 	short=0

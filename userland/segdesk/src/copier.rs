@@ -5,7 +5,7 @@
 //! there. It is started when a program shows its first such picture.
 
 use crate::sys::{self, Map, POLLIN, PollFd};
-use segcopy::{ADD, COPY, DROP, WORDS};
+use segcopy::{ADD, COPY, DROP, KNOW, MAKE, STRETCH, WORDS};
 use std::cell::RefCell;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, RawFd};
@@ -34,6 +34,18 @@ pub struct Slot {
     id: u32,
     pub map: Map,
     dead: Rc<RefCell<Vec<u32>>>,
+}
+
+/// A buffer the card's process knows, to draw from or into.
+pub struct Known {
+    id: u32,
+    dead: Rc<RefCell<Vec<u32>>>,
+}
+
+impl Drop for Known {
+    fn drop(&mut self) {
+        self.dead.borrow_mut().push(self.id);
+    }
 }
 
 impl Drop for Slot {
@@ -102,6 +114,74 @@ impl Copier {
         });
     }
 
+    /// Tells the card's process of a buffer, for `stretch`.
+    pub fn know(&mut self, s: &Source) -> Option<Known> {
+        let State::Works(_, sock) = &self.state else {
+            return None;
+        };
+        let id = self.next;
+        self.next += 1;
+        tell(sock, about(KNOW, id, s), &[s.fd]).ok()?;
+        Some(Known {
+            id,
+            dead: self.dead.clone(),
+        })
+    }
+
+    /// Has the card make a buffer for `stretch` to draw into: it, its file
+    /// and its stride.
+    pub fn make(&mut self, w: i32, h: i32) -> Option<(Known, RawFd, usize)> {
+        let State::Works(_, sock) = &self.state else {
+            return None;
+        };
+        let id = self.next;
+        self.next += 1;
+        tell(sock, [MAKE, id, w as u32, h as u32, 0, 0, 0, 0, 0], &[]).ok()?;
+        let mut p = [PollFd {
+            fd: sock.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        }];
+        let (mut said, mut fds) = ([0; 5], Vec::new());
+        let come = sys::wait(&mut p, 2000).is_ok_and(|n| n > 0);
+        let n = come.then(|| sys::recv_with_fds(sock.as_raw_fd(), &mut said, &mut fds));
+        let known = Known {
+            id,
+            dead: self.dead.clone(),
+        };
+        match (n, fds.pop()) {
+            (Some(Ok(5)), Some(fd)) if said[0] == 1 => {
+                let stride = u32::from_ne_bytes([said[1], said[2], said[3], said[4]]);
+                Some((known, fd, stride as usize))
+            }
+            (Some(Ok(5)), None) => None,
+            // Its answers cannot be told apart any more.
+            _ => {
+                self.stop();
+                None
+            }
+        }
+    }
+
+    /// Has the card draw one buffer into all of the other. False if it
+    /// does not.
+    pub fn stretch(&mut self, from: &Known, to: &Known) -> bool {
+        let State::Works(_, sock) = &self.state else {
+            return false;
+        };
+        let dead = std::mem::take(&mut *self.dead.borrow_mut());
+        for id in dead {
+            let _ = tell(sock, [DROP, id, 0, 0, 0, 0, 0, 0, 0], &[]);
+        }
+        let done = tell(sock, [STRETCH, from.id, to.id, 0, 0, 0, 0, 0, 0], &[])
+            .and_then(|_| answer(sock, Duration::from_secs(2)));
+        done.unwrap_or_else(|e| {
+            eprintln!("segdesk: copying with the graphics card: {e}");
+            self.stop();
+            false
+        })
+    }
+
     fn stop(&mut self) {
         if let State::Starting(mut c, ..) | State::Works(mut c, _) =
             std::mem::replace(&mut self.state, State::Off)
@@ -166,19 +246,8 @@ impl Copier {
                 let fd = sys::memfd(len)?;
                 let id = self.next;
                 self.next += 1;
-                let what = [
-                    ADD,
-                    id,
-                    s.w as u32,
-                    s.h as u32,
-                    s.offset as u32,
-                    s.stride as u32,
-                    s.format,
-                    s.modifier as u32,
-                    (s.modifier >> 32) as u32,
-                ];
                 let map = Map::new(fd, len, 0, false);
-                let sent = tell(sock, what, &[s.fd, fd]);
+                let sent = tell(sock, about(ADD, id, s), &[s.fd, fd]);
                 sys::close_fd(fd);
                 sent?;
                 let dead = self.dead.clone();
@@ -224,6 +293,21 @@ impl Drop for Copier {
     fn drop(&mut self) {
         self.stop();
     }
+}
+
+/// A message about a new buffer.
+fn about(what: u32, id: u32, s: &Source) -> [u32; WORDS] {
+    [
+        what,
+        id,
+        s.w as u32,
+        s.h as u32,
+        s.offset as u32,
+        s.stride as u32,
+        s.format,
+        s.modifier as u32,
+        (s.modifier >> 32) as u32,
+    ]
 }
 
 fn say(what: &str) {

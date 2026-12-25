@@ -1,0 +1,119 @@
+#!/bin/sh
+# segos-check: looks through the whole system and says what is wrong, and
+# what games run with. It changes nothing.
+export PATH=/usr/bin LC_ALL=C
+bad=0
+head() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+ok() { printf '  \033[32mOK\033[0m   %s\n' "$1"; }
+no() {
+	printf '  \033[31mBAD\033[0m  %s\n' "$1"
+	[ -n "$2" ] && printf '       %s\n' "$2"
+	bad=$((bad + 1))
+}
+note() { printf '  --   %s\n' "$1"; }
+first() { cat "$1" 2> /dev/null | sed -n 1p; }
+
+head "SegOS"
+note "$(pacman -Q segos-linux 2> /dev/null), Linux $(uname -r)"
+note "$(sed -n 's/^model name[^:]*: //p' /proc/cpuinfo | sed -n 1p), $(nproc) processors"
+note "Memory: $(free -h | awk '/^Mem/ { print $2 ", free for programs " $7 }')"
+if [ -d "/usr/lib/modules/$(uname -r)" ]; then
+	ok "The running kernel is the installed one"
+else
+	no "The kernel was updated since the start" "Restart the computer."
+fi
+
+head "Graphics"
+lspci | grep -E 'VGA|3D|Display' | cut -d: -f3- | sed 's/^/  -- /'
+drivers=
+for n in /sys/class/drm/renderD*; do
+	[ -e "$n" ] && drivers="$drivers $(basename "$(readlink "$n/device/driver")")"
+done
+if [ -n "$drivers" ]; then
+	ok "The kernel's driver:$drivers"
+else
+	no "No driver for the graphics card" "Everything is drawn by the processor."
+fi
+for p in mesa vulkan-icd-loader lib32-mesa lib32-vulkan-icd-loader; do
+	pacman -Q $p > /dev/null 2>&1 || no "$p is missing" "sudo pacman -Syu $p"
+done
+case $drivers in
+*i915* | *xe*) p=intel ;;
+*amdgpu*) p=radeon ;;
+*nouveau*) p=nouveau ;;
+*) p= ;;
+esac
+for p in ${p:+vulkan-$p lib32-vulkan-$p}; do
+	pacman -Q "$p" > /dev/null 2>&1 && ok "$p" || no "$p is missing" "sudo pacman -Syu $p"
+done
+if command -v vulkaninfo > /dev/null; then
+	names=$(vulkaninfo --summary 2> /dev/null | sed -n 's/.*deviceName *= //p')
+	case $names in
+	'') no "Vulkan does not work" "Windows games need it." ;;
+	*llvmpipe*) [ "$(echo "$names" | wc -l)" = 1 ] &&
+		no "Vulkan only runs on the processor" "Games will be very slow." ||
+		ok "Vulkan: $(echo "$names" | grep -v llvmpipe | sed -n 1p)" ;;
+	*) ok "Vulkan: $(echo "$names" | sed -n 1p)" ;;
+	esac
+else
+	no "vulkaninfo is missing" "sudo pacman -Syu vulkan-tools"
+fi
+
+head "Games"
+log=$XDG_RUNTIME_DIR/segdesk.log
+how=$(grep -h "a full-screen program's pictures" "$log" 2> /dev/null | tail -n 1)
+case $how in
+*straight*) ok "${how#segdesk: }" ;;
+*copied*) no "${how#segdesk: }" "Send this line to SegOS." ;;
+*) note "No full-screen game since you logged in: play one, then look again" ;;
+esac
+grep -h "cannot go straight\|cannot be flipped" "$log" 2> /dev/null | sort -u | sed 's/^/       /'
+[ -e /dev/ntsync ] && ok "ntsync, for Windows games" ||
+	no "ntsync is not loaded" "Restart; if it stays: sudo pacman -Syu linux-zen"
+note "Gaming mode: $(segos-gamemode status), governor $(first /sys/devices/system/cpu/cpufreq/policy0/scaling_governor) $(first /sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference)"
+hot=0
+for t in /sys/class/thermal/thermal_zone*/temp; do
+	n=$(first "$t")
+	[ "${n:-0}" -gt $hot ] 2> /dev/null && hot=$n
+done
+[ $hot -gt 90000 ] && no "Very hot: $((hot / 1000)) C" "It slows itself down. Clean the fan, or lift the laptop." ||
+	{ [ $hot -gt 0 ] && ok "Hottest part: $((hot / 1000)) C"; }
+slow=$(cat /sys/devices/system/cpu/cpu*/thermal_throttle/package_throttle_count 2> /dev/null | sort -n | tail -n 1)
+[ "${slow:-0}" -gt 100 ] && no "The processor slowed down $slow times because of heat" "Since the start. That is felt in games."
+for s in /sys/class/power_supply/*; do
+	[ "$(first "$s/type")" = Mains ] && [ "$(first "$s/online")" = 0 ] &&
+		no "The charger is not connected" "Laptops are slower on battery."
+done
+
+head "Memory and disk"
+swap=$(awk '/^SwapTotal/ { printf "%.0f", $2 / 1048576 }' /proc/meminfo)
+[ "$swap" -gt 0 ] && ok "Swap: $swap GB" || no "There is no swap" "Settings, Memory"
+full=$(df --output=pcent / | tail -n 1 | tr -dc 0-9)
+[ "$full" -ge 95 ] && no "The disk is $full % full" "Delete something: games need room." || ok "The disk is $full % full"
+
+head "Services"
+failed=$(dinitctl list 2> /dev/null | sed -n 's/.*X.*\] //p' | cut -d' ' -f1)
+[ -z "$failed" ] && ok "All that should run does" || no "Failed: $(echo $failed)" "Look: sudo dinitctl status NAME"
+for p in pipewire wireplumber; do
+	pidof $p > /dev/null || no "$p does not run: no sound" "Log out and in again."
+done
+if ping -c 1 -W 3 artixlinux.org > /dev/null 2>&1; then
+	ok "The internet works"
+else
+	no "No internet, or no answer" "Click the clock, then Network."
+fi
+
+head "Packages"
+broken=$(pacman -Dk 2>&1 | grep -v '^No database errors') || broken=
+[ -z "$broken" ] && ok "Nothing that a package needs is missing" || no "Packages do not fit together" "$broken"
+gone=$(pacman -Qkq 2> /dev/null | grep -v ' /\(etc\|var\|run\|proc\|sys\|dev\)/' | grep -v '/$' | wc -l)
+[ "$gone" = 0 ] && ok "No program's file is missing" || no "$gone files of programs are missing" "See: pacman -Qkq"
+new=$(checkupdates 2> /dev/null | wc -l)
+[ "$new" = 0 ] && ok "No updates found" || note "$new updates: Update SegOS in the menu, or segos-update"
+
+if [ $bad = 0 ]; then
+	head "All is well"
+else
+	head "$bad things to look at (BAD above)"
+fi
+exit 0

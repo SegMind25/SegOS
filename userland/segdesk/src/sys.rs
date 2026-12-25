@@ -306,6 +306,17 @@ pub fn session_limits() {
     }
 }
 
+/// The desktop has its turn when it needs one, also while a game keeps all
+/// processors busy; what it starts does not inherit that.
+pub fn in_time() {
+    const SETSCHEDULER: std::ffi::c_long = 144;
+    const ROUND: c_int = 2;
+    const NOT_CHILDREN: c_int = 0x4000_0000;
+    let lowest: c_int = 1;
+    // (Without the right to it, it goes on as it is.)
+    unsafe { syscall(SETSCHEDULER, 0, ROUND | NOT_CHILDREN, &lowest) };
+}
+
 /// Memory shared by its System V number, as X11 programs do.
 pub struct Shared {
     at: *mut c_void,

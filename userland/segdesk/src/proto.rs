@@ -163,6 +163,7 @@ impl Desk {
                     gpu: None,
                     slot: None,
                     fb: None,
+                    known: None,
                 }));
                 self.add_obj(c, id, Kind::Pool, 1);
                 if let Some(cl) = self.clients.get_mut(&c) {
@@ -950,12 +951,8 @@ impl Desk {
                 }
             }
         }
-        if drawn && let Some((pix, w, h)) = s.view.apply(&s.pix, s.w, s.h) {
-            s.raw = (std::mem::replace(&mut s.pix, pix), s.w, s.h);
-            (s.w, s.h) = (w, h);
-            if changed != Rect::default() {
-                changed = Rect::new(0, 0, w, h);
-            }
+        if drawn && s.show_view() && changed != Rect::default() {
+            changed = Rect::new(0, 0, s.w, s.h);
         }
         let pending = std::mem::take(&mut s.frames_pending);
         s.frames.extend(pending);
@@ -1147,6 +1144,7 @@ impl Desk {
             gpu: Some((format, modifier)),
             slot: None,
             fb: None,
+            known: None,
         }));
         cl.buffers.insert(
             id,
