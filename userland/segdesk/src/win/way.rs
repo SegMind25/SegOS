@@ -5,8 +5,9 @@
 
 use super::user::{Gui, gui, with_gui};
 use super::*;
+use crate::buffers::Buffers;
 use crate::clip::Clip;
-use crate::segterm::{Wl, memfd};
+use crate::segterm::Wl;
 use crate::sys::{self, POLLIN, PollFd};
 use crate::wire::{Args, Event, messages};
 use std::os::fd::AsRawFd;
@@ -43,8 +44,7 @@ pub struct Top {
     popup: bool,
     configured: bool,
     want: Option<(i32, i32, bool)>,
-    buffer: Option<(sys::Map, i32, i32, u32, u32)>,
-    busy: bool,
+    bufs: Buffers,
     frame: u32,
 }
 
@@ -62,8 +62,7 @@ impl Top {
             popup: false,
             configured: false,
             want: None,
-            buffer: None,
-            busy: false,
+            bufs: Buffers::default(),
             frame: 0,
         };
         t.resize(w, h);
@@ -258,10 +257,11 @@ fn event(g: &mut Gui, obj: u32, op: u16, body: &[u8]) {
     if obj == c.pointer {
         return pointer(g, op, &mut a);
     }
-    let Some((&key, t)) = g.tops.iter_mut().find(|(_, t)| {
-        [t.surface, t.xsurface, t.role, t.frame].contains(&obj)
-            || t.buffer.as_ref().is_some_and(|b| b.3 == obj)
-    }) else {
+    let Some((&key, t)) = g
+        .tops
+        .iter_mut()
+        .find(|(_, t)| [t.surface, t.xsurface, t.role, t.frame].contains(&obj) || t.bufs.has(obj))
+    else {
         return c.global(obj, op, &mut a);
     };
     let mut raw = None;
@@ -290,8 +290,8 @@ fn event(g: &mut Gui, obj: u32, op: u16, body: &[u8]) {
             1 => raw = Some(Raw::Close(key)),
             _ => {}
         }
-    } else if op == 0 && t.buffer.as_ref().is_some_and(|b| b.3 == obj) {
-        t.busy = false;
+    } else if op == 0 {
+        t.bufs.released(obj);
     }
     if let Some(r) = raw {
         g.queue_raw(key, r);
@@ -467,12 +467,9 @@ pub fn hide(g: &mut Gui, key: u64) {
     wl.send(Event::new(t.role, 0));
     wl.send(Event::new(t.xsurface, 0));
     wl.send(Event::new(t.surface, 0));
-    if let Some((_, _, _, buffer, pool)) = t.buffer.take() {
-        wl.send(Event::new(buffer, 0));
-        wl.send(Event::new(pool, 1));
-    }
+    t.bufs.clear(wl);
     (t.surface, t.xsurface, t.role, t.frame) = (0, 0, 0, 0);
-    (t.configured, t.busy, t.popup) = (false, false, false);
+    (t.configured, t.popup) = (false, false);
     if c.under == key {
         c.under = 0;
     }
@@ -507,40 +504,22 @@ pub fn state(g: &mut Gui, key: u64, op: u16) {
 pub fn present(g: &mut Gui) {
     let Some(c) = g.conn.as_mut() else { return };
     for t in g.tops.values_mut() {
-        if !t.dirty || !t.configured || t.busy || t.frame != 0 || t.surface == 0 {
+        if !t.dirty || !t.configured || t.frame != 0 || t.surface == 0 {
             continue;
         }
         let (w, h) = (t.w, t.h);
-        if t.buffer.as_ref().is_none_or(|b| (b.1, b.2) != (w, h)) {
-            if let Some((_, _, _, buffer, pool)) = t.buffer.take() {
-                c.wl.send(Event::new(buffer, 0));
-                c.wl.send(Event::new(pool, 1));
-            }
-            let len = (w * h * 4) as usize;
-            let Ok(fd) = memfd(len) else { continue };
-            let Ok(map) = sys::Map::new(fd, len, 0, true) else {
-                sys::close_fd(fd);
-                continue;
-            };
-            let (pool, buffer) = (c.wl.id(), c.wl.id());
-            c.wl.send(Event::new(c.shm, 0).u32(pool).i32(len as i32));
-            let _ = c.wl.flush(&[fd]);
-            sys::close_fd(fd);
-            let e = Event::new(pool, 0).u32(buffer).i32(0).i32(w).i32(h);
-            c.wl.send(e.i32(w * 4).u32(1));
-            t.buffer = Some((map, w, h, buffer, pool));
-        }
-        let Some((map, .., buffer, _)) = &mut t.buffer else {
-            continue;
+        let Ok(Some(b)) = t.bufs.take(&mut c.wl, c.shm, w, h) else {
+            continue; // it is shown when one comes back
         };
-        map.words_mut()[..t.px.len()].copy_from_slice(&t.px);
+        b.px()[..t.px.len()].copy_from_slice(&t.px);
+        let buffer = b.id;
         t.frame = c.wl.id();
         let s = t.surface;
-        c.wl.send(Event::new(s, 1).u32(*buffer).i32(0).i32(0));
+        c.wl.send(Event::new(s, 1).u32(buffer).i32(0).i32(0));
         c.wl.send(Event::new(s, 2).i32(0).i32(0).i32(w).i32(h));
         c.wl.send(Event::new(s, 3).u32(t.frame));
         c.wl.send(Event::new(s, 6));
-        (t.busy, t.dirty) = (true, false);
+        t.dirty = false;
     }
     let _ = c.wl.flush(&[]);
 }

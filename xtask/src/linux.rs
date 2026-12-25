@@ -596,17 +596,30 @@ pub fn test(iso: &Path) -> Result<(), String> {
         "LOCKED-1",
         120,
     )?;
-    // (Any key brings up the field for it. Slow machines take a while, and
-    // lose what is typed before.)
-    crate::send_key("shift")?;
-    std::thread::sleep(std::time::Duration::from_secs(20));
-    crate::type_usb(&format!("{PASSWORD}\n"))?;
-    m.run(
-        "for i in $(seq 60); do pidof kscreenlocker_greet > /dev/null || break; sleep 1; done; \
-         echo OPEN-$(pidof kscreenlocker_greet | wc -w)-$(pidof plasmashell | wc -w)",
-        "OPEN-0-1",
-        120,
-    )?;
+    // Any key brings up the field, for ten seconds. KDE drops a password that
+    // comes before its check has started, which these quick keys can manage:
+    // then it is typed again, as a person would.
+    let mut open = false;
+    for _ in 0..3 {
+        crate::send_key("shift")?;
+        std::thread::sleep(std::time::Duration::from_secs(6));
+        crate::send_keys(&["ctrl", "a"])?;
+        crate::type_usb(&format!("{PASSWORD}\n"))?;
+        let said = m.run(
+            "for i in $(seq 20); do pidof kscreenlocker_greet > /dev/null || break; sleep 1; done; \
+             echo OPEN-$(pidof kscreenlocker_greet | wc -w)-$(pidof plasmashell | wc -w)-SEEN-$((6*7))",
+            "SEEN-42",
+            60,
+        )?;
+        open = said.contains("OPEN-0-1");
+        if open {
+            break;
+        }
+    }
+    if !open {
+        return Err("the password does not open the locked screen".into());
+    }
+    windows(&mut m)?;
     m.run(
         &format!("echo '{PASSWORD}' | sudo -S segos-initramfs; echo MADE-$?"),
         "MADE-0",
@@ -669,6 +682,32 @@ fn sound(m: &mut Machine) -> Result<(), String> {
             60,
         )?;
     }
+    Ok(())
+}
+
+/// SegOS's own windows go on answering in Plasma: every digit typed into the
+/// calculator is another picture of it.
+fn windows(m: &mut Machine) -> Result<(), String> {
+    m.run(
+        "{ segcalc > /dev/null 2>&1 & }; sleep 10; echo CALC-$(pidof segcalc | wc -w)",
+        "CALC-1",
+        60,
+    )?;
+    for n in 1..=4 {
+        if n > 1 {
+            crate::send_key("7")?;
+        }
+        let shot = format!(
+            "sleep 3; timeout 60 spectacle -b -n -a -o /tmp/calc{n}.ppm 2>/dev/null; \
+             echo SHOT{n}-$(ls /tmp/calc{n}.ppm | wc -l)"
+        );
+        m.run(&shot, &format!("SHOT{n}-1"), 90)?;
+    }
+    m.run(
+        "pkill segcalc; echo DIGITS-$(md5sum /tmp/calc?.ppm | cut -c1-32 | sort -u | wc -l)",
+        "DIGITS-4",
+        30,
+    )?;
     Ok(())
 }
 

@@ -16,6 +16,7 @@
 mod apps;
 mod archive;
 mod battery;
+mod buffers;
 mod bus;
 mod calc;
 mod capture;

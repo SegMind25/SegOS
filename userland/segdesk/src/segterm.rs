@@ -5,6 +5,7 @@
 //!
 //!     segterm [-e COMMAND...]
 
+use crate::buffers::Buffers;
 use crate::clip::Clip;
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect, lerp};
@@ -13,7 +14,7 @@ use crate::term::{self, Term};
 use crate::wire::{Args, Event, messages};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::AsRawFd;
 use std::os::unix::fs::OpenOptionsExt;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
@@ -124,17 +125,9 @@ struct Ids {
     toplevel: u32,
     keyboard: u32,
     pointer: u32,
-    pool: u32,
-    buffer: u32,
     frame: u32,
     sync: u32,
     frames: u32,
-}
-
-struct Buffer {
-    map: sys::Map,
-    w: i32,
-    h: i32,
 }
 
 struct App {
@@ -153,9 +146,7 @@ struct App {
     h: i32,
     want: Option<(i32, i32)>,
     configured: bool,
-    buf: Option<Buffer>,
-    /// The desktop has not yet released the last buffer committed.
-    busy: bool,
+    bufs: Buffers,
     dirty: bool,
     focused: bool,
     mods: u32,
@@ -269,8 +260,7 @@ fn run(args: &[String]) -> io::Result<()> {
         h: rows as i32 * ch + 2 * PAD,
         want: None,
         configured: false,
-        buf: None,
-        busy: false,
+        bufs: Buffers::default(),
         dirty: true,
         focused: false,
         mods: 0,
@@ -515,8 +505,8 @@ impl App {
                     self.dirty = true;
                 }
             }
-        } else if obj == ids.buffer && op == 0 {
-            self.busy = false;
+        } else if op == 0 {
+            self.bufs.released(obj);
         }
     }
 
@@ -688,7 +678,7 @@ impl App {
                 let every = 1000 / self.repeat_rate.0.max(1) as u64;
                 self.repeat = Some((key, at + Duration::from_millis(every)));
             }
-            if self.dirty && self.configured && !self.busy && self.ids.frame == 0 {
+            if self.dirty && self.configured && self.ids.frame == 0 {
                 self.draw()?;
             }
         }
@@ -697,54 +687,21 @@ impl App {
         Ok(())
     }
 
-    /// A buffer of the window's size (a new one after a resize).
-    fn buffer(&mut self) -> io::Result<()> {
-        if self
-            .buf
-            .as_ref()
-            .is_some_and(|b| (b.w, b.h) == (self.w, self.h))
-        {
-            return Ok(());
-        }
-        if self.ids.buffer != 0 {
-            self.wl.send(Event::new(self.ids.buffer, 0));
-            self.wl.send(Event::new(self.ids.pool, 1));
-        }
-        let len = (self.w * self.h * 4) as usize;
-        let fd = memfd(len)?;
-        let map = sys::Map::new(fd, len, 0, true)?;
-        self.ids.pool = self.wl.id();
-        self.ids.buffer = self.wl.id();
-        let (pool, buffer, shm) = (self.ids.pool, self.ids.buffer, self.ids.shm);
-        self.wl.send(Event::new(shm, 0).u32(pool).i32(len as i32));
-        self.wl.flush(&[fd])?;
-        sys::close_fd(fd);
-        self.wl.send(
-            Event::new(pool, 0)
-                .u32(buffer)
-                .i32(0)
-                .i32(self.w)
-                .i32(self.h)
-                .i32(self.w * 4)
-                .u32(1), // XRGB8888
-        );
-        self.buf = Some(Buffer {
-            map,
-            w: self.w,
-            h: self.h,
-        });
-        Ok(())
-    }
-
     fn draw(&mut self) -> io::Result<()> {
-        self.buffer()?;
-        let mut b = self.buf.take().unwrap();
-        {
-            let mut c = Canvas::new(b.w, b.h, b.map.words_mut());
-            self.paint(&mut c);
-        }
-        self.buf = Some(b);
-        let (s, buffer) = (self.ids.surface, self.ids.buffer);
+        let mut bufs = std::mem::take(&mut self.bufs);
+        let buffer = match bufs.take(&mut self.wl, self.ids.shm, self.w, self.h) {
+            Ok(Some(b)) => {
+                self.paint(&mut Canvas::new(self.w, self.h, b.px()));
+                Some(b.id)
+            }
+            Ok(None) => None, // it draws when one comes back
+            Err(e) => return Err(e),
+        };
+        self.bufs = bufs;
+        let Some(buffer) = buffer else {
+            return Ok(());
+        };
+        let s = self.ids.surface;
         self.ids.frame = self.wl.id();
         let frame = self.ids.frame;
         self.wl.send(Event::new(s, 1).u32(buffer).i32(0).i32(0));
@@ -752,7 +709,6 @@ impl App {
             .send(Event::new(s, 2).i32(0).i32(0).i32(self.w).i32(self.h));
         self.wl.send(Event::new(s, 3).u32(frame));
         self.wl.send(Event::new(s, 6));
-        self.busy = true;
         self.dirty = false;
         Ok(())
     }
@@ -851,13 +807,6 @@ fn outline(c: &mut Canvas, r: Rect, color: u32) {
     c.fill(Rect::new(r.x, r.y + r.h - 1, r.w, 1), color);
     c.fill(Rect::new(r.x, r.y, 1, r.h), color);
     c.fill(Rect::new(r.x + r.w - 1, r.y, 1, r.h), color);
-}
-
-pub(crate) fn memfd(len: usize) -> io::Result<RawFd> {
-    let fd = sys::memfd_with(&[])?;
-    let f = unsafe { <File as std::os::fd::FromRawFd>::from_raw_fd(fd) };
-    f.set_len(len as u64)?;
-    Ok(std::os::fd::IntoRawFd::into_raw_fd(f))
 }
 
 /// The character a key types, if it types one.

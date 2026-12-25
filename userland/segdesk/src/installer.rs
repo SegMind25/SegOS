@@ -24,11 +24,12 @@
 //!                                    with the password in the
 //!                                    environment's SEGINSTALL_PASSWORD
 
+use crate::buffers::Buffers;
 use crate::disk::{self, ALIGN, Contents, SECTOR, Table};
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect};
 use crate::live::{self, Live};
-use crate::segterm::{Wl, key_char, memfd};
+use crate::segterm::{Wl, key_char};
 use crate::sys::{self, POLLIN, PollFd};
 use crate::wire::{Args, Event, messages};
 use std::fs::{File, OpenOptions};
@@ -602,8 +603,6 @@ struct Ids {
     toplevel: u32,
     keyboard: u32,
     pointer: u32,
-    pool: u32,
-    buffer: u32,
     frame: u32,
     sync: u32,
     frames: u32,
@@ -626,9 +625,8 @@ struct App {
     ids: Ids,
     font: Font,
     bold: Font,
-    map: Option<sys::Map>,
+    bufs: Buffers,
     configured: bool,
-    busy: bool,
     dirty: bool,
     done: bool,
     mods: u32,
@@ -716,9 +714,8 @@ fn run() -> io::Result<()> {
         ids: Ids::default(),
         font,
         bold,
-        map: None,
+        bufs: Buffers::default(),
         configured: false,
-        busy: false,
         dirty: true,
         done: false,
         mods: 0,
@@ -918,8 +915,8 @@ impl App {
                 }
                 _ => {}
             }
-        } else if obj == ids.buffer && op == 0 {
-            self.busy = false;
+        } else if op == 0 {
+            self.bufs.released(obj);
         }
     }
 
@@ -1125,55 +1122,34 @@ impl App {
                     self.page = FINISHED;
                 }
             }
-            if self.dirty && self.configured && !self.busy && self.ids.frame == 0 {
+            if self.dirty && self.configured && self.ids.frame == 0 {
                 self.draw()?;
             }
         }
         Ok(())
     }
 
-    fn buffer(&mut self) -> io::Result<()> {
-        if self.map.is_some() {
-            return Ok(());
-        }
-        let len = (W * H * 4) as usize;
-        let fd = memfd(len)?;
-        let map = sys::Map::new(fd, len, 0, true)?;
-        self.ids.pool = self.wl.id();
-        self.ids.buffer = self.wl.id();
-        let (pool, buffer, shm) = (self.ids.pool, self.ids.buffer, self.ids.shm);
-        self.wl.send(Event::new(shm, 0).u32(pool).i32(len as i32));
-        self.wl.flush(&[fd])?;
-        sys::close_fd(fd);
-        self.wl.send(
-            Event::new(pool, 0)
-                .u32(buffer)
-                .i32(0)
-                .i32(W)
-                .i32(H)
-                .i32(W * 4)
-                .u32(1),
-        );
-        self.map = Some(map);
-        Ok(())
-    }
-
     fn draw(&mut self) -> io::Result<()> {
-        self.buffer()?;
-        let mut map = self.map.take().unwrap();
-        {
-            let mut c = Canvas::new(W, H, map.words_mut());
-            self.paint(&mut c);
-        }
-        self.map = Some(map);
-        let (s, buffer) = (self.ids.surface, self.ids.buffer);
+        let mut bufs = std::mem::take(&mut self.bufs);
+        let buffer = match bufs.take(&mut self.wl, self.ids.shm, W, H) {
+            Ok(Some(b)) => {
+                self.paint(&mut Canvas::new(W, H, b.px()));
+                Some(b.id)
+            }
+            Ok(None) => None, // it draws when one comes back
+            Err(e) => return Err(e),
+        };
+        self.bufs = bufs;
+        let Some(buffer) = buffer else {
+            return Ok(());
+        };
+        let s = self.ids.surface;
         self.ids.frame = self.wl.id();
         let frame = self.ids.frame;
         self.wl.send(Event::new(s, 1).u32(buffer).i32(0).i32(0));
         self.wl.send(Event::new(s, 2).i32(0).i32(0).i32(W).i32(H));
         self.wl.send(Event::new(s, 3).u32(frame));
         self.wl.send(Event::new(s, 6));
-        self.busy = true;
         self.dirty = false;
         Ok(())
     }

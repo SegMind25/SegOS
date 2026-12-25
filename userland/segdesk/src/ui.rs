@@ -3,12 +3,13 @@
 //! theme. A program draws its whole window from its state each time; a
 //! widget drawn where the mouse was clicked says so when it is drawn.
 
+use crate::buffers::Buffers;
 use crate::clip::Clip;
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect, lerp, rgb, rgba};
 use crate::icons::{self, Icon};
 use crate::look;
-use crate::segterm::{Wl, key_bytes, key_char, keypad, memfd};
+use crate::segterm::{Wl, key_bytes, key_char, keypad};
 use crate::sys::{self, POLLIN, PollFd};
 use crate::theme::Theme;
 use crate::wire::{Args, Event, messages};
@@ -677,8 +678,6 @@ struct Ids {
     toplevel: u32,
     keyboard: u32,
     pointer: u32,
-    pool: u32,
-    buffer: u32,
     frame: u32,
     sync: u32,
     frames: u32,
@@ -694,8 +693,7 @@ struct Window<'a> {
     mods: u32,
     want: Option<(i32, i32)>,
     configured: bool,
-    buf: Option<(sys::Map, i32, i32)>,
-    busy: bool,
+    bufs: Buffers,
     dirty: bool,
     repeat: Option<(u32, Instant)>,
     repeat_rate: (i32, i32),
@@ -726,8 +724,7 @@ pub fn run(name: &str, args: &[String], w: i32, h: i32, app: &mut dyn App) {
             mods: 0,
             want: None,
             configured: false,
-            buf: None,
-            busy: false,
+            bufs: Buffers::default(),
             dirty: true,
             repeat: None,
             repeat_rate: (25, 400),
@@ -912,8 +909,8 @@ impl Window<'_> {
             self.keyboard(op, &mut a);
         } else if obj == ids.pointer {
             self.pointer(op, &mut a);
-        } else if obj == ids.buffer && op == 0 {
-            self.busy = false;
+        } else if op == 0 {
+            self.bufs.released(obj);
         }
     }
 
@@ -1039,7 +1036,7 @@ impl Window<'_> {
                 }
                 theme = (stamp, Instant::now());
             }
-            if self.dirty && self.configured && !self.busy && self.ids.frame == 0 {
+            if self.dirty && self.configured && self.ids.frame == 0 {
                 self.draw()?;
             }
         }
@@ -1056,36 +1053,18 @@ impl Window<'_> {
             self.wl.send(Event::new(id, 2).string(&self.shown_title));
         }
         let (w, h) = (self.ui.w, self.ui.h);
-        if self.buf.as_ref().is_none_or(|b| (b.1, b.2) != (w, h)) {
-            if self.ids.buffer != 0 {
-                self.wl.send(Event::new(self.ids.buffer, 0));
-                self.wl.send(Event::new(self.ids.pool, 1));
-            }
-            let len = (w * h * 4) as usize;
-            let fd = memfd(len)?;
-            let map = sys::Map::new(fd, len, 0, true)?;
-            self.ids.pool = self.wl.id();
-            self.ids.buffer = self.wl.id();
-            let ids = &self.ids;
-            self.wl
-                .send(Event::new(ids.shm, 0).u32(ids.pool).i32(len as i32));
-            self.wl.flush(&[fd])?;
-            sys::close_fd(fd);
-            let ev = Event::new(ids.pool, 0).u32(ids.buffer).i32(0);
-            self.wl.send(ev.i32(w).i32(h).i32(w * 4).u32(1));
-            self.buf = Some((map, w, h));
-        }
-        if let Some((map, ..)) = &mut self.buf {
-            map.words_mut()[..self.ui.px.len()].copy_from_slice(&self.ui.px);
-        }
+        let Some(b) = self.bufs.take(&mut self.wl, self.ids.shm, w, h)? else {
+            return Ok(()); // it draws when one comes back
+        };
+        b.px()[..self.ui.px.len()].copy_from_slice(&self.ui.px);
+        let buffer = b.id;
         self.ids.frame = self.wl.id();
         let ids = &self.ids;
         let s = ids.surface;
-        self.wl.send(Event::new(s, 1).u32(ids.buffer).i32(0).i32(0));
+        self.wl.send(Event::new(s, 1).u32(buffer).i32(0).i32(0));
         self.wl.send(Event::new(s, 2).i32(0).i32(0).i32(w).i32(h));
         self.wl.send(Event::new(s, 3).u32(ids.frame));
         self.wl.send(Event::new(s, 6));
-        self.busy = true;
         self.dirty = false;
         Ok(())
     }

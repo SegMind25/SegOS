@@ -47,6 +47,8 @@ disk.
 - COSMIC, a whole desktop written in Rust, in *SegOS Settings*, Desktops.
 - SegOS's own programs in Rust (files, text editor, image viewer, calculator,
   archives, system monitor, terminal) are in the menu beside KDE's.
+- SegOS's own programs, and the installer, no longer stand still in Plasma
+  after their first picture.
 - *SegOS Settings* has gaming mode, swap, hardware and other desktops.
 
 ### New in 0.2.5
