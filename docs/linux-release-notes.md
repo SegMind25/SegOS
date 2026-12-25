@@ -36,6 +36,8 @@ disk.
   60 Hz), without tearing.
 - Games at a lower resolution than the screen cost less to show, and Intel's
   cards may draw in the way that is fastest for them.
+- An older SegOS that is updated gets the programs for games that newer
+  discs have (`vulkaninfo`, gamescope and what Steam's messages need).
 
 ### New in 0.2.2
 
