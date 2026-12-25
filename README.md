@@ -1,8 +1,8 @@
 # SegOS
 
 <picture>
-  <source media="(prefers-color-scheme: dark)" srcset="docs/images/banner-dark.png">
-  <img src="docs/images/banner-light.png" alt="SegOS: one light Linux, made to play, talk and work. KDE Plasma in its pixel-art look.">
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/plasma-dark.png">
+  <img src="docs/images/plasma-light.png" alt="SegOS: one light Linux, made to play, talk and work. KDE Plasma in its pixel-art look.">
 </picture>
 
 A light Linux system with **KDE Plasma** in its own pixel-art look and
