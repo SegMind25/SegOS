@@ -138,6 +138,8 @@ const PACKAGES: &[&str] = &[
 ];
 
 /// What our package needs, so that systems that are updated get it too.
+/// (Nothing that needs a kernel: on the disc ours comes before linux-zen, and
+/// pacman would choose another one.)
 const NEEDS: &[&str] = &[
     "chrony-dinit",
     "curl",
@@ -149,7 +151,6 @@ const NEEDS: &[&str] = &[
     "libarchive",
     "librsvg",
     "networkmanager-dinit",
-    "ntsync-autoload",
     "openssl",
     "pacman-contrib",
     "pciutils",
