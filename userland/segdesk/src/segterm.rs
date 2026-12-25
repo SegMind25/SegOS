@@ -458,6 +458,7 @@ impl App {
                 4 => {
                     let (_serial, dep, latched, locked) = (a.u32(), a.u32(), a.u32(), a.u32());
                     self.mods = dep | latched | locked;
+                    crate::layout::set_group(a.u32());
                 }
                 5 => {
                     let (rate, delay) = (a.i32(), a.i32());

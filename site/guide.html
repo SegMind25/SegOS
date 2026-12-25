@@ -124,6 +124,7 @@
             <div><dt><kbd>Super</kbd> + <kbd>T</kbd></dt><dd>Terminal</dd></div>
             <div><dt><kbd>Super</kbd> + <kbd>E</kbd></dt><dd>Files</dd></div>
             <div><dt><kbd>Super</kbd> + <kbd>L</kbd></dt><dd>Lock the screen</dd></div>
+            <div><dt><kbd>Super</kbd> + <kbd>M</kbd></dt><dd>Minimize the window, also a full-screen game</dd></div>
             <div><dt><kbd>Super</kbd> + <kbd>D</kbd></dt><dd>Show the desktop</dd></div>
             <div><dt><kbd>Super</kbd> + <kbd>V</kbd></dt><dd>What was copied before</dd></div>
             <div><dt><kbd>Super</kbd> + <kbd>Space</kbd></dt><dd>Next keyboard layout</dd></div>
@@ -182,7 +183,7 @@
         </section>
         <section id="desktops">
           <h2>Use another desktop</h2>
-          <p>Settings, <strong>Desktops</strong> adds KDE Plasma, Xfce, LXQt, GNOME or Sway. Log out, and choose it with the button at the bottom left of the login screen. SegOS&rsquo;s own stays and is always there to go back to.</p>
+          <p>Settings, <strong>Desktops</strong> adds Hyprland, niri, KDE Plasma, Xfce, LXQt, GNOME or Sway. Log out, and choose it with the button at the bottom left of the login screen. SegOS&rsquo;s own stays and is always there to go back to.</p>
           <p class="notice">This is new and has not been tried with all of them on real PCs yet.</p>
         </section>
         <section id="update">
@@ -199,7 +200,7 @@
         </section>
         <section id="upgrade">
           <h2>Upgrade to a new SegOS</h2>
-          <p>Does <em>Update</em> say &ldquo;there is nothing to do&rdquo; although a new SegOS is out? Versions <strong>0.1.0</strong> to <strong>0.2.3</strong> cannot fetch SegOS itself. Bring it up to date by hand: no USB stick is needed, and your files and programs stay. Make a backup of what matters first, and have your SegOS stick at hand.</p>
+          <p>Does <em>Update</em> say &ldquo;there is nothing to do&rdquo; although a new SegOS is out? Versions <strong>0.1.0</strong> to <strong>0.2.4</strong> cannot fetch SegOS itself. Bring it up to date by hand: no USB stick is needed, and your files and programs stay. Make a backup of what matters first, and have your SegOS stick at hand.</p>
           <figure class="cmd">
             <figcaption>1. See which version you have</figcaption>
             <pre><code>pacman -Q segos-linux</code></pre>
@@ -211,14 +212,14 @@
           <figure class="cmd">
             <figcaption>3. Download the new version and check it</figcaption>
             <pre><code>cd ~
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.4</span>/segos-linux-<span data-version>0.2.4</span>-1-x86_64.pkg.tar.zst
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.4</span>/SHA256SUMS
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.5</span>/segos-linux-<span data-version>0.2.5</span>-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.5</span>/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS</code></pre>
           </figure>
           <p>The last line has to end in <strong>OK</strong>. If it does not, stop there and download again.</p>
           <figure class="cmd">
             <figcaption>4. Install it</figcaption>
-            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.2.4</span>-1-x86_64.pkg.tar.zst</code></pre>
+            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.2.5</span>-1-x86_64.pkg.tar.zst</code></pre>
           </figure>
           <figure class="cmd">
             <figcaption>5. Only from 0.1.0: the launcher&rsquo;s new list of programs</figcaption>

@@ -3,6 +3,7 @@
 //! server read the tables here (made from xkeyboard-config's).
 
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 pub struct Layout {
@@ -202,23 +203,55 @@ pub fn typed(code: u32, mods: u32) -> Option<char> {
     other.pop()
 }
 
-/// Takes the layout from the keymap a program was sent, and closes it.
+/// The layouts of the keymap that a program was sent, a group each.
+static GROUPS: Mutex<Vec<usize>> = Mutex::new(Vec::new());
+
+/// Takes the layouts from the keymap a program was sent, and closes it.
 pub fn from_keymap(fd: i32) {
     use std::io::{Read, Seek};
     use std::os::fd::FromRawFd;
     // SAFETY: just received, nobody else's.
     let mut f = unsafe { std::fs::File::from_raw_fd(fd) };
-    let mut text = String::new();
+    let mut text = Vec::new();
     // (Its place in the file is shared with all that were sent it.)
     let _ = f.rewind();
-    let _ = f.take(4096).read_to_string(&mut text);
-    let name = |s: &str| {
-        let mut parts = s.split_once("\"pc+")?.1.split(['+', '"']);
-        let first = parts.next()?;
-        let second = parts.next().and_then(|p| p.strip_suffix(":2"));
-        index(second.unwrap_or(first))
-    };
-    set(name(&text).unwrap_or(0));
+    // Other desktops write all of it out: the names come late.
+    let _ = f.take(1 << 20).read_to_end(&mut text);
+    let all = groups(&String::from_utf8_lossy(&text));
+    // SegOS's own has the one in use last; others say which it is.
+    set(all.last().copied().unwrap_or(0));
+    if let Ok(mut g) = GROUPS.lock() {
+        *g = all;
+    }
+}
+
+/// The desktop says which group of the keymap is in use.
+pub fn set_group(n: u32) {
+    if let Ok(g) = GROUPS.lock()
+        && let Some(&i) = g.get(n as usize)
+    {
+        set(i);
+    }
+}
+
+/// The layouts that a keymap's symbols are named after: "pc+fr+us:2+inet..."
+/// or, as libxkbcommon writes it, "pc_fr_us_2_inet...". American for those
+/// that SegOS does not have.
+fn groups(keymap: &str) -> Vec<usize> {
+    let at = keymap.find("xkb_symbols").unwrap_or(0);
+    let names = keymap[at..].split('"').nth(1).unwrap_or("");
+    let mut out = Vec::new();
+    for part in names.split(['+', '_', ':']).skip(1) {
+        // (A group's number, after its name.)
+        if part.parse::<u32>().is_ok() {
+            continue;
+        }
+        if part.starts_with("inet") {
+            break;
+        }
+        out.push(index(part.split('(').next().unwrap_or("")).unwrap_or(0));
+    }
+    out
 }
 
 fn own() -> Option<PathBuf> {
@@ -280,5 +313,21 @@ mod tests {
         assert!(l("ara").foreign() && !l("es").foreign());
         assert!(l("ara").keymap().contains("pc+us+ara:2+"));
         assert_eq!(l("fr").group(), 0);
+    }
+
+    #[test]
+    fn layouts_of_other_desktops() {
+        let id = |k: &str| -> Vec<&str> { groups(k).iter().map(|&i| ALL[i].id).collect() };
+        for l in &ALL {
+            assert_eq!(id(&l.keymap()).last(), Some(&l.id));
+        }
+        let long = "x".repeat(9000);
+        let k =
+            |s: &str| format!("xkb_keycodes \"(unnamed)\" {{ {long} }};\nxkb_symbols \"{s}\" {{");
+        assert_eq!(id(&k("pc+fr+us:2+inet(evdev)")), ["fr", "us"]);
+        assert_eq!(id(&k("pc_fr_ara_2_inet(evdev)")), ["fr", "ara"]);
+        assert_eq!(id(&k("pc_us(intl)_inet(evdev)")), ["us"]);
+        assert_eq!(id(&k("pc_ru_de_2_inet(evdev)")), ["us", "de"]);
+        assert!(groups("").is_empty());
     }
 }

@@ -20,13 +20,22 @@ disk.
   disk, or takes a whole disk and erases it.
 - Tested in virtual machines, **on few real PCs**: try it from the USB
   stick first, and make a backup before you install it.
-- Other desktops (Plasma, Xfce, LXQt, GNOME, Sway) can be added in Settings.
+- Other desktops (Hyprland, niri, Plasma, Xfce, LXQt, GNOME, Sway) can be added in Settings.
   That is new and was not tried on real PCs yet.
 - X11 programs, Steam and most games among them, run on **Xwayland**, as on
   other Linux systems. *Steam (full screen)* on the login screen starts games
   as on a Steam Deck. Not every game runs on Linux:
   [protondb.com](https://www.protondb.com) and
   [areweanticheatyet.com](https://areweanticheatyet.com) tell which.
+
+### New in 0.2.5
+
+- Hyprland, and niri (written in Rust), in Settings, Desktops: with a bar, a
+  menu, sound and the keyboard layouts you chose, ready to use.
+- Every window can be minimized: those of a fixed size, those of programs
+  with title bars of their own (Firefox, Steam), and full-screen games with
+  Super+M. Alt+Tab brings the last one back.
+- SegOS's own programs type with the right keyboard layout in other desktops.
 
 ### New in 0.2.4
 
@@ -90,14 +99,14 @@ disk.
 
 ### From an older one
 
-0.1.0 to 0.2.3 update Artix's packages only. Once, by hand (the checksum is that in
+0.1.0 to 0.2.4 update Artix's packages only. Once, by hand (the checksum is that in
 this release's `SHA256SUMS`):
 
 ```bash
 sudo pacman -Syu
-curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.4/segos-linux-0.2.4-1-x86_64.pkg.tar.zst
-sha256sum segos-linux-0.2.4-1-x86_64.pkg.tar.zst
-sudo pacman -U ./segos-linux-0.2.4-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.5/segos-linux-0.2.5-1-x86_64.pkg.tar.zst
+sha256sum segos-linux-0.2.5-1-x86_64.pkg.tar.zst
+sudo pacman -U ./segos-linux-0.2.5-1-x86_64.pkg.tar.zst
 sudo mv /etc/segdesk/apps.pacnew /etc/segdesk/apps
 ```
 

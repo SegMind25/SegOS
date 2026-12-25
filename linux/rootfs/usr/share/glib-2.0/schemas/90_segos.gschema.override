@@ -1,0 +1,3 @@
+# Title bars that programs draw themselves have all three buttons.
+[org.gnome.desktop.wm.preferences]
+button-layout=':minimize,maximize,close'

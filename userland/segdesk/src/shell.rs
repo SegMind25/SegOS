@@ -313,9 +313,9 @@ impl Desk {
         let bar = Rect::new(win.x, win.y - TITLE, g.w, TITLE);
         let b = |n: i32| Rect::new(bar.x + bar.w - 30 * n - 4, bar.y + 4, 26, TITLE - 8);
         if self.fixed(win.key) {
-            // Only to be closed.
+            // Not to be made larger.
             let none = Rect::new(bar.x, bar.y, 0, 0);
-            return Some((bar, b(1), none, none));
+            return Some((bar, b(1), none, b(2)));
         }
         Some((bar, b(1), b(2), b(3)))
     }
@@ -780,6 +780,35 @@ impl Desk {
                 self.focus_window(next);
             }
             self.dirty = true;
+        }
+    }
+
+    /// Minimizes the window in front if it is an X11 program's whose own
+    /// button for that was clicked. Others stay: games ask for it, too, when
+    /// they only lose the keyboard.
+    pub fn iconify(&mut self) {
+        let Some(l) = self.x11.as_mut().and_then(|x| x.iconify.as_mut()) else {
+            return;
+        };
+        let classes = match l.read() {
+            Ok(classes) => classes,
+            Err(e) => {
+                eprintln!("segdesk: X11 programs' minimize buttons: {e}");
+                if let Some(x) = &mut self.x11 {
+                    x.iconify = None;
+                }
+                return;
+            }
+        };
+        if self.lock.is_some() || self.menu_open {
+            return;
+        }
+        for class in classes {
+            if let Some(k) = self.focus
+                && self.surface(k).is_some_and(|s| s.app_id == class)
+            {
+                self.minimize(k);
+            }
         }
     }
 
@@ -1480,8 +1509,14 @@ impl Desk {
                 return;
             }
             if code == key::TAB && m.alt {
-                if self.wins.len() > 1 {
-                    let k = self.wins[0].key;
+                // The one that waited longest; with none in front, the last
+                // that was put away.
+                let next = match self.focus {
+                    Some(_) if self.wins.len() > 1 => self.wins.first(),
+                    Some(_) => None,
+                    None => self.wins.last(),
+                };
+                if let Some(k) = next.map(|w| w.key) {
                     self.focus_window(Some(k));
                 }
                 return;
@@ -1491,6 +1526,10 @@ impl Desk {
                     (key::LEFT | key::RIGHT | key::UP | key::DOWN, Some(k)) => {
                         let from = self.win_index(k).and_then(|i| self.wins[i].snap);
                         self.snap(k, Snap::go(from, code));
+                        true
+                    }
+                    (key::M, Some(k)) => {
+                        self.minimize(k);
                         true
                     }
                     (key::D, _) => {

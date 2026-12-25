@@ -33,6 +33,7 @@ mod gfx;
 mod greeter;
 mod hardware;
 mod held;
+mod iconify;
 mod icons;
 mod image;
 mod input;
@@ -396,7 +397,18 @@ fn serve(
             events: POLLIN,
             revents: 0,
         });
+        let iconify = fds.len();
+        fds.push(PollFd {
+            fd: (d.x11.as_ref())
+                .and_then(|x| x.iconify.as_ref())
+                .map_or(-1, |l| l.fd()),
+            events: POLLIN,
+            revents: 0,
+        });
         sys::wait(&mut fds, timeout)?;
+        if fds[iconify].revents != 0 {
+            d.iconify();
+        }
         if screen.flipping().is_some() && screen.flipped(fds[flip].revents & POLLIN != 0) {
             d.screen_changed();
         }

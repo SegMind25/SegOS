@@ -1,0 +1,31 @@
+// The bar of Hyprland and niri. Your own: ~/.config/waybar.
+{
+    "layer": "top",
+    "position": "bottom",
+    "height": 34,
+    // (Only the running desktop's own workspaces show.)
+    "modules-left": ["custom/menu", "hyprland/workspaces", "niri/workspaces", "wlr/taskbar"],
+    "modules-right": ["tray", "pulseaudio", "network", "battery", "clock", "custom/leave"],
+    "custom/menu": { "format": "SegOS", "on-click": "fuzzel", "tooltip": false },
+    "wlr/taskbar": {
+        "format": "{icon} {title:.20}",
+        "icon-size": 18,
+        "on-click": "activate",
+        "on-click-middle": "close"
+    },
+    "tray": { "icon-size": 18, "spacing": 8 },
+    "pulseaudio": {
+        "format": "Vol {volume}%",
+        "format-muted": "Muted",
+        "on-click": "wpctl set-mute @DEFAULT_AUDIO_SINK@ toggle"
+    },
+    "network": {
+        "format-wifi": "{essid}",
+        "format-ethernet": "Wired",
+        "format-disconnected": "No network",
+        "on-click": "segterm -e nmtui"
+    },
+    "battery": { "format": "Bat {capacity}%", "format-charging": "Bat {capacity}% +" },
+    "clock": { "format": "{:%H:%M  %a %d %b}" },
+    "custom/leave": { "format": "Log out", "on-click": "/usr/lib/segos/leave", "tooltip": false }
+}

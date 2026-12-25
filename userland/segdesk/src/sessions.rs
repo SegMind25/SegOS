@@ -31,7 +31,19 @@ pub struct Offer {
     pub file: &'static str,
 }
 
-pub const OFFERS: [Offer; 5] = [
+pub const OFFERS: [Offer; 7] = [
+    Offer {
+        id: "hyprland",
+        name: "Hyprland",
+        text: "Windows in tiles, with smooth movement. About 500 MB.",
+        file: "hyprland",
+    },
+    Offer {
+        id: "niri",
+        name: "niri",
+        text: "Tiles in a row that scrolls, written in Rust. About 400 MB.",
+        file: "niri",
+    },
     Offer {
         id: "plasma",
         name: "KDE Plasma",
@@ -143,11 +155,15 @@ impl Session {
     /// The shell's command that starts it, in a login shell of the user.
     pub fn command(&self) -> String {
         const LOG: &str = "> \"$XDG_RUNTIME_DIR/desktop.log\" 2>&1";
+        const LAYOUTS: &str = "/usr/lib/segos/layouts";
         let quoted = self.exec.replace('\'', "'\\''");
         match (self.id.as_str(), self.x11) {
             (OWN, _) => "exec /usr/bin/segdesk > \"$XDG_RUNTIME_DIR/segdesk.log\" 2>&1".to_string(),
             (_, false) => {
-                format!("exec dbus-run-session -- /bin/sh -c 'exec {quoted}' {LOG}")
+                format!(
+                    "exec dbus-run-session -- /bin/sh -c \
+                     '[ ! -r {LAYOUTS} ] || . {LAYOUTS}; exec {quoted}' {LOG}"
+                )
             }
             // (startx takes the bus along itself.)
             (_, true) => format!(

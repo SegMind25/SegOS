@@ -448,6 +448,12 @@ fn with_dark(was: &str, dark: bool) -> String {
         Some(i) => out.insert(i + 1, &line),
         None => out.extend(["[Settings]", &line]),
     }
+    // Title bars that programs draw themselves have all three buttons, unless
+    // the user has them otherwise.
+    const BUTTONS: &str = "gtk-decoration-layout";
+    if !out.iter().any(|l| l.trim_start().starts_with(BUTTONS)) {
+        out.push("gtk-decoration-layout=:minimize,maximize,close");
+    }
     out.join("\n") + "\n"
 }
 
@@ -873,5 +879,8 @@ mod tests {
         assert!(now.contains("dark-theme=1") && !now.contains("dark-theme=0"));
         assert_eq!(with_dark(&now, true), now);
         assert!(with_dark("", false).starts_with("[Settings]\n"));
+        assert!(now.contains("gtk-decoration-layout=:minimize,maximize,close\n"));
+        let own = "[Settings]\ngtk-decoration-layout=close:\n";
+        assert!(!with_dark(own, true).contains("minimize"));
     }
 }

@@ -1,0 +1,12 @@
+# Read before another desktop starts: the keyboard layouts that were chosen
+# in SegOS's settings, for all that take them from here (Hyprland, niri, Sway).
+for f in "$HOME/.config/segdesk/keyboard" /etc/segdesk/keyboard; do
+	[ -s "$f" ] || continue
+	XKB_DEFAULT_LAYOUT=$(tr -cs 'a-z\n' , < "$f" | sed -n '1s/,*$//p')
+	[ -n "$XKB_DEFAULT_LAYOUT" ] || continue
+	export XKB_DEFAULT_LAYOUT
+	case $XKB_DEFAULT_LAYOUT in
+	*,*) export XKB_DEFAULT_OPTIONS=grp:win_space_toggle ;;
+	esac
+	break
+done

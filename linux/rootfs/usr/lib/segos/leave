@@ -1,0 +1,7 @@
+#!/bin/sh
+# Ends Hyprland or niri: back to the login screen, where the next is chosen.
+if [ -n "$NIRI_SOCKET" ]; then
+	niri msg action quit
+elif [ -n "$HYPRLAND_INSTANCE_SIGNATURE" ]; then
+	hyprctl dispatch 'hl.dsp.exit()'
+fi

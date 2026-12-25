@@ -8,18 +8,30 @@ wait_a_moment() {
 	read -r _
 }
 usage() {
-	echo "usage: segos-desktop [--remove] plasma | xfce | lxqt | gnome | sway" >&2
+	echo "usage: segos-desktop [--remove] plasma | xfce | lxqt | gnome | sway |
+		hyprland | niri" >&2
 	exit 2
 }
 remove=
 [ "$1" = --remove ] && remove=1 && shift
 x11="xorg-server xorg-xinit xf86-input-libinput"
+tiles="kitty fuzzel waybar mako swaybg swaylock grim brightnessctl playerctl xorg-xwayland"
+# (What Hyprland and niri share stays while the other one is here.)
+if [ -n "$remove" ]; then
+	case "$1" in
+	hyprland) pacman -Q niri > /dev/null 2>&1 && tiles= ;;
+	niri) pacman -Q hyprland > /dev/null 2>&1 && tiles= ;;
+	esac
+fi
 case "$1" in
 plasma) list="plasma-desktop plasma-workspace plasma-nm plasma-pa powerdevil bluedevil kscreen konsole dolphin xorg-xwayland" ;;
 xfce) list="xfce4 network-manager-applet $x11" ;;
 lxqt) list="lxqt breeze-icons network-manager-applet $x11" ;;
 gnome) list="gnome-shell gnome-session gnome-control-center gnome-console nautilus xorg-xwayland" ;;
 sway) list="sway swaybg foot fuzzel xorg-xwayland" ;;
+# (Hyprland's own launcher does not fit Artix's packages at times.)
+hyprland) list="hyprland xdg-desktop-portal-hyprland $tiles" ;;
+niri) list="niri $tiles" ;;
 *) usage ;;
 esac
 trap wait_a_moment EXIT

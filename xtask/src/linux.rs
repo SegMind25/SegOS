@@ -521,6 +521,19 @@ pub fn test(iso: &Path) -> Result<(), String> {
         "CHECK-4",
         240,
     )?;
+    // Title bars that programs draw have all their buttons, and what Hyprland
+    // and niri start with is here.
+    m.run(
+        "gsettings get org.gnome.desktop.wm.preferences button-layout",
+        "minimize,maximize,close",
+        30,
+    )?;
+    m.run(
+        "echo OTHERS-$(ls /etc/xdg/hypr/hyprland.lua /etc/niri/config.kdl /etc/segdesk/waybar.* \
+         /usr/lib/segos/around /usr/lib/segos/leave /usr/lib/segos/layouts | wc -l)",
+        "OTHERS-7",
+        30,
+    )?;
     // What sharing the screen needs.
     m.run(
         "ls /usr/bin/segshare /usr/lib/xdg-desktop-portal-wlr \

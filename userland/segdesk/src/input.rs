@@ -351,6 +351,7 @@ pub mod key {
     pub const LEFTCTRL: u16 = 29;
     pub const L: u16 = 38;
     pub const D: u16 = 32;
+    pub const M: u16 = 50;
     pub const E: u16 = 18;
     pub const T: u16 = 20;
     pub const S: u16 = 31;

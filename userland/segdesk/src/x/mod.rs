@@ -340,6 +340,8 @@ pub struct Door {
     /// When the server was started, and how often it ended at once.
     since: Instant,
     ended: u32,
+    /// Hears when a program's own minimize button is clicked.
+    pub iconify: Option<crate::iconify::Listener>,
 }
 
 impl Door {
@@ -357,6 +359,7 @@ impl Door {
                             && std::env::var_os("SEGDESK_SEGX").is_none(),
                         since: Instant::now(),
                         ended: 0,
+                        iconify: None,
                     });
                 }
                 Err(e) => last = e,
@@ -400,12 +403,23 @@ impl Door {
             sys::set_cloexec(l.as_raw_fd(), true)?;
         }
         self.server = Some(child?);
+        // (The connection waits until the server takes it.)
+        self.iconify = match self.real {
+            true => crate::iconify::Listener::connect(&self.display)
+                .inspect_err(|e| eprintln!("segdesk: X11 programs' minimize buttons: {e}"))
+                .ok(),
+            false => None,
+        };
         Ok(())
     }
 
     pub fn reap(&mut self) {
         let gone = |s: &mut std::process::Child| !matches!(s.try_wait(), Ok(None));
-        if self.server.take_if(gone).is_none() || !self.real {
+        if self.server.take_if(gone).is_none() {
+            return;
+        }
+        self.iconify = None;
+        if !self.real {
             return;
         }
         // Twice at once: it does not work here, and segx may.
