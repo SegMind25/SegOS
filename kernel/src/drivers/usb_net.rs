@@ -696,4 +696,44 @@ pub fn both_protocols() {
         assert!(waited < 30_000_000_000, "a card has no address");
         crate::time::sleep_ms(50);
     }
+    no_card_twice();
+}
+
+/// Cards that several controllers' threads find at the same time get one
+/// interface each.
+fn no_card_twice() {
+    use core::sync::atomic::AtomicUsize;
+    static LEFT: AtomicUsize = AtomicUsize::new(0);
+    let count = || iface::all().len();
+    let before = count();
+    for _ in 0..4 {
+        let new: Vec<Arc<UsbNet>> = (0..6)
+            .map(|n| {
+                Arc::new(UsbNet {
+                    mac: [2, 0, 0, 0, 0, n],
+                    protocol: Protocol::Ecm,
+                    tx: SpinLock::new(VecDeque::new()),
+                    rx: SpinLock::new(VecDeque::new()),
+                    gone: AtomicBool::new(false),
+                })
+            })
+            .collect();
+        CARDS.lock().extend(new.iter().map(|c| (c.clone(), None)));
+        LEFT.store(4, Ordering::SeqCst);
+        for _ in 0..4 {
+            crate::task::spawn(|| {
+                xhci::settle();
+                LEFT.fetch_sub(1, Ordering::SeqCst);
+            });
+        }
+        while LEFT.load(Ordering::SeqCst) > 0 {
+            crate::time::sleep_ms(1);
+        }
+        assert_eq!(count(), before + new.len(), "a card was added twice");
+        for c in &new {
+            c.gone.store(true, Ordering::Relaxed);
+        }
+        xhci::settle();
+        assert_eq!(count(), before);
+    }
 }

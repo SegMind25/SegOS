@@ -1490,7 +1490,11 @@ fn poll(x: Arc<Mutex<Xhci>>) {
 }
 
 /// What was found or lost, once the controller is free for others.
-fn settle() {
+pub(super) fn settle() {
+    // One at a time: each controller has a thread that gets here, and two at
+    // once would both give the network stack the same new card.
+    static SETTLING: Mutex<()> = Mutex::new(());
+    let _one = SETTLING.lock();
     super::usb_storage::settle();
     usb_net::settle();
 }
