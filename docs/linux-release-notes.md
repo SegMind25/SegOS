@@ -28,6 +28,15 @@ disk.
   [protondb.com](https://www.protondb.com) and
   [areweanticheatyet.com](https://areweanticheatyet.com) tell which.
 
+### New in 0.2.3
+
+- Games run smoother: the pictures of a full-screen game go straight to the
+  screen. Before, each was copied several times on its way.
+- The desktop draws in step with the screen, at its own rate (also above
+  60 Hz), without tearing.
+- Games at a lower resolution than the screen cost less to show, and Intel's
+  cards may draw in the way that is fastest for them.
+
 ### New in 0.2.2
 
 - The screen, or one window, can be shared: in calls in the browser, Discord
@@ -66,14 +75,14 @@ disk.
 
 ### From an older one
 
-0.1.0, 0.2.0 and 0.2.1 update Artix's packages only. Once, by hand (the checksum is that in
+0.1.0 to 0.2.2 update Artix's packages only. Once, by hand (the checksum is that in
 this release's `SHA256SUMS`):
 
 ```bash
 sudo pacman -Syu
-curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.2/segos-linux-0.2.2-1-x86_64.pkg.tar.zst
-sha256sum segos-linux-0.2.2-1-x86_64.pkg.tar.zst
-sudo pacman -U ./segos-linux-0.2.2-1-x86_64.pkg.tar.zst
+curl -LO https://github.com/SegMind25/SegOS/releases/download/linux-v0.2.3/segos-linux-0.2.3-1-x86_64.pkg.tar.zst
+sha256sum segos-linux-0.2.3-1-x86_64.pkg.tar.zst
+sudo pacman -U ./segos-linux-0.2.3-1-x86_64.pkg.tar.zst
 sudo mv /etc/segdesk/apps.pacnew /etc/segdesk/apps
 ```
 

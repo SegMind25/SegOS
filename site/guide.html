@@ -108,6 +108,7 @@
             <li><strong>Sound, light, Wi-Fi, Bluetooth, notifications:</strong> click the clock. The microphone is there too. The wheel over the clock changes the volume.</li>
             <li><strong>Sharing the screen:</strong> choose it in the call; SegOS asks what may be seen. The red camera on the bar shows while somebody looks.</li>
             <li><strong>Discord:</strong> <code>segos-get discord</code> in the terminal.</li>
+            <li><strong>Smooth games:</strong> play in full screen, not in a window: only then the pictures go straight to the screen.</li>
             <li><strong>Swap:</strong> 8 GB, made by itself. Settings, Memory changes how much.</li>
             <li><strong>Snap a window:</strong> drag it to an edge for a half, to a corner for a quarter, to the top for all of the screen.</li>
             <li><strong>Light and dark:</strong> the sun in the launcher, or behind the clock.</li>
@@ -197,7 +198,7 @@
         </section>
         <section id="upgrade">
           <h2>Upgrade to a new SegOS</h2>
-          <p>Does <em>Update</em> say &ldquo;there is nothing to do&rdquo; although a new SegOS is out? Versions <strong>0.1.0</strong> to <strong>0.2.1</strong> cannot fetch SegOS itself. Bring it up to date by hand: no USB stick is needed, and your files and programs stay. Make a backup of what matters first, and have your SegOS stick at hand.</p>
+          <p>Does <em>Update</em> say &ldquo;there is nothing to do&rdquo; although a new SegOS is out? Versions <strong>0.1.0</strong> to <strong>0.2.2</strong> cannot fetch SegOS itself. Bring it up to date by hand: no USB stick is needed, and your files and programs stay. Make a backup of what matters first, and have your SegOS stick at hand.</p>
           <figure class="cmd">
             <figcaption>1. See which version you have</figcaption>
             <pre><code>pacman -Q segos-linux</code></pre>
@@ -209,14 +210,14 @@
           <figure class="cmd">
             <figcaption>3. Download the new version and check it</figcaption>
             <pre><code>cd ~
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.2</span>/segos-linux-<span data-version>0.2.2</span>-1-x86_64.pkg.tar.zst
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.2</span>/SHA256SUMS
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.3</span>/segos-linux-<span data-version>0.2.3</span>-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.2.3</span>/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS</code></pre>
           </figure>
           <p>The last line has to end in <strong>OK</strong>. If it does not, stop there and download again.</p>
           <figure class="cmd">
             <figcaption>4. Install it</figcaption>
-            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.2.2</span>-1-x86_64.pkg.tar.zst</code></pre>
+            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.2.3</span>-1-x86_64.pkg.tar.zst</code></pre>
           </figure>
           <figure class="cmd">
             <figcaption>5. Only from 0.1.0: the launcher&rsquo;s new list of programs</figcaption>
