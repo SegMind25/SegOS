@@ -31,7 +31,7 @@ disk.
 
 ### New in 0.4.0
 
-- **SegOS Light, a second desktop that takes about half the memory.** KDE's
+- **SegOS Light, a second desktop that takes about 200 MB less memory.** KDE's
   windows, games and settings as before, with a taskbar of our own in Rust in
   place of Plasma's: menu with search, pinned programs, tray, quick settings,
   calendar, notifications, screenshots. Choose it on the login screen, bottom

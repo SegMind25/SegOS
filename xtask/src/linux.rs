@@ -438,11 +438,13 @@ Boot this disc (or a USB stick it was written to with dd) on a UEFI PC.\r\n\
 EFI.IMG   the EFI system partition (FAT): boot loader, Linux, drivers\r\n\
 ROOT.IMG  the system (squashfs)\r\n";
 
+/// The test's password, and the one that it changes it to.
+const PASSWORD: &str = "correct horse";
+const NEW: &str = "battery staple 9";
+
 /// The disc in QEMU: it starts, SegOS's desktop runs on it, it installs on
 /// an empty disk, and that starts on its own.
 pub fn test(iso: &Path) -> Result<(), String> {
-    const PASSWORD: &str = "correct horse";
-    const NEW: &str = "battery staple 9";
     let disk = root().join("target/linux/disk.img");
     let _ = std::fs::remove_file(&disk);
     std::fs::File::create(&disk)
@@ -631,7 +633,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
     // Another password, in the way of all Linuxes: it opens the desktop and
     // the accounts that were saved with the old one. And the light desktop.
     accounts(&mut m, true)?;
-    let whole = memory(&mut m)?;
+    let whole = memory(&mut m, PASSWORD)?;
     m.run(
         &format!("printf '{PASSWORD}\\n{NEW}\\n{NEW}\\n' | passwd; echo PASSWD-$?"),
         "PASSWD-0",
@@ -684,12 +686,15 @@ fn accounts(m: &mut Machine, new: bool) -> Result<(), String> {
     m.run(&all, "SAVED-s3cret-0", 60).map(|_| ())
 }
 
-/// The memory that the user's programs take, in MB: each one's own, and its
-/// part of what several have.
-fn memory(m: &mut Machine) -> Result<u32, String> {
+/// The memory that all programs take, in MB: each one's own, and its part of
+/// what several have. Only root is told of KWin's, which is much of it.
+fn memory(m: &mut Machine, password: &str) -> Result<u32, String> {
     let said = m.run(
-        "sleep 20; echo TAKES-$(cat /proc/[0-9]*/smaps_rollup 2>/dev/null | \
-         awk '/^Pss:/ { s += $2 } END { print int(s / 1024) }')-MB",
+        &format!(
+            "sleep 20; echo TAKES-$(echo '{password}' | sudo -S bash -c \
+             'cat /proc/[0-9]*/smaps_rollup' 2>/dev/null | \
+             awk '/^Pss:/ {{ s += $2 }} END {{ print int(s / 1024) }}')-MB"
+        ),
         "-MB",
         90,
     )?;
@@ -704,9 +709,9 @@ fn memory(m: &mut Machine) -> Result<u32, String> {
 /// The light desktop, with a taskbar of ours, in much less than `whole` MB.
 fn light(m: &mut Machine, whole: u32) -> Result<(), String> {
     desktop(m, "segbar")?;
-    let takes = memory(m)?;
+    let takes = memory(m, NEW)?;
     println!("xtask: Plasma takes {whole} MB of memory, the light one {takes} MB");
-    if takes * 10 > whole * 7 {
+    if takes * 10 > whole * 8 {
         return Err("the light desktop is not light".into());
     }
     m.run(

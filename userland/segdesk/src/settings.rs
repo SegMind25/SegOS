@@ -383,7 +383,7 @@ impl Settings {
             let text = match (s.id.as_str(), s.x11) {
                 (sessions::OWN, _) => "The one you see, light and quick",
                 ("plasma", _) => "KDE's whole desktop, with everything",
-                ("segos-light", _) => "Plasma's windows, our own taskbar: half the memory",
+                ("segos-light", _) => "Plasma's windows, our own taskbar: 200 MB less memory",
                 (_, true) => "Installed (X11)",
                 _ => "Installed (Wayland)",
             };

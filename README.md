@@ -15,7 +15,7 @@ of [Artix Linux](https://artixlinux.org).
 
 - **KDE Plasma, made light**: no blur, splash screen or file indexer; seven
   looks, light and dark.
-- **SegOS Light**: a second desktop for about half the memory, KDE's windows
+- **SegOS Light**: a second desktop that takes about 200 MB less, KDE's windows
   with a taskbar of our own in Rust (`userland/segdesk/src/bar`).
 - **Its own tools in Rust** (`userland/segdesk`): login screen, installer,
   what starts sound and the microphone, *SegOS Settings*, and light programs
