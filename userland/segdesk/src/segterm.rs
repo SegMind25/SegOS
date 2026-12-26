@@ -9,6 +9,7 @@ use crate::buffers::Buffers;
 use crate::clip::Clip;
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect, lerp};
+use crate::sharp::{Scale, Sharp};
 use crate::sys::{self, POLLERR, POLLHUP, POLLIN, PollFd};
 use crate::term::{self, Term};
 use crate::wire::{Args, Event, messages};
@@ -147,6 +148,8 @@ struct App {
     want: Option<(i32, i32)>,
     configured: bool,
     bufs: Buffers,
+    sharp: Sharp,
+    scale: Scale,
     dirty: bool,
     focused: bool,
     mods: u32,
@@ -261,6 +264,8 @@ fn run(args: &[String]) -> io::Result<()> {
         want: None,
         configured: false,
         bufs: Buffers::default(),
+        sharp: Sharp::default(),
+        scale: Scale::default(),
         dirty: true,
         focused: false,
         mods: 0,
@@ -306,6 +311,7 @@ impl App {
                 .u32(self.ids.surface),
         );
         wl.send(Event::new(self.ids.xsurface, 1).u32(self.ids.toplevel));
+        self.scale = self.sharp.surface(wl, self.ids.surface);
         wl.send(Event::new(self.ids.toplevel, 2).string("Terminal"));
         wl.send(Event::new(self.ids.toplevel, 3).string("segterm"));
         if self.ids.frames != 0 {
@@ -374,6 +380,10 @@ impl App {
         if self.clip.event(&mut self.wl, obj, op, &mut a) {
             return;
         }
+        if self.scale.event(obj, op, &mut a) {
+            self.dirty = true;
+            return;
+        }
         let ids = &self.ids;
         if obj == 1 {
             if op == 0 {
@@ -392,7 +402,12 @@ impl App {
                     self.ids.seat = self.bind(name, &iface, ver.min(5))
                 }
                 "wl_data_device_manager" => self.clip.manager = self.bind(name, &iface, ver.min(3)),
-                _ => {}
+                other => {
+                    if self.sharp.slot(other).is_some() {
+                        let id = self.bind(name, &iface, 1);
+                        self.sharp.slot(other).into_iter().for_each(|s| *s = id);
+                    }
+                }
             }
         } else if obj == ids.sync && op == 0 {
             self.ids.sync = 0;
@@ -689,9 +704,10 @@ impl App {
 
     fn draw(&mut self) -> io::Result<()> {
         let mut bufs = std::mem::take(&mut self.bufs);
-        let buffer = match bufs.take(&mut self.wl, self.ids.shm, self.w, self.h) {
+        let (bw, bh) = self.scale.size(self.w, self.h);
+        let buffer = match bufs.take(&mut self.wl, self.ids.shm, bw, bh) {
             Ok(Some(b)) => {
-                self.paint(&mut Canvas::new(self.w, self.h, b.px()));
+                self.paint(&mut Canvas::scaled(self.w, self.h, self.scale.k, b.px()));
                 Some(b.id)
             }
             Ok(None) => None, // it draws when one comes back
@@ -704,6 +720,7 @@ impl App {
         let s = self.ids.surface;
         self.ids.frame = self.wl.id();
         let frame = self.ids.frame;
+        self.scale.show(&mut self.wl, self.w, self.h);
         self.wl.send(Event::new(s, 1).u32(buffer).i32(0).i32(0));
         self.wl
             .send(Event::new(s, 2).i32(0).i32(0).i32(self.w).i32(self.h));

@@ -214,14 +214,14 @@
           <figure class="cmd">
             <figcaption>3. Download the new version and check it</figcaption>
             <pre><code>cd ~
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.4.0</span>/segos-linux-<span data-version>0.4.0</span>-1-x86_64.pkg.tar.zst
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.4.0</span>/SHA256SUMS
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.4.1</span>/segos-linux-<span data-version>0.4.1</span>-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.4.1</span>/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS</code></pre>
           </figure>
           <p>The last line has to end in <strong>OK</strong>. If it does not, stop there and download again.</p>
           <figure class="cmd">
             <figcaption>4. Install it</figcaption>
-            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.4.0</span>-1-x86_64.pkg.tar.zst</code></pre>
+            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.4.1</span>-1-x86_64.pkg.tar.zst</code></pre>
           </figure>
           <p>Then restart the computer; the first command now names the new version.</p>
           <p><strong>From before 0.3.0:</strong> step 4 also fetches KDE Plasma, which is the desktop now, about 400&nbsp;MB. Your files and programs stay. SegOS&rsquo;s own desktop is gone from the login screen.</p>

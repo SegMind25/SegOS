@@ -22,12 +22,14 @@ use crate::knobs::{Do, Knobs};
 use crate::notes::Notes;
 use crate::pictures::Pictures;
 use crate::segterm::Wl;
+use crate::sharp::{Scale, Sharp};
 use crate::sys::{self, POLLIN, PollFd};
 use crate::theme;
 use crate::ui::{Field, Key, Ui, key_of};
 use crate::wire::{Args, Event, messages};
 use std::io::{self, Read, Write};
 use std::os::fd::AsRawFd;
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
@@ -63,6 +65,7 @@ struct Pane {
     w: i32,
     h: i32,
     bufs: Buffers,
+    scale: Scale,
     /// KWin has said how large it is.
     ready: bool,
     dirty: bool,
@@ -137,6 +140,7 @@ struct Ids {
 struct Bar {
     wl: Wl,
     ids: Ids,
+    sharp: Sharp,
     ui: Option<Ui>,
     stamp: theme::Stamp,
     panes: Vec<Pane>,
@@ -298,6 +302,40 @@ fn start(cmd: &str) {
     }
 }
 
+/// Old programs (Wine's, for one) know only X11's tray. KDE has what brings
+/// their pictures into the new one; it is started once there is an X11
+/// program, since it would have the X server started for it alone.
+fn old_tray() {
+    let mut quick = 0;
+    while quick < 5 {
+        std::thread::sleep(Duration::from_secs(3));
+        if !runs("Xwayland") {
+            continue;
+        }
+        let from = Instant::now();
+        let mut c = Command::new("xembedsniproxy");
+        // SAFETY: one system call, which touches no memory.
+        unsafe { c.pre_exec(sys::die_with_parent) };
+        if let Err(e) = c.stdin(Stdio::null()).status() {
+            return eprintln!("segbar: the tray of old programs: {e}");
+        }
+        quick = if from.elapsed().as_secs() < 20 {
+            quick + 1
+        } else {
+            0
+        };
+    }
+}
+
+/// Whether the user has a program of this name running.
+fn runs(name: &str) -> bool {
+    let me = segauth::caller();
+    let all = std::fs::read_dir("/proc").into_iter().flatten().flatten();
+    all.filter(|p| p.file_name().as_encoded_bytes()[0].is_ascii_digit())
+        .filter(|p| p.metadata().is_ok_and(|m| m.uid() == me))
+        .any(|p| std::fs::read_to_string(p.path().join("comm")).is_ok_and(|c| c.trim() == name))
+}
+
 /// The session: programs that start with it, and the shell for as long as
 /// the user stays.
 fn keep() {
@@ -309,6 +347,7 @@ fn keep() {
         std::thread::sleep(Duration::from_secs(2));
         autostart();
     });
+    std::thread::spawn(old_tray);
     let own = std::env::current_exe().unwrap_or("/usr/bin/segdesk".into());
     let mut quick = 0;
     while quick < 5 {
@@ -352,6 +391,7 @@ fn run(shot: Option<Arc<Image>>) -> io::Result<()> {
     let mut b = Bar {
         wl: Wl::connect()?,
         ids: Ids::default(),
+        sharp: Sharp::default(),
         ui: Some(ui),
         stamp: theme::stamp(),
         panes: Vec::new(),
@@ -577,6 +617,7 @@ impl Bar {
         self.wl.send(Event::new(compositor, 0).u32(surface));
         let e = Event::new(shell, 0).u32(layer).u32(surface).u32(screen);
         self.wl.send(e.u32(at).string(name));
+        let scale = self.sharp.surface(&mut self.wl, surface);
         self.wl.send(Event::new(layer, 0).i32(w).i32(h));
         self.wl.send(Event::new(layer, 1).u32(edges));
         self.wl.send(Event::new(layer, 2).i32(free));
@@ -593,6 +634,7 @@ impl Bar {
             w,
             h,
             bufs: Buffers::through(matches!(kind, Kind::Popup | Kind::Notes | Kind::Sign)),
+            scale,
             ready: false,
             dirty: true,
             frame: 0,
@@ -606,6 +648,7 @@ impl Bar {
                 self.over = 0;
             }
             self.wl.send(Event::new(p.layer, 7));
+            p.scale.drop(&mut self.wl);
             self.wl.send(Event::new(p.surface, 0));
             p.bufs.clear(&mut self.wl);
         }
@@ -652,10 +695,12 @@ impl Bar {
         let (kind, w, h) = (p.kind, p.w, p.h);
         let on = self.over == p.surface;
         let mut ui = self.ui.take()?;
+        ui.k = p.scale.k;
+        let (bw, bh) = p.scale.size(w, h);
         ui.resize(w, h);
         (ui.mx, ui.my) = if on { self.at } else { (-1, -1) };
         match kind {
-            Kind::Wall(_) => ui.px = theme::wallpaper(theme::saved(), w, h),
+            Kind::Wall(_) => ui.px = theme::wallpaper(theme::saved(), bw, bh),
             Kind::Panel => self.panel(&mut ui),
             Kind::Popup => self.popup(&mut ui),
             Kind::Notes => self.notes(&mut ui),
@@ -700,11 +745,13 @@ impl Bar {
             let Some(ui) = self.draw(i) else { continue };
             let p = &mut self.panes[i];
             let (w, h, s) = (p.w, p.h, p.surface);
-            if let Some(b) = p.bufs.take(&mut self.wl, self.ids.shm, w, h)? {
+            let (bw, bh) = p.scale.size(w, h);
+            if let Some(b) = p.bufs.take(&mut self.wl, self.ids.shm, bw, bh)? {
                 b.px()[..ui.px.len()].copy_from_slice(&ui.px);
                 let id = b.id;
                 p.frame = self.wl.id();
                 p.dirty = false;
+                p.scale.show(&mut self.wl, w, h);
                 self.wl.send(Event::new(s, 1).u32(id).i32(0).i32(0));
                 self.wl.send(Event::new(s, 2).i32(0).i32(0).i32(w).i32(h));
                 self.wl.send(Event::new(s, 3).u32(p.frame));
@@ -730,7 +777,10 @@ impl Bar {
                 self.screens.push((name, 0));
                 (&mut self.screens.last_mut().unwrap().1, 1)
             }
-            _ => return,
+            other => match self.sharp.slot(other) {
+                Some(slot) => (slot, 1),
+                None => return,
+            },
         };
         if *slot != 0 {
             return;
@@ -840,6 +890,9 @@ impl Bar {
                     }
                 }
             }
+        } else if let Some(p) = self.panes.iter_mut().find(|p| p.scale.is(obj)) {
+            p.scale.event(obj, op, &mut a);
+            p.dirty = true;
         } else if op == 0 {
             for p in &mut self.panes {
                 if p.frame == obj {

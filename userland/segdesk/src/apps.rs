@@ -110,7 +110,7 @@ fn there(program: &str) -> bool {
 }
 
 /// For those who write programs; they come along with what others need.
-const TOOLS: [&str; 8] = [
+const TOOLS: [&str; 10] = [
     "assistant",
     "designer",
     "linguist",
@@ -119,6 +119,8 @@ const TOOLS: [&str; 8] = [
     "qv4l2",
     "qvidcap",
     "vim",
+    "vkcube",
+    "vkcubepp",
 ];
 
 /// A program from its `.desktop` file, unless it does not want to be seen.

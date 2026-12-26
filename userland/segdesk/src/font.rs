@@ -133,6 +133,10 @@ impl Font {
     }
 
     /// How many screen pixels a font pixel covers at size `px`.
+    pub fn dots(&self) -> bool {
+        self.pixel.is_some()
+    }
+
     pub fn pixel_scale(px: u16) -> usize {
         (px as usize + 6) / 14
     }

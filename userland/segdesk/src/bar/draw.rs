@@ -1,7 +1,7 @@
 //! How the shell's surfaces look, and what a click on their parts does.
 
 use super::{ACTIVE, Bar, CALLS, Kind, Leave, MINIMIZED, Popup, Task, shot, tray};
-use crate::gfx::{Rect, lerp, rgb, rgba};
+use crate::gfx::{Rect, dev, lerp, rgb, rgba};
 use crate::icons::Icon;
 use crate::image::Image;
 use crate::knobs::Do;
@@ -29,8 +29,14 @@ fn sheet(ui: &mut Ui, r: Rect) {
     c.round_rect(r, 10, rgb(t.menu));
 }
 
-fn image(ui: &mut Ui, i: &Image, cx: i32, cy: i32) {
-    let (x, y) = (cx - i.w / 2, cy - i.h / 2);
+/// A picture as large as `size` at most, around this point.
+fn image(ui: &mut Ui, i: &Image, cx: i32, cy: i32, size: i32) {
+    let (size, most) = (dev(size, ui.k), i.w.max(i.h).max(1));
+    let smaller = (most != size && ui.k != 1.0)
+        .then(|| crate::image::scale(i, i.w * size / most, i.h * size / most));
+    let i = smaller.as_ref().unwrap_or(i);
+    let own = |v: i32| (v as f32 / ui.k).round() as i32;
+    let (x, y) = (cx - own(i.w) / 2, cy - own(i.h) / 2);
     ui.canvas().blit(&i.px, i.w, i.h, i.w, x, y, false);
 }
 
@@ -80,8 +86,8 @@ impl Bar {
             Some(a) => a.icon.clone(),
             None => crate::apps::icon_of_id(id),
         };
-        match self.pictures.get(&name, size) {
-            Some(i) => image(ui, &i, cx, cy),
+        match self.pictures.get(&name, dev(size, ui.k)) {
+            Some(i) => image(ui, &i, cx, cy, size),
             None => {
                 let t = ui.t;
                 let mut f = std::mem::replace(&mut ui.bold, crate::font::Font::pixel(false));
@@ -285,11 +291,11 @@ impl Bar {
             let open = matches!(&self.popup, Some(Popup::Tray { item: i, .. }) if i.service == item.service);
             let hit = ui.row(r, open);
             let drawn = match &item.picture {
-                Some(p) => Some(p.clone()),
-                None => self.pictures.get(&item.icon, tray::SIZE),
+                Some([p, fine]) => Some(if ui.k > 1.0 { fine } else { p }.clone()),
+                None => self.pictures.get(&item.icon, dev(tray::SIZE, ui.k)),
             };
             match drawn {
-                Some(p) => image(ui, &p, x + 15, mid),
+                Some(p) => image(ui, &p, x + 15, mid, tray::SIZE),
                 None => self.app_icon(ui, None, &item.title, x + 15, mid, tray::SIZE),
             }
             let menu = ui.over(r) && ui.rclick || hit && item.only_menu;
@@ -300,9 +306,12 @@ impl Bar {
                     let into = Vec::new();
                     self.open(Popup::Tray { item, x, into });
                 }
-            } else if hit {
+            } else if hit || menu {
                 self.close_other();
-                self.tray.click(&item, x, ui.my);
+                // (The taskbar is at the bottom of a screen.)
+                let wall = |p: &&super::Pane| matches!(p.kind, Kind::Wall(_));
+                let up = self.panes.iter().find(wall).map_or(0, |p| p.h - ui.h);
+                self.tray.click(&item, ui.mx, up + ui.my, menu);
             }
         }
         if self.update_there() {
@@ -615,8 +624,8 @@ impl Bar {
             .or_else(|| self.apps.iter().position(|a| a.name == n.app));
         match app {
             Some(_) => self.app_icon(ui, app, "", r.x + 28, r.y + r.h / 2, 32),
-            None => match self.pictures.get(&n.icon, 32) {
-                Some(p) => image(ui, &p, r.x + 28, r.y + r.h / 2),
+            None => match self.pictures.get(&n.icon, dev(32, ui.k)) {
+                Some(p) => image(ui, &p, r.x + 28, r.y + r.h / 2, 32),
                 None => ui.icon(Icon::Bell, r.x + 28, r.y + r.h / 2, 22, t.accent),
             },
         }
@@ -887,10 +896,11 @@ impl Bar {
     /// Choosing a part of a picture of the screen; whether it goes on.
     fn cut(&mut self, ui: &mut Ui, of: &Image, from: &mut Option<(i32, i32)>) -> bool {
         let whole = Rect::new(0, 0, ui.w, ui.h);
-        let i = match (of.w, of.h) == (ui.w, ui.h) {
+        let (w, h) = (dev(ui.w, ui.k), dev(ui.h, ui.k));
+        let i = match (of.w, of.h) == (w, h) {
             true => None,
             // (A screen that is shown larger than it is.)
-            false => Some(crate::image::scale(of, ui.w, ui.h)),
+            false => Some(crate::image::scale(of, w, h)),
         };
         let shown = i.as_ref().unwrap_or(of);
         ui.canvas()

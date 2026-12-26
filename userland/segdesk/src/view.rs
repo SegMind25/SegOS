@@ -3,7 +3,7 @@
 //!
 //!     segview FILE
 
-use crate::gfx::Rect;
+use crate::gfx::{Rect, dev};
 use crate::icons::Icon;
 use crate::image::{self, Image};
 use crate::ui::{self, App, Look, Ui, code};
@@ -187,17 +187,10 @@ impl App for View {
         let y = area.y + (area.h - h) / 2 + self.off.1;
         ui.clip = area;
         if z > 100 {
-            // Only what is seen, pixel by pixel.
-            let c = ui.canvas();
-            for py in y.max(area.y)..(y + h).min(area.y + area.h) {
-                for px in x.max(0)..(x + w).min(area.w) {
-                    let (sx, sy) = ((px - x) * 100 / z, (py - y) * 100 / z);
-                    let v = img.px[(sy.min(ih - 1) * iw + sx.min(iw - 1)) as usize];
-                    let d = &mut c.px[(py * area.w + px) as usize];
-                    *d = crate::gfx::over(*d, v);
-                }
-            }
+            let at = Rect::new(x, y, w, h);
+            ui.canvas().stretch(&img.px, iw, ih, at);
         } else {
+            let (w, h) = (dev(w, ui.k), dev(h, ui.k));
             if self.shown.as_ref().is_none_or(|s| (s.w, s.h) != (w, h)) {
                 self.shown = Some(image::scale(img, w, h));
             }

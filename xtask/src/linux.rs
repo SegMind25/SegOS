@@ -727,6 +727,15 @@ fn light(m: &mut Machine, whole: u32) -> Result<(), String> {
         "PASTE-kept-0",
         60,
     )?;
+    // While nothing happens, the taskbar does nothing (in hundredths of
+    // seconds, of ten).
+    m.run(
+        "t() { for p in $(pidof segbar); do cat /proc/$p/stat; done | \
+         awk '{ s += $14 + $15 } END { print s }'; }; A=$(t); sleep 10; B=$(t); \
+         echo \"busy: $((B - A))\"; [ $((B - A)) -lt 50 ] && echo RESTS-$((6*7))",
+        "RESTS-42",
+        60,
+    )?;
     // Its menu opens with its key, finds a program and starts it.
     crate::send_key("meta_l")?;
     std::thread::sleep(std::time::Duration::from_secs(5));

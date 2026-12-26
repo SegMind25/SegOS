@@ -82,33 +82,73 @@ fn scale(color: u32, k: u32) -> u32 {
     ch(24) | ch(16) | ch(8) | ch(0)
 }
 
+/// `v` of a program's pixels in the screen's, of which there are `k` to one.
+pub fn dev(v: i32, k: f32) -> i32 {
+    if k == 1.0 {
+        v
+    } else {
+        (v as f32 * k).round() as i32
+    }
+}
+
 pub struct Canvas<'a> {
     pub w: i32,
     pub h: i32,
     pub px: &'a mut [u32],
     /// Drawing outside this is skipped.
     pub clip: Rect,
+    /// Pixels in `px` for one of those that all is measured in.
+    k: f32,
+    /// How many `px` has in a row, and rows.
+    size: (i32, i32),
 }
 
 impl<'a> Canvas<'a> {
     pub fn new(w: i32, h: i32, px: &'a mut [u32]) -> Canvas<'a> {
+        Canvas::scaled(w, h, 1.0, px)
+    }
+
+    /// One with `k` times as many pixels both ways (see sharp.rs): what is
+    /// drawn has the same size, and finer edges.
+    pub fn scaled(w: i32, h: i32, k: f32, px: &'a mut [u32]) -> Canvas<'a> {
         Canvas {
             w,
             h,
             px,
             clip: Rect::new(0, 0, w, h),
+            k,
+            size: (dev(w, k), dev(h, k)),
         }
     }
 
+    /// `r` in the pixels there are: neighbours stay neighbours, and what is
+    /// thin does not vanish.
+    fn dev(&self, r: Rect) -> Rect {
+        if self.k == 1.0 {
+            return r;
+        }
+        let (x, y) = (dev(r.x, self.k), dev(r.y, self.k));
+        let long = |from: i32, at: i32, n: i32| {
+            let l = dev(from + n, self.k) - at;
+            if n > 0 { l.max(1) } else { l }
+        };
+        Rect::new(x, y, long(r.x, x, r.w), long(r.y, y, r.h))
+    }
+
+    /// The part of `r` (in the pixels there are) that is drawn.
     fn visible(&self, r: Rect) -> Option<Rect> {
-        r.intersect(&self.clip)?
-            .intersect(&Rect::new(0, 0, self.w, self.h))
+        r.intersect(&self.dev(self.clip))?
+            .intersect(&Rect::new(0, 0, self.size.0, self.size.1))
     }
 
     pub fn fill(&mut self, r: Rect, color: u32) {
+        self.fill_dev(self.dev(r), color);
+    }
+
+    fn fill_dev(&mut self, r: Rect, color: u32) {
         let Some(v) = self.visible(r) else { return };
         for y in v.y..v.y + v.h {
-            let row = (y * self.w) as usize;
+            let row = (y * self.size.0) as usize;
             let line = &mut self.px[row + v.x as usize..row + (v.x + v.w) as usize];
             if color >> 24 == 255 {
                 line.fill(color);
@@ -122,15 +162,16 @@ impl<'a> Canvas<'a> {
 
     /// A rectangle with corners of radius `rad`, anti-aliased.
     pub fn round_rect(&mut self, r: Rect, rad: i32, color: u32) {
-        let rad = rad.min(r.w / 2).min(r.h / 2).max(0);
+        let r = self.dev(r);
+        let rad = dev(rad, self.k).min(r.w / 2).min(r.h / 2).max(0);
         if rad == 0 {
-            return self.fill(r, color);
+            return self.fill_dev(r, color);
         }
         let Some(v) = self.visible(r) else { return };
         let rf = rad as f32;
         for y in v.y..v.y + v.h {
             let ly = y - r.y;
-            let row = (y * self.w) as usize;
+            let row = (y * self.size.0) as usize;
             // Distance into the corner zone, for rows in the top or bottom band.
             let cy = if ly < rad {
                 Some(rf - ly as f32 - 0.5)
@@ -171,17 +212,18 @@ impl<'a> Canvas<'a> {
 
     /// A vertical gradient from `top` to `bottom` (opaque colours).
     pub fn vgradient(&mut self, r: Rect, top: u32, bottom: u32) {
+        let r = self.dev(r);
         let Some(v) = self.visible(r) else { return };
         for y in v.y..v.y + v.h {
             let t = ((y - r.y) * 256 / r.h.max(1)) as u32;
             let c = lerp(top, bottom, t);
-            let row = (y * self.w) as usize;
+            let row = (y * self.size.0) as usize;
             self.px[row + v.x as usize..row + (v.x + v.w) as usize].fill(c);
         }
     }
 
     /// Copies `src` (`sw` x `sh`, `stride` pixels a row) to (`dx`, `dy`);
-    /// `opaque` ignores its alpha (XRGB8888).
+    /// `opaque` ignores its alpha (XRGB8888). Its pixels are the screen's.
     #[allow(clippy::too_many_arguments)]
     pub fn blit(
         &mut self,
@@ -193,12 +235,13 @@ impl<'a> Canvas<'a> {
         dy: i32,
         opaque: bool,
     ) {
+        let (dx, dy) = (dev(dx, self.k), dev(dy, self.k));
         let Some(v) = self.visible(Rect::new(dx, dy, sw, sh)) else {
             return;
         };
         for y in v.y..v.y + v.h {
             let srow = ((y - dy) * stride + (v.x - dx)) as usize;
-            let drow = (y * self.w + v.x) as usize;
+            let drow = (y * self.size.0 + v.x) as usize;
             let (s, d) = (
                 &src[srow..srow + v.w as usize],
                 &mut self.px[drow..drow + v.w as usize],
@@ -215,6 +258,20 @@ impl<'a> Canvas<'a> {
         }
     }
 
+    /// A picture of `sw` x `sh` pixels as large as `r`.
+    pub fn stretch(&mut self, src: &[u32], sw: i32, sh: i32, r: Rect) {
+        let r = self.dev(r);
+        let Some(v) = self.visible(r) else { return };
+        let from = |i: i32, n: i32, of: i32| (i as i64 * of as i64 / n as i64) as i32;
+        for y in v.y..v.y + v.h {
+            let row = from(y - r.y, r.h, sh) * sw;
+            for x in v.x..v.x + v.w {
+                let p = &mut self.px[(y * self.size.0 + x) as usize];
+                *p = over(*p, src[(row + from(x - r.x, r.w, sw)) as usize]);
+            }
+        }
+    }
+
     /// Draws `text` with its baseline at `y`, starting at `x`; returns the
     /// pen position after it.
     pub fn text(
@@ -226,7 +283,11 @@ impl<'a> Canvas<'a> {
         text: &str,
         color: u32,
     ) -> i32 {
-        let mut pen = x as f32;
+        if self.k != 1.0 && font.dots() {
+            return self.dots(font, px, x, y, text, color);
+        }
+        let (mut pen, y) = (x as f32 * self.k, dev(y, self.k));
+        let px = dev(px as i32, self.k) as u16;
         for c in text.chars() {
             let g = font.glyph(c, px);
             let gx = pen.round() as i32 + g.left;
@@ -236,11 +297,26 @@ impl<'a> Canvas<'a> {
                     for xx in v.x..v.x + v.w {
                         let k = g.alpha[((yy - gy) as usize) * g.w + (xx - gx) as usize] as u32;
                         if k > 0 {
-                            let p = &mut self.px[(yy * self.w + xx) as usize];
+                            let p = &mut self.px[(yy * self.size.0 + xx) as usize];
                             *p = over(*p, scale(color, k));
                         }
                     }
                 }
+            }
+            pen += g.advance;
+        }
+        (pen / self.k).round() as i32
+    }
+
+    /// Text of the pixel theme's font, each of its dots enlarged.
+    fn dots(&mut self, font: &mut Font, px: u16, x: i32, y: i32, text: &str, color: u32) -> i32 {
+        let mut pen = x as f32;
+        for c in text.chars() {
+            let g = font.glyph(c, px);
+            let (gx, gy) = (pen.round() as i32 + g.left, y - g.top);
+            for (i, &a) in g.alpha.iter().enumerate().filter(|(_, a)| **a > 0) {
+                let (dx, dy) = ((i % g.w) as i32, (i / g.w) as i32);
+                self.fill(Rect::new(gx + dx, gy + dy, 1, 1), scale(color, a as u32));
             }
             pen += g.advance;
         }
@@ -278,6 +354,7 @@ impl<'a> Canvas<'a> {
 
     /// A filled circle of radius `r` centred on (`cx`, `cy`).
     pub fn circle(&mut self, cx: f32, cy: f32, r: f32, color: u32) {
+        let (cx, cy, r) = (cx * self.k, cy * self.k, r * self.k);
         let b = Rect::new(
             (cx - r) as i32 - 1,
             (cy - r) as i32 - 1,
@@ -290,7 +367,7 @@ impl<'a> Canvas<'a> {
                 let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
                 let k = ((r - d + 0.5).clamp(0.0, 1.0) * 255.0) as u32;
                 if k > 0 {
-                    let p = &mut self.px[(y * self.w + x) as usize];
+                    let p = &mut self.px[(y * self.size.0 + x) as usize];
                     *p = over(*p, scale(color, k));
                 }
             }
@@ -299,6 +376,7 @@ impl<'a> Canvas<'a> {
 
     /// A line `w` pixels wide from (`x0`, `y0`) to (`x1`, `y1`).
     pub fn line(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, w: f32, color: u32) {
+        let [x0, y0, x1, y1, w] = [x0, y0, x1, y1, w].map(|v| v * self.k);
         let b = Rect::new(
             x0.min(x1) as i32 - w as i32 - 1,
             y0.min(y1) as i32 - w as i32 - 1,
@@ -316,7 +394,7 @@ impl<'a> Canvas<'a> {
                 let d = ((px - qx).powi(2) + (py - qy).powi(2)).sqrt();
                 let k = ((w / 2.0 - d + 0.5).clamp(0.0, 1.0) * 255.0) as u32;
                 if k > 0 {
-                    let p = &mut self.px[(y * self.w + x) as usize];
+                    let p = &mut self.px[(y * self.size.0 + x) as usize];
                     *p = over(*p, scale(color, k));
                 }
             }
@@ -331,4 +409,38 @@ pub fn lerp(a: u32, b: u32, t: u32) -> u32 {
         ((x + (y - x) * t as i32 / 256) as u32 & 0xff) << s
     };
     0xff00_0000 | ch(16) | ch(8) | ch(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn enlarged_it_has_the_same_shape() {
+        let (w, h, k) = (40, 20, 1.5);
+        let mut px = vec![0; (dev(w, k) * dev(h, k)) as usize];
+        let mut c = Canvas::scaled(w, h, k, &mut px);
+        // Two that touch leave no gap and do not overlap.
+        c.fill(Rect::new(0, 0, 13, 20), rgb(1));
+        c.fill(Rect::new(13, 0, 27, 20), rgb(2));
+        c.fill(Rect::new(0, 7, 40, 1), rgb(3));
+        assert!(px.iter().all(|p| *p != 0));
+        assert_eq!((px[19], px[20]), (rgb(1), rgb(2)));
+        let thin = px.iter().filter(|p| **p == rgb(3)).count();
+        assert!(thin == 60 || thin == 120);
+    }
+
+    #[test]
+    fn nothing_is_drawn_outside() {
+        for k in [0.75, 1.0, 1.25, 1.7, 3.0] {
+            let mut px = vec![0; (dev(31, k) * dev(17, k)) as usize];
+            let mut c = Canvas::scaled(31, 17, k, &mut px);
+            c.round_rect(Rect::new(-5, -5, 60, 60), 9, rgb(9));
+            c.circle(30.0, 16.0, 12.0, rgb(9));
+            c.line(-9.0, 3.0, 50.0, 40.0, 3.0, rgb(9));
+            c.stretch(&[rgb(5); 6], 3, 2, Rect::new(20, 9, 30, 30));
+            c.text(&mut Font::pixel(false), 13, 25, 12, "Wg", rgb(9));
+            assert!(px[0] != 0);
+        }
+    }
 }

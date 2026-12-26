@@ -90,7 +90,17 @@ fn run() -> io::Result<()> {
     // Offers that came, with their kinds.
     let mut offers: Vec<(u32, Vec<String>)> = Vec::new();
     let mut kept = Kept::new();
-    while wl.read()? {
+    loop {
+        // (Reading does not wait.)
+        let mut p = [PollFd {
+            fd: wl.sock.as_raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        }];
+        sys::wait(&mut p, -1)?;
+        if !wl.read()? {
+            return Ok(());
+        }
         let (all, used) = messages(&wl.inbuf);
         wl.inbuf.drain(..used);
         for (obj, op, body) in all {
@@ -155,7 +165,6 @@ fn run() -> io::Result<()> {
         }
         wl.flush(&[])?;
     }
-    Ok(())
 }
 
 /// An offer is over once it was looked at.

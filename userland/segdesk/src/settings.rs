@@ -293,7 +293,7 @@ impl Settings {
                 ui.canvas().round_rect(r.grow(4), rad, rgb(col));
             }
             let mut cv = ui.canvas();
-            cv.blit(&pictures[i], pw, ph, pw, x, y, true);
+            cv.stretch(&pictures[i], pw, ph, Rect::new(x, y, pw, ph));
             // A small panel and window in its colours.
             cv.fill(Rect::new(x, y + ph - 10, pw, 10), rgb(th.panel));
             cv.fill(Rect::new(x + 3, y + ph - 7, 4, 4), rgb(th.accent));

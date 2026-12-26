@@ -29,6 +29,17 @@ disk.
   [protondb.com](https://www.protondb.com) and
   [areweanticheatyet.com](https://areweanticheatyet.com) tell which.
 
+### New in 0.4.1
+
+- **Fixed: SegOS Light kept one processor core busy all the time**, which
+  warmed the computer and slowed games. Now its taskbar rests while nothing
+  happens. If you use Light, take this version.
+- **Tray icons of old programs** (X11's, as Wine's are) are in SegOS Light,
+  with left and right click.
+- **Sharp on enlarged screens** (125 %, 150 %, ...): Light's taskbar and menu,
+  and SegOS's own programs in Plasma, too: terminal, files, settings, editor.
+- A screenshot of an enlarged screen has all of its pixels.
+
 ### New in 0.4.0
 
 - **SegOS Light, a second desktop that takes about 200 MB less memory.** KDE's
@@ -48,8 +59,6 @@ disk.
 - Fixed: the clock was UTC's. The installer asks for the nearest big city, and
   SegOS Settings, *Date and time* changes it.
 - The whole Plasma takes less memory, too: one helper less.
-- For now, Light does not show the tray icons of old X11 programs (Wine), and
-  its taskbar is not sharp on screens that are enlarged.
 
 ### New in 0.3.0
 

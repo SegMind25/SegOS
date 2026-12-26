@@ -65,6 +65,7 @@ mod session;
 mod sessions;
 mod settings;
 mod share;
+mod sharp;
 mod shell;
 mod sys;
 mod term;

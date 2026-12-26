@@ -42,8 +42,16 @@ pub fn take(window: bool) -> io::Result<Image> {
         ours.read_to_end(&mut px).map(|_| px)
     });
     let mut b = Body::default();
-    b.u32(0); // no options
+    // The options: every pixel of an enlarged screen, too.
+    let mut o = Body::default();
+    o.text("native-resolution");
+    o.signature("b");
+    o.align(4);
+    o.u32(1);
+    b.u32(o.0.len() as u32);
     b.align(8);
+    b.0.extend(&o.0);
+    b.align(4);
     b.u32(0); // the file that comes along
     let c = Call {
         to: NAME,

@@ -6,10 +6,11 @@
 use crate::buffers::Buffers;
 use crate::clip::Clip;
 use crate::font::Font;
-use crate::gfx::{Canvas, Rect, lerp, rgb, rgba};
+use crate::gfx::{Canvas, Rect, dev, lerp, rgb, rgba};
 use crate::icons::{self, Icon};
 use crate::look;
 use crate::segterm::{Wl, key_bytes, key_char, keypad};
+use crate::sharp::{Scale, Sharp};
 use crate::sys::{self, POLLIN, PollFd};
 use crate::theme::Theme;
 use crate::wire::{Args, Event, messages};
@@ -145,6 +146,8 @@ pub struct Ui {
     pub w: i32,
     pub h: i32,
     pub px: Vec<u32>,
+    /// Pixels in `px` for one of those that all is measured in.
+    pub k: f32,
     /// Nothing is drawn, or clicked, outside this.
     pub clip: Rect,
     pub t: &'static Theme,
@@ -183,6 +186,7 @@ impl Ui {
             w,
             h,
             px: vec![0; (w * h) as usize],
+            k: 1.0,
             clip: Rect::new(0, 0, w, h),
             t,
             font,
@@ -228,7 +232,7 @@ impl Ui {
 
     pub fn resize(&mut self, w: i32, h: i32) {
         (self.w, self.h) = (w, h);
-        self.px = vec![0; (w * h) as usize];
+        self.px = vec![0; (dev(w, self.k) * dev(h, self.k)) as usize];
         self.clip = Rect::new(0, 0, w, h);
     }
 
@@ -263,7 +267,7 @@ impl Ui {
     }
 
     pub fn canvas(&mut self) -> Canvas<'_> {
-        let mut c = Canvas::new(self.w, self.h, &mut self.px);
+        let mut c = Canvas::scaled(self.w, self.h, self.k, &mut self.px);
         c.clip = self.clip;
         c
     }
@@ -319,13 +323,13 @@ impl Ui {
     /// Text in `r`, centred up and down, cut to fit; `size` in pixels.
     pub fn label(&mut self, r: Rect, size: u16, text: &str, color: u32) {
         let base = r.y + r.h / 2 + size as i32 * 5 / 13;
-        let mut c = Canvas::new(self.w, self.h, &mut self.px);
+        let mut c = Canvas::scaled(self.w, self.h, self.k, &mut self.px);
         c.clip = self.clip;
         c.text_fit(&mut self.font, size, r.x, base, text, r.w, rgb(color));
     }
     pub fn strong(&mut self, r: Rect, size: u16, text: &str, color: u32) {
         let base = r.y + r.h / 2 + size as i32 * 5 / 13;
-        let mut c = Canvas::new(self.w, self.h, &mut self.px);
+        let mut c = Canvas::scaled(self.w, self.h, self.k, &mut self.px);
         c.clip = self.clip;
         c.text_fit(&mut self.bold, size, r.x, base, text, r.w, rgb(color));
     }
@@ -715,6 +719,8 @@ struct Window<'a> {
     want: Option<(i32, i32)>,
     configured: bool,
     bufs: Buffers,
+    sharp: Sharp,
+    scale: Scale,
     dirty: bool,
     repeat: Option<(u32, Instant)>,
     repeat_rate: (i32, i32),
@@ -746,6 +752,8 @@ pub fn run(name: &str, args: &[String], w: i32, h: i32, app: &mut dyn App) {
             want: None,
             configured: false,
             bufs: Buffers::default(),
+            sharp: Sharp::default(),
+            scale: Scale::default(),
             dirty: true,
             repeat: None,
             repeat_rate: (25, 400),
@@ -802,6 +810,7 @@ impl Window<'_> {
         wl.send(Event::new(ids.compositor, 0).u32(ids.surface));
         wl.send(Event::new(ids.wm, 2).u32(ids.xsurface).u32(ids.surface));
         wl.send(Event::new(ids.xsurface, 1).u32(ids.toplevel));
+        self.scale = self.sharp.surface(wl, ids.surface);
         wl.send(Event::new(ids.toplevel, 3).string(name));
         if ids.frames != 0 {
             // The desktop draws the title bar: others than SegOS's ask.
@@ -857,6 +866,12 @@ impl Window<'_> {
         if self.clip.event(&mut self.wl, obj, op, &mut a) {
             return;
         }
+        if self.scale.event(obj, op, &mut a) {
+            self.ui.k = self.scale.k;
+            self.ui.resize(self.ui.w, self.ui.h);
+            self.dirty = true;
+            return;
+        }
         let ids = &mut self.ids;
         if obj == 1 {
             if op == 0 {
@@ -873,7 +888,10 @@ impl Window<'_> {
                 "wl_seat" => (&mut ids.seat, 5),
                 "wl_data_device_manager" => (&mut self.clip.manager, 3),
                 "zxdg_decoration_manager_v1" => (&mut ids.frames, 1),
-                _ => return,
+                other => match self.sharp.slot(other) {
+                    Some(slot) => (slot, 1),
+                    None => return,
+                },
             };
             if *slot == 0 {
                 *slot = self.wl.id();
@@ -1073,7 +1091,8 @@ impl Window<'_> {
             self.wl.send(Event::new(id, 2).string(&self.shown_title));
         }
         let (w, h) = (self.ui.w, self.ui.h);
-        let Some(b) = self.bufs.take(&mut self.wl, self.ids.shm, w, h)? else {
+        let (bw, bh) = self.scale.size(w, h);
+        let Some(b) = self.bufs.take(&mut self.wl, self.ids.shm, bw, bh)? else {
             return Ok(()); // it draws when one comes back
         };
         b.px()[..self.ui.px.len()].copy_from_slice(&self.ui.px);
@@ -1081,6 +1100,7 @@ impl Window<'_> {
         self.ids.frame = self.wl.id();
         let ids = &self.ids;
         let s = ids.surface;
+        self.scale.show(&mut self.wl, w, h);
         self.wl.send(Event::new(s, 1).u32(buffer).i32(0).i32(0));
         self.wl.send(Event::new(s, 2).i32(0).i32(0).i32(w).i32(h));
         self.wl.send(Event::new(s, 3).u32(ids.frame));

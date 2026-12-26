@@ -30,7 +30,8 @@ pub struct Item {
     pub title: String,
     /// The picture's name, or itself.
     pub icon: String,
-    pub picture: Option<Arc<Image>>,
+    /// (And the same for enlarged screens.)
+    pub picture: Option<[Arc<Image>; 2]>,
     pub menu: String,
     /// A click opens the menu, too.
     pub only_menu: bool,
@@ -116,12 +117,14 @@ impl Tray {
         );
     }
 
-    /// The item was clicked, at this place of the screen.
-    pub fn click(&self, item: &Item, x: i32, y: i32) {
+    /// The item was clicked, at this place of the screen; with the right
+    /// button (`other`) for a menu that the program shows itself.
+    pub fn click(&self, item: &Item, x: i32, y: i32, other: bool) {
+        let what = if other { "ContextMenu" } else { "Activate" };
         let mut b = Body::default();
         b.u32(x as u32);
         b.u32(y as u32);
-        self.call(&item.service, &item.path, ITEM, "Activate", "ii", &b, None);
+        self.call(&item.service, &item.path, ITEM, what, "ii", &b, None);
     }
 
     pub fn ask_menu(&self, item: &Item) {
@@ -517,7 +520,12 @@ fn fill(o: &mut Item, all: &Any) {
         }
     }
     let (first, usual) = of("IconPixmap");
-    let picture = |k: &str| all.get(k).and_then(pixmap).map(Arc::new);
+    let picture = |k: &str| {
+        all.get(k).and_then(|p| {
+            let of = |size| pixmap(p, size).map(Arc::new);
+            Some([of(SIZE)?, of(2 * SIZE)?])
+        })
+    };
     o.picture = picture(&first).or_else(|| picture(&usual));
     o.menu = text("Menu");
     if o.menu == "/" || o.menu == "/NO_DBUSMENU" {
@@ -528,7 +536,7 @@ fn fill(o: &mut Item, all: &Any) {
 }
 
 /// The best of an item's pictures: large enough, but not more.
-fn pixmap(all: &Any) -> Option<Image> {
+fn pixmap(all: &Any, size: i32) -> Option<Image> {
     let mut sizes: Vec<(i32, i32, &Vec<u8>)> = all
         .list()
         .iter()
@@ -541,7 +549,7 @@ fn pixmap(all: &Any) -> Option<Image> {
             _ => None,
         })
         .collect();
-    sizes.sort_by_key(|s| if s.0 >= SIZE { s.0 } else { 10_000 - s.0 });
+    sizes.sort_by_key(|s| if s.0 >= size { s.0 } else { 10_000 - s.0 });
     let (w, h, b) = *sizes.first()?;
     let px = b
         .chunks_exact(4)
@@ -552,8 +560,8 @@ fn pixmap(all: &Any) -> Option<Image> {
     let whole = Image { w, h, px };
     Some(scale(
         &whole,
-        (w * SIZE / most).max(1),
-        (h * SIZE / most).max(1),
+        (w * size / most).max(1),
+        (h * size / most).max(1),
     ))
 }
 
@@ -652,6 +660,6 @@ mod tests {
         let mut o = Item::default();
         fill(&mut o, &all);
         assert!(o.title == "steam" && !o.hidden && o.menu == "/M");
-        assert_eq!(o.picture.unwrap().px[0], 0xff09_0807);
+        assert_eq!(o.picture.unwrap()[0].px[0], 0xff09_0807);
     }
 }

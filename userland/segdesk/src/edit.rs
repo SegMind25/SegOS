@@ -641,7 +641,7 @@ impl Edit {
                 let m = Rect::new(r.x + x0 - self.x, y, x1 - x0, LINE);
                 ui.canvas().fill(m, rgba(t.accent, 100));
             }
-            let mut c = crate::gfx::Canvas::new(ui.w, ui.h, &mut ui.px);
+            let mut c = crate::gfx::Canvas::scaled(ui.w, ui.h, ui.k, &mut ui.px);
             c.clip = r;
             let mut x = 0;
             for ch in line.chars() {
