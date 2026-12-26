@@ -638,7 +638,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
         60,
     )?;
     m.run(
-        "echo segos-light > ~/.config/segdesk/session; \
+        "mkdir -p ~/.config/segdesk; echo segos-light > ~/.config/segdesk/session; \
          gdbus call --session -d org.kde.Shutdown -o /Shutdown -m org.kde.Shutdown.logout; \
          for i in $(seq 90); do pidof kwin_wayland > /dev/null || break; sleep 1; done; sleep 15; \
          echo OUT-$(pidof kwin_wayland | wc -w)",
