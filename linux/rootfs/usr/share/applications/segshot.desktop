@@ -1,0 +1,19 @@
+[Desktop Entry]
+Type=Application
+Name=SegOS Screenshot
+Comment=A picture of the screen, or of a part of it
+Exec=/usr/bin/segshot
+Icon=applets-screenshooter
+Categories=Utility;
+Actions=screen;window;
+X-KDE-Shortcuts=Print,Meta+Shift+S
+
+[Desktop Action screen]
+Name=The whole screen
+Exec=/usr/bin/segshot --screen
+X-KDE-Shortcuts=Shift+Print
+
+[Desktop Action window]
+Name=The window in use
+Exec=/usr/bin/segshot --window
+X-KDE-Shortcuts=Meta+Print

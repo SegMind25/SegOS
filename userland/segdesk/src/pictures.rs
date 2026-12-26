@@ -82,6 +82,12 @@ fn places(name: &str, size: i32) -> Vec<PathBuf> {
             out.push(format!("{r}/icons/{theme}/scalable/apps/{name}.svg"));
         }
     }
+    // (Breeze has them the other way round, and what KDE's programs name.)
+    for kind in ["apps", "status", "devices", "actions", "categories"] {
+        for s in [48, 64, 32, 24, 22, 16] {
+            out.push(format!("/usr/share/icons/breeze/{kind}/{s}/{name}.svg"));
+        }
+    }
     for end in ["png", "svg"] {
         out.push(format!("/usr/share/pixmaps/{name}.{end}"));
     }

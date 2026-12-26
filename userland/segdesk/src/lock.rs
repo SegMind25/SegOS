@@ -20,8 +20,8 @@ const WRONG: &str = "That is not the password.";
 
 /// What was chosen on the login screen.
 pub enum Choice {
-    /// Who, and the desktop, if one was chosen here.
-    Login(User, Option<String>),
+    /// Who, their password, and the desktop, if one was chosen here.
+    Login(User, Option<String>, String),
     PowerOff,
     Restart,
 }
@@ -201,6 +201,7 @@ impl Lock {
                 self.choice = Some(Choice::Login(
                     u.clone(),
                     self.desktop.map(|i| self.desktops[i].id.clone()),
+                    typed,
                 ));
             } else {
                 self.until = Some(Instant::now() + segauth::DELAY);

@@ -176,6 +176,28 @@ fn same(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |d, (x, y)| d | (x ^ y)) == 0
 }
 
+/// Asks Linux's own checker (of PAM), which knows all kinds of hashes:
+/// passwd there writes yescrypt's, not ours. It is told on a pipe, with a
+/// zero at the end.
+fn by_system(name: &str, password: &str) -> bool {
+    use std::process::{Command, Stdio};
+    let run = || -> io::Result<bool> {
+        let mut c = Command::new("/usr/bin/unix_chkpwd")
+            .args([name, "nullok"])
+            .env_clear()
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()?;
+        if let Some(mut i) = c.stdin.take() {
+            i.write_all(password.as_bytes())?;
+            i.write_all(&[0])?;
+        }
+        Ok(c.wait()?.success())
+    };
+    !password.contains('\0') && run().unwrap_or(false)
+}
+
 /// Whether `password` is `name`'s. Takes as long for a user who does not
 /// exist (or is locked) as for one who does.
 pub fn check(root: &str, name: &str, password: &str) -> bool {
@@ -185,6 +207,7 @@ pub fn check(root: &str, name: &str, password: &str) -> bool {
             let _ = sha512::crypt(password.as_bytes(), "$6$................");
             false
         }
+        Secret::Hash(h) if root.is_empty() && !h.starts_with("$6$") => by_system(name, password),
         Secret::Hash(h) => {
             sha512::crypt(password.as_bytes(), &h).is_some_and(|c| same(c.as_bytes(), h.as_bytes()))
         }

@@ -53,6 +53,22 @@ pub fn message(serial: u32, c: &Call, body: &Body) -> Vec<u8> {
     any(CALL, serial, c, None, body)
 }
 
+/// The same message, saying that a file comes with it.
+pub fn with_file(m: &[u8]) -> Vec<u8> {
+    let len = u32_at(m, 12).unwrap_or(0) as usize;
+    let end = (16 + len).next_multiple_of(8);
+    let mut head = Body(m[..16 + len].to_vec());
+    head.align(8);
+    head.0.push(9);
+    head.signature("u");
+    head.u32(1);
+    let len = (head.0.len() - 16) as u32;
+    head.0[12..16].copy_from_slice(&len.to_le_bytes());
+    head.align(8);
+    head.0.extend(&m[end..]);
+    head.0
+}
+
 /// The answer that a call failed.
 pub fn error(serial: u32, c: &Call, answers: u32, body: &Body) -> Vec<u8> {
     const NAME: &str = "org.freedesktop.DBus.Error.UnknownMethod";
@@ -259,6 +275,141 @@ impl<'a> Reader<'a> {
     }
 }
 
+/// Any value there is, whatever its kind; a variant is what it holds.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Any {
+    Text(String),
+    Number(i64),
+    Bytes(Vec<u8>),
+    /// An array's or a structure's; a dictionary's are pairs.
+    List(Vec<Any>),
+}
+
+impl Any {
+    pub fn text(&self) -> Option<&str> {
+        match self {
+            Any::Text(s) => Some(s),
+            _ => None,
+        }
+    }
+    pub fn number(&self) -> Option<i64> {
+        match self {
+            Any::Number(n) => Some(*n),
+            _ => None,
+        }
+    }
+    pub fn list(&self) -> &[Any] {
+        match self {
+            Any::List(l) => l,
+            _ => &[],
+        }
+    }
+    /// What a dictionary has under `key`.
+    pub fn get(&self, key: &str) -> Option<&Any> {
+        let pair = |p: &&Any| p.list().first().and_then(Any::text) == Some(key);
+        self.list().iter().find(pair)?.list().get(1)
+    }
+}
+
+/// How the values of a kind are aligned.
+fn alignment(kind: u8) -> usize {
+    match kind {
+        b'y' | b'g' | b'v' => 1,
+        b'n' | b'q' => 2,
+        b'x' | b't' | b'd' | b'(' | b'{' => 8,
+        _ => 4,
+    }
+}
+
+impl Reader<'_> {
+    /// Everything that a body with this signature holds.
+    pub fn all(&mut self, signature: &str) -> Option<Vec<Any>> {
+        let (s, mut at) = (signature.as_bytes(), 0);
+        let mut out = Vec::new();
+        while at < s.len() {
+            out.push(self.any(s, &mut at, 0)?);
+        }
+        Some(out)
+    }
+
+    /// The value whose kind is at `at` in `s`, which goes past it.
+    fn any(&mut self, s: &[u8], at: &mut usize, deep: u32) -> Option<Any> {
+        let kind = *s.get(*at)?;
+        *at += 1;
+        if deep > 40 {
+            return None;
+        }
+        self.align(alignment(kind));
+        let mut whole = |n: usize| {
+            let b = self.some(n)?;
+            let mut all = [0; 8];
+            all[..n].copy_from_slice(b);
+            Some(u64::from_le_bytes(all))
+        };
+        Some(match kind {
+            b'y' => Any::Number(whole(1)? as i64),
+            b'n' => Any::Number(whole(2)? as i16 as i64),
+            b'q' => Any::Number(whole(2)? as i64),
+            b'i' => Any::Number(whole(4)? as i32 as i64),
+            b'b' | b'u' | b'h' => Any::Number(whole(4)? as i64),
+            b'x' | b't' => Any::Number(whole(8)? as i64),
+            b'd' => Any::Number(f64::from_bits(whole(8)?) as i64),
+            b's' | b'o' => Any::Text(self.text()?),
+            b'g' => Any::Text(self.signature()?),
+            b'v' => {
+                let inner = self.signature()?;
+                self.any(inner.as_bytes(), &mut 0, deep + 1)?
+            }
+            b'(' | b'{' => {
+                let end = if kind == b'(' { b')' } else { b'}' };
+                let mut l = Vec::new();
+                while *s.get(*at)? != end {
+                    l.push(self.any(s, at, deep + 1)?);
+                }
+                *at += 1;
+                Any::List(l)
+            }
+            b'a' => {
+                let len = self.u32()? as usize;
+                let first = *s.get(*at)?;
+                self.align(alignment(first));
+                let end = self.at.checked_add(len).filter(|&e| e <= self.b.len())?;
+                let start = *at;
+                *at = after(s, start)?;
+                if first == b'y' {
+                    return Some(Any::Bytes(self.some(len)?.to_vec()));
+                }
+                let mut l = Vec::new();
+                while self.at < end {
+                    l.push(self.any(s, &mut start.clone(), deep + 1)?);
+                }
+                Any::List(l)
+            }
+            _ => return None,
+        })
+    }
+}
+
+/// Where the kind that begins at `at` ends.
+fn after(s: &[u8], mut at: usize) -> Option<usize> {
+    let mut open = 0;
+    loop {
+        match *s.get(at)? {
+            b'a' => {
+                at += 1;
+                continue;
+            }
+            b'(' | b'{' => open += 1,
+            b')' | b'}' => open -= 1,
+            _ => {}
+        }
+        at += 1;
+        if open <= 0 {
+            return Some(at);
+        }
+    }
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Value {
     Text(String),
@@ -275,6 +426,8 @@ pub struct Head {
     pub name: String,
     pub sender: String,
     pub answers: u32,
+    /// What the body holds.
+    pub signature: String,
 }
 
 /// A whole message's head and body (of little-endian machines only).
@@ -296,7 +449,7 @@ pub fn open(m: &[u8]) -> Option<(Head, &[u8])> {
         if code == 8 {
             // The body's signature.
             r.signature()?;
-            r.signature()?;
+            h.signature = r.signature()?;
             continue;
         }
         match (code, r.value()?) {
@@ -314,6 +467,41 @@ pub fn open(m: &[u8]) -> Option<(Head, &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn values_of_any_kind() {
+        // A tray's: a dictionary of variants, and pictures in one of them.
+        let mut b = Body::default();
+        b.u32(0);
+        b.align(8);
+        b.text("Title");
+        b.signature("s");
+        b.text("Steam");
+        b.align(8);
+        b.text("Pixmap");
+        b.signature("a(iiay)");
+        b.align(4);
+        let at = b.0.len();
+        b.u32(0);
+        b.align(8);
+        let from = b.0.len();
+        b.u32(1);
+        b.u32(1);
+        b.u32(4);
+        b.0.extend([255, 1, 2, 3]);
+        let n = (b.0.len() - from) as u32;
+        b.0[at..at + 4].copy_from_slice(&n.to_le_bytes());
+        let n = (b.0.len() - 8) as u32;
+        b.0[..4].copy_from_slice(&n.to_le_bytes());
+        b.u32(-5i32 as u32);
+        let all = Reader::new(&b.0).all("a{sv}i").unwrap();
+        assert_eq!(all[0].get("Title").and_then(Any::text), Some("Steam"));
+        let p = all[0].get("Pixmap").unwrap().list()[0].list();
+        assert_eq!(p[2], Any::Bytes(vec![255, 1, 2, 3]));
+        assert_eq!(all[1].number(), Some(-5));
+        // What is cut off is not read.
+        assert_eq!(Reader::new(&b.0[..30]).all("a{sv}i"), None);
+    }
 
     #[test]
     fn written_and_read() {

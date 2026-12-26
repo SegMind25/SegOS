@@ -230,7 +230,7 @@ fn spawn(mut cmd: Command) -> io::Result<(File, Child)> {
 
 fn run(args: &[String]) -> io::Result<()> {
     // The pixel theme's bitmap font is monospaced too, and always here.
-    let pixel = crate::theme::saved().pixel;
+    let pixel = crate::theme::saved().pixel && !crate::theme::beside_kde();
     let (font, bold) = match Font::named(MONO) {
         Some(f) if !pixel => {
             let b = Font::named(MONO_BOLD).unwrap_or_else(|| Font::named(MONO).unwrap());

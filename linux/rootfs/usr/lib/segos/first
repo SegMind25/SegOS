@@ -6,4 +6,10 @@ export PATH=/usr/bin
 # This computer's gaming mode, if it was chosen when it was installed.
 [ -e /etc/segos-gaming ] && segos-gamemode on
 /usr/lib/segos/names
+# The saved accounts open with the login password, so they follow it when it
+# changes.
+pam=/etc/pam.d/passwd
+if [ -e /usr/lib/security/pam_gnome_keyring.so ] && ! grep -q pam_gnome_keyring $pam; then
+	printf 'password\toptional\tpam_gnome_keyring.so\tuse_authtok\n' >> $pam
+fi
 exec /usr/lib/segos/keyring

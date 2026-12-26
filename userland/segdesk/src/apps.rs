@@ -109,6 +109,18 @@ fn there(program: &str) -> bool {
     path.split(':').any(|d| Path::new(d).join(program).exists())
 }
 
+/// For those who write programs; they come along with what others need.
+const TOOLS: [&str; 8] = [
+    "assistant",
+    "designer",
+    "linguist",
+    "lstopo",
+    "qdbusviewer",
+    "qv4l2",
+    "qvidcap",
+    "vim",
+];
+
 /// A program from its `.desktop` file, unless it does not want to be seen.
 fn read(id: &str, text: &str, lang: &str) -> Option<App> {
     let e = entry(text);
@@ -158,6 +170,14 @@ fn read(id: &str, text: &str, lang: &str) -> Option<App> {
     })
 }
 
+/// The command line of a `.desktop` file, without places for files.
+pub(crate) fn command(text: &str) -> Option<String> {
+    let e = entry(text);
+    let needs = e.get("TryExec").copied().unwrap_or("");
+    let all: Vec<String> = words(e.get("Exec")?).iter().map(|w| quote(w)).collect();
+    (!all.is_empty() && (needs.is_empty() || there(needs))).then(|| all.join(" "))
+}
+
 /// One of a line of a list.
 fn plain(name: &str, cmd: &str, comment: &str) -> App {
     App {
@@ -190,6 +210,7 @@ fn installed() -> Vec<App> {
                 };
                 let id = format!("{before}{id}");
                 if seen.insert(id.clone())
+                    && !TOOLS.contains(&id.as_str())
                     && let Ok(text) = std::fs::read(f.path())
                     && let Some(a) = read(&id, &String::from_utf8_lossy(&text), &lang)
                 {
@@ -288,9 +309,13 @@ pub fn pins(apps: &[App]) -> Vec<String> {
         return text.lines().map(|l| l.trim().into()).collect();
     }
     // At first, what most look for.
-    ["segfiles", "firefox", "segterm"]
+    // (The installer is only on the live system.)
+    ["seginstall", "segfiles", "firefox", "steam", "segterm"]
         .iter()
-        .filter_map(|p| Some(apps.iter().find(|a| a.cmd == *p)?.id.clone()))
+        .filter_map(|p| {
+            let is = |a: &&App| a.cmd == *p || a.id == *p;
+            Some(apps.iter().find(is)?.id.clone())
+        })
         .collect()
 }
 

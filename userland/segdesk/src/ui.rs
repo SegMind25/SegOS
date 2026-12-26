@@ -179,7 +179,7 @@ impl Ui {
     pub fn new(w: i32, h: i32) -> Ui {
         let t = crate::theme::saved();
         let (font, bold, mono) = fonts(t);
-        Ui {
+        let mut ui = Ui {
             w,
             h,
             px: vec![0; (w * h) as usize],
@@ -201,6 +201,28 @@ impl Ui {
             held: 0,
             title: String::new(),
             quit: false,
+        };
+        if crate::theme::beside_kde() {
+            ui.dress(true);
+        }
+        ui
+    }
+
+    /// Puts on the look that is chosen now; `plain` with KDE's shapes.
+    pub fn dress(&mut self, plain: bool) {
+        self.t = crate::theme::saved();
+        if plain {
+            // (Looks are for good; this happens when one is chosen.)
+            self.t = Box::leak(Box::new(self.t.plain()));
+        }
+        (self.font, self.bold, self.mono) = fonts(self.t);
+        for (to, name) in [
+            (&mut self.font, "NotoSans-Regular"),
+            (&mut self.bold, "NotoSans-SemiBold"),
+        ] {
+            if plain && let Some(f) = Font::named(name) {
+                *to = f;
+            }
         }
     }
 
@@ -210,7 +232,7 @@ impl Ui {
         self.clip = Rect::new(0, 0, w, h);
     }
 
-    fn one_shot_done(&mut self) {
+    pub(crate) fn one_shot_done(&mut self) {
         self.click = 0;
         self.rclick = false;
         self.wheel = 0;
@@ -653,10 +675,9 @@ pub fn home() -> std::path::PathBuf {
     std::env::var_os("HOME").map_or("/root".into(), Into::into)
 }
 
-/// The terminal of the desktop this runs in.
+/// The terminal, which is the same in all desktops.
 pub fn terminal() -> &'static str {
-    let kde = std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"));
-    if kde { "konsole" } else { "segterm" }
+    "segterm"
 }
 
 /// Starts a program of the desktop without waiting for it.
@@ -742,7 +763,7 @@ pub fn run(name: &str, args: &[String], w: i32, h: i32, app: &mut dyn App) {
 }
 
 /// The key press an event of key `code` is, with the modifiers' mask.
-fn key_of(code: u32, mods: u32) -> Key {
+pub(crate) fn key_of(code: u32, mods: u32) -> Key {
     let code = keypad(code, mods);
     // (With Control it is the key's letter, on any keyboard.)
     let ch = match mods & 4 {
@@ -1030,8 +1051,7 @@ impl Window<'_> {
             if theme.1.elapsed() > Duration::from_millis(900) {
                 let stamp = crate::theme::stamp();
                 if stamp != theme.0 {
-                    self.ui.t = crate::theme::saved();
-                    (self.ui.font, self.ui.bold, self.ui.mono) = fonts(self.ui.t);
+                    self.ui.dress(crate::theme::beside_kde());
                     self.dirty = true;
                 }
                 theme = (stamp, Instant::now());

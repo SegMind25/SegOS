@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=SegOS taskbar
+Comment=What KWin lets SegOS's own program do: see the windows and the screen
+Exec=/usr/bin/segdesk
+NoDisplay=true
+X-KDE-Wayland-Interfaces=org_kde_plasma_window_management
+X-KDE-DBUS-Restricted-Interfaces=org.kde.KWin.ScreenShot2

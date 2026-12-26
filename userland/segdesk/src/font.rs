@@ -66,7 +66,7 @@ impl Font {
     /// The font of this name (`DejaVuSans-Bold`), from where a system may
     /// keep it.
     pub fn named(name: &str) -> Option<Font> {
-        const PLACES: [&str; 4] = ["truetype/dejavu", "TTF", "dejavu", "truetype"];
+        const PLACES: [&str; 5] = ["truetype/dejavu", "TTF", "dejavu", "truetype", "noto"];
         PLACES
             .iter()
             .find_map(|d| Font::load(&format!("/usr/share/fonts/{d}/{name}.ttf")))

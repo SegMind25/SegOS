@@ -7,4 +7,4 @@ Icon=image-viewer
 Categories=Graphics;Viewer;
 Keywords=photo;picture;
 StartupWMClass=segview
-MimeType=image/png;image/jpeg;image/gif;image/webp;image/bmp;
+MimeType=image/png;image/jpeg;image/bmp;

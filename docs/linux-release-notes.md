@@ -29,6 +29,28 @@ disk.
   [protondb.com](https://www.protondb.com) and
   [areweanticheatyet.com](https://areweanticheatyet.com) tell which.
 
+### New in 0.4.0
+
+- **SegOS Light, a second desktop that takes about half the memory.** KDE's
+  windows, games and settings as before, with a taskbar of our own in Rust in
+  place of Plasma's: menu with search, pinned programs, tray, quick settings,
+  calendar, notifications, screenshots. Choose it on the login screen, bottom
+  left (*Desktop*), or in SegOS Settings, *Desktops*. The whole Plasma stays
+  the one it starts with.
+- **No more KDE wallet.** Browsers, Discord and KDE's programs save their
+  accounts in a keyring that opens with your login password, so no window asks
+  for a second one. An old wallet's accounts are moved: its password is asked
+  for that once. SegOS Settings, *Saved accounts* shows them and forgets them.
+- **A smaller download:** SegOS's own terminal, editor, image viewer,
+  archives, calculator, monitor and screenshots instead of KDE's beside them,
+  and the compilers are fetched when you first want a program of the AUR.
+- Fixed: after `passwd`, the login screen did not take the new password.
+- Fixed: the clock was UTC's. The installer asks for the nearest big city, and
+  SegOS Settings, *Date and time* changes it.
+- The whole Plasma takes less memory, too: one helper less.
+- For now, Light does not show the tray icons of old X11 programs (Wine), and
+  its taskbar is not sharp on screens that are enlarged.
+
 ### New in 0.3.0
 
 - **KDE Plasma is the desktop.** SegOS's own is no longer offered; the login

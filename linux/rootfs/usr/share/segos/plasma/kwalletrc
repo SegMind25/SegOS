@@ -1,5 +1,15 @@
-# No second password after logging in. Networks keep theirs in files that
-# only root may read.
+# Saved accounts are in GNOME's keyring, which opens with the login password:
+# nobody is asked for a second one. KWallet only passes on to it what KDE's
+# programs ask, and moves there what an older SegOS had saved.
 [Wallet]
-Enabled=false
+Enabled=true
 First Use=false
+
+[KSecretD]
+Enabled=false
+
+[Migration]
+MigrateTo3rdParty=true
+
+[org.freedesktop.secrets]
+apiEnabled=false

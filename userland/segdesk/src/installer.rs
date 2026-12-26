@@ -77,7 +77,9 @@ const FINISHED: usize = 8;
 const PARTS_SHOWN: usize = 7;
 /// The password's place in the account page's boxes; its repetition
 /// follows.
-const PASSWORD: usize = 3;
+const CITY: usize = 2;
+const USER: usize = 3;
+const PASSWORD: usize = 4;
 
 unsafe extern "C" {
     fn mount(
@@ -277,6 +279,8 @@ pub struct Choices {
     pub user: String,
     pub password: String,
     pub hostname: String,
+    /// The time zone, if a place was named.
+    pub zone: Option<String>,
     pub gaming: bool,
     /// The desktop theme's id.
     pub theme: &'static str,
@@ -558,6 +562,9 @@ fn configure(t: &str, ch: &Choices) -> io::Result<()> {
             format!("{hosts}127.0.1.1\t{}\n", ch.hostname),
         )?;
     }
+    if let Some(z) = &ch.zone {
+        crate::zones::install(t, z)?;
+    }
     // Root has no password: the user, an administrator, has sudo.
     segauth::lock(t, "root")?;
     segauth::add_user(t, &ch.user, &ch.full_name, Some(&ch.password), true)?;
@@ -642,8 +649,10 @@ struct App {
     place: usize,
     /// Yes to losing what is on the disk.
     confirmed: bool,
-    /// Your name, computer name, user name, password, and that again.
-    fields: [String; 5],
+    /// Your name, computer name, city, user name, password, and that again.
+    fields: [String; 6],
+    /// Where the city may be.
+    zones: Vec<crate::zones::Place>,
     field: usize,
     user_edited: bool,
     gaming: bool,
@@ -684,6 +693,7 @@ pub fn main(args: &[String]) {
             full_name: "SegOS User".into(),
             user: "user".into(),
             hostname: args.get(i + 2).cloned().unwrap_or("segos-pc".into()),
+            zone: None,
             gaming: true,
             theme: crate::theme::THEMES[0].id,
         };
@@ -733,7 +743,9 @@ fn run() -> io::Result<()> {
             String::new(),
             String::new(),
             String::new(),
+            String::new(),
         ],
+        zones: crate::zones::all(),
         field: 0,
         user_edited: false,
         gaming: true,
@@ -947,11 +959,19 @@ impl App {
         }
     }
 
+    /// The time zone of the city that was typed.
+    fn zone(&self) -> Option<String> {
+        let hits = crate::zones::find(&self.zones, &self.fields[CITY]);
+        hits.first().map(|p| p.zone.clone())
+    }
+
     /// What keeps the account page from being complete.
     fn account_problem(&self) -> Option<&'static str> {
-        let [_, host, user, password, again] = &self.fields;
+        let [_, host, city, user, password, again] = &self.fields;
         if host.is_empty() || host.starts_with('-') {
             Some("The computer needs a name that starts with a letter or digit.")
+        } else if !city.trim().is_empty() && !self.zones.is_empty() && self.zone().is_none() {
+            Some("SegOS does not know that city: try a bigger one, or the country.")
         } else if !segauth::valid_name(user) {
             Some("The user name starts with a letter.")
         } else if segauth::by_name("", user).is_some() {
@@ -1003,9 +1023,10 @@ impl App {
         let ch = Choices {
             place: self.places[self.place].clone(),
             full_name: self.fields[0].clone(),
-            user: self.fields[2].clone(),
+            user: self.fields[USER].clone(),
             password: self.fields[PASSWORD].clone(),
             hostname: self.fields[1].clone(),
+            zone: self.zone(),
             gaming: self.gaming,
             theme: crate::theme::THEMES[self.theme].id,
         };
@@ -1050,7 +1071,7 @@ impl App {
                 UP => self.field = (self.field + self.fields.len() - 1) % self.fields.len(),
                 BACKSPACE => {
                     self.fields[self.field].pop();
-                    if self.field == 2 {
+                    if self.field == USER {
                         self.user_edited = true;
                     }
                     self.derive_user();
@@ -1058,18 +1079,18 @@ impl App {
                 _ => {
                     if let Some(ch) = key_char(key, self.mods) {
                         let ok = match self.field {
-                            0 | PASSWORD.. => true,
+                            0 | CITY | PASSWORD.. => true,
                             _ => ch.is_ascii_alphanumeric() || ch == '-',
                         };
                         let most = if self.field >= PASSWORD { 128 } else { 32 };
                         if ok && self.fields[self.field].len() < most {
-                            let ch = if matches!(self.field, 0 | PASSWORD..) {
+                            let ch = if matches!(self.field, 0 | CITY | PASSWORD..) {
                                 ch
                             } else {
                                 ch.to_ascii_lowercase()
                             };
                             self.fields[self.field].push(ch);
-                            if self.field == 2 {
+                            if self.field == USER {
                                 self.user_edited = true;
                             }
                             self.derive_user();
@@ -1094,7 +1115,7 @@ impl App {
     /// The user name follows the name typed, until edited by hand.
     fn derive_user(&mut self) {
         if !self.user_edited {
-            self.fields[2] = self.fields[0]
+            self.fields[USER] = self.fields[0]
                 .split_whitespace()
                 .next()
                 .unwrap_or("")
@@ -1626,9 +1647,19 @@ impl App {
             "Who will use it, and what is it called?",
         );
         self.field(c, x, 160, width, 0, "Your name", "e.g. Ada Lovelace");
-        self.field(c, x, 240, width, 1, "Computer name", "segos-pc");
-        self.field(c, x, 320, width, 2, "User name", "ada");
         let half = (width - 16) / 2;
+        self.field(c, x, 240, half, 1, "Computer name", "segos-pc");
+        let label = match self.zone() {
+            Some(z) => {
+                let day = std::time::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_secs()) as i64 / 60;
+                let at = (day + crate::zones::offset(&z)).rem_euclid(1440);
+                format!("{z}, {:02}:{:02}", at / 60, at % 60)
+            }
+            None => "Nearest big city".into(),
+        };
+        let label = self.fit(&label, 14, half);
+        self.field(c, x + half + 16, 240, half, CITY, &label, "for the clock");
+        self.field(c, x, 320, width, USER, "User name", "ada");
         self.field(
             c,
             x,
@@ -1648,7 +1679,7 @@ impl App {
             "",
         );
         let note = match self.account_problem() {
-            Some(p) if !self.fields[2].is_empty() => p,
+            Some(p) if !self.fields[USER].is_empty() => p,
             _ => {
                 "Tab moves between the boxes. You log in with the user name and password; sudo asks for it too."
             }
@@ -1830,9 +1861,9 @@ impl App {
             (
                 "User",
                 if self.fields[0].is_empty() {
-                    self.fields[2].clone()
+                    self.fields[USER].clone()
                 } else {
-                    format!("{} ({})", self.fields[0], self.fields[2])
+                    format!("{} ({})", self.fields[0], self.fields[USER])
                 },
             ),
             (

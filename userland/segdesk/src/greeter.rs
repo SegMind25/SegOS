@@ -13,7 +13,7 @@ use crate::lock::{Choice, Lock};
 use crate::sessions::{self, Session};
 use crate::{logind, sys};
 use segauth::User;
-use std::io;
+use std::io::{self, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
 use std::os::unix::fs::{DirBuilderExt, chown};
 use std::os::unix::net::UnixStream;
@@ -56,19 +56,24 @@ pub fn main() -> io::Result<()> {
     loop {
         let mut devices = Devices::open();
         let choice = match auto.take() {
-            Some(u) => Some(Choice::Login(u, None)),
+            Some(u) => {
+                let live = std::path::Path::new("/etc/segos-live").exists();
+                // (Nothing there outlives the machine being on.)
+                let word = if live { "live" } else { "" };
+                Some(Choice::Login(u, None, word.into()))
+            }
             None => greet(&mut devices, last.as_deref(), std::mem::take(&mut say))?,
         };
         match choice {
             Some(Choice::PowerOff) => sys::halt(false),
             Some(Choice::Restart) => sys::halt(true),
-            Some(Choice::Login(u, desktop)) => {
+            Some(Choice::Login(u, desktop, word)) => {
                 let id = desktop.clone().unwrap_or_else(|| sessions::chosen(&u.home));
                 let all = sessions::all();
                 let which = all.iter().find(|s| s.id == id).unwrap_or(&all[0]);
                 println!("segdesk: {} logs in to {}", u.name, which.name);
                 let start = std::time::Instant::now();
-                let r = session(&u, &mut devices, which, desktop.is_some());
+                let r = session(&u, &mut devices, which, desktop.is_some(), &word);
                 if which.id != sessions::OWN {
                     quiet_console();
                     if start.elapsed() < Duration::from_secs(8) {
@@ -116,12 +121,29 @@ fn runtime_dir(u: &User) -> io::Result<String> {
     Ok(path)
 }
 
-/// Runs the desktop as `u` until it ends.
+/// The user's saved accounts (Brave's, Discord's, those of KDE's programs)
+/// are in GNOME's keyring, which opens with the login password: this puts it
+/// before the shell's command. (It fits in a pipe, so nobody waits.)
+fn with_keyring(command: String, word: &str) -> io::Result<(String, Option<OwnedFd>)> {
+    const KEYRING: &str = "/usr/bin/gnome-keyring-daemon";
+    if word.is_empty() || word.len() > 4096 || !std::path::Path::new(KEYRING).exists() {
+        return Ok((command, None));
+    }
+    let (read, mut write) = io::pipe()?;
+    write.write_all(word.as_bytes())?;
+    let read = OwnedFd::from(read);
+    let n = read.as_raw_fd();
+    let open = format!("{KEYRING} --daemonize --login <&{n} >/dev/null 2>&1");
+    Ok((format!("{open}; {command}"), Some(read)))
+}
+
+/// Runs the desktop as `u` until it ends. `word` is the password.
 fn session(
     u: &User,
     devices: &mut Devices,
     desktop: &Session,
     remember: bool,
+    word: &str,
 ) -> io::Result<std::process::ExitStatus> {
     let own = desktop.id == sessions::OWN;
     if !own {
@@ -143,11 +165,13 @@ fn session(
     let mut groups = segauth::groups("", u);
     groups.extend(SEAT.iter().filter_map(|g| segauth::group("", g)));
     let (uid, gid, home) = (u.uid, u.gid, u.home.clone());
+    let (command, key) = with_keyring(desktop.command(), word)?;
+    let key_fd = key.as_ref().map(|k| k.as_raw_fd());
     // A login shell, so that /etc/profile and ~/.profile count.
     let mut c = Command::new(&u.shell);
     c.arg("-l")
         .arg("-c")
-        .arg(desktop.command())
+        .arg(command)
         .env_clear()
         .envs(segauth::environment(u))
         .env("XDG_RUNTIME_DIR", runtime)
@@ -165,6 +189,9 @@ fn session(
             .env("XDG_SESSION_TYPE", kind)
             .env("XDG_SESSION_DESKTOP", &desktop.id)
             .env("DESKTOP_SESSION", &desktop.id);
+        if desktop.id == sessions::LIGHT {
+            c.env("XDG_DATA_DIRS", sessions::LIGHT_DATA);
+        }
         // An X server has its terminal as its input, and it is the user's.
         let tty = format!("/dev/tty{TERMINAL}");
         chown(&tty, Some(u.uid), None)?;
@@ -194,7 +221,7 @@ fn session(
             }
         }
         sys::session_limits();
-        for &fd in fds.iter().chain([&more]) {
+        for &fd in fds.iter().chain([&more]).chain(&key_fd) {
             sys::set_cloexec(fd, false)?;
         }
         segauth::become_ids(uid, gid, &groups)?;
@@ -208,7 +235,7 @@ fn session(
     // This process has one thread, so the fork may do anything.
     unsafe { c.pre_exec(start) };
     let mut child = c.spawn()?;
-    drop(theirs);
+    drop((theirs, key));
     let mut kept = Vec::new();
     let _ = sys::recv_with_fds(ours.as_raw_fd(), &mut [0u8; 1], &mut kept);
     // SAFETY: just received, nobody else's.

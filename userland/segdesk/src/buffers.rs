@@ -28,19 +28,28 @@ impl Buffer {
 }
 
 #[derive(Default)]
-pub struct Buffers(Vec<Buffer>);
+pub struct Buffers {
+    all: Vec<Buffer>,
+    /// What is under the window can be seen through it.
+    alpha: bool,
+}
 
 /// More than these are not made: then the desktop is far behind.
 const MOST: usize = 4;
 
 impl Buffers {
+    pub fn through(alpha: bool) -> Buffers {
+        let all = Vec::new();
+        Buffers { all, alpha }
+    }
+
     pub fn has(&self, id: u32) -> bool {
-        self.0.iter().any(|b| b.id == id)
+        self.all.iter().any(|b| b.id == id)
     }
 
     /// The desktop gave back buffer `id`; whether it is one of these.
     pub fn released(&mut self, id: u32) -> bool {
-        let b = self.0.iter_mut().find(|b| b.id == id);
+        let b = self.all.iter_mut().find(|b| b.id == id);
         b.map(|b| b.busy = false).is_some()
     }
 
@@ -54,33 +63,33 @@ impl Buffers {
         h: i32,
     ) -> io::Result<Option<&mut Buffer>> {
         // (Those of another size go, once the desktop is done with them.)
-        self.0.retain(|b| {
+        self.all.retain(|b| {
             let keep = b.busy || (b.w, b.h) == (w, h);
             if !keep {
                 b.drop(wl);
             }
             keep
         });
-        let i = match self.0.iter().position(|b| !b.busy) {
+        let i = match self.all.iter().position(|b| !b.busy) {
             Some(i) => i,
-            None if self.0.len() >= MOST => return Ok(None),
+            None if self.all.len() >= MOST => return Ok(None),
             None => {
-                self.0.push(new(wl, shm, w, h)?);
-                self.0.len() - 1
+                self.all.push(new(wl, shm, w, h, self.alpha)?);
+                self.all.len() - 1
             }
         };
-        self.0[i].busy = true;
-        Ok(Some(&mut self.0[i]))
+        self.all[i].busy = true;
+        Ok(Some(&mut self.all[i]))
     }
 
     pub fn clear(&mut self, wl: &mut Wl) {
-        for b in self.0.drain(..) {
+        for b in self.all.drain(..) {
             b.drop(wl);
         }
     }
 }
 
-fn new(wl: &mut Wl, shm: u32, w: i32, h: i32) -> io::Result<Buffer> {
+fn new(wl: &mut Wl, shm: u32, w: i32, h: i32, alpha: bool) -> io::Result<Buffer> {
     let len = (w * h * 4) as usize;
     let fd = sys::memfd(len)?;
     let map = sys::Map::new(fd, len, 0, true)?;
@@ -89,7 +98,7 @@ fn new(wl: &mut Wl, shm: u32, w: i32, h: i32) -> io::Result<Buffer> {
     wl.flush(&[fd])?;
     sys::close_fd(fd);
     let e = Event::new(pool, 0).u32(id).i32(0).i32(w).i32(h);
-    wl.send(e.i32(w * 4).u32(1)); // XRGB8888
+    wl.send(e.i32(w * 4).u32(!alpha as u32)); // ARGB8888, or without the A
     Ok(Buffer {
         map,
         w,

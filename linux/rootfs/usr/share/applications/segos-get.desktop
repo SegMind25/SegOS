@@ -2,7 +2,7 @@
 Type=Application
 Name=Get Programs
 Comment=Search Artix's programs and the AUR
-Exec=konsole -e segos-get --ask
+Exec=segterm -e segos-get --ask
 Icon=system-software-install
 Categories=System;PackageManager;
 Keywords=install;aur;brave;discord;apps;store;

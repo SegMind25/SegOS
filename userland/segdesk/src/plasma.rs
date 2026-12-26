@@ -30,7 +30,7 @@ tasks.writeConfig(\"launchers\", [
     \"applications:org.kde.dolphin.desktop\",
     \"applications:firefox.desktop\",
     \"applications:steam.desktop\",
-    \"applications:org.kde.konsole.desktop\"
+    \"applications:segterm.desktop\"
 ])
 panel.addWidget(\"org.kde.plasma.marginsseparator\")
 panel.addWidget(\"org.kde.plasma.systemtray\")
@@ -45,15 +45,20 @@ fn rgb(c: u32) -> String {
     format!("{},{},{}", c >> 16 & 0xff, c >> 8 & 0xff, c & 0xff)
 }
 
+/// The words' and the windows' colours: neutral, with a breath of the theme,
+/// whose own panel can be too strong for whole programs.
+pub fn base(t: &Theme) -> (u32, u32) {
+    let (ink, window) = match t.light {
+        true => (0x23_26_29, 0xef_f0_f1),
+        false => (0xfc_fc_fc, 0x24_27_2c),
+    };
+    (ink, lerp(window, t.panel, 90) & 0xff_ffff)
+}
+
 /// The colours in KDE's format, from a theme's.
 fn colours(t: &Theme, id: &str, name: &str) -> String {
-    // Windows are neutral, with a breath of the theme: its own panel can be
-    // too strong for whole programs.
-    let (ink, paper, window) = match t.light {
-        true => (0x23_26_29, 0xff_ff_ff, 0xef_f0_f1),
-        false => (0xfc_fc_fc, 0x17_19_1d, 0x24_27_2c),
-    };
-    let window = lerp(window, t.panel, 90);
+    let (ink, window) = base(t);
+    let paper = if t.light { 0xff_ff_ff } else { 0x17_19_1d };
     let view = lerp(paper, t.content, 90);
     let button = lerp(window, ink, if t.light { 8 } else { 14 });
     let dim = lerp(ink, window, 95);

@@ -66,9 +66,8 @@ const PACKAGES: &[&str] = &[
     "unzip",
     "util-linux",
     "which",
-    // Programs of the AUR are built with these (segos-get).
-    "base-devel",
-    "git",
+    // (What builds programs of the AUR is 430 MB: segos-get fetches it when
+    // somebody wants one.)
     "openssl",
     // The kernel, and what devices' own processors run.
     "linux-zen",
@@ -135,8 +134,9 @@ const PACKAGES: &[&str] = &[
     "squashfs-tools",
 ];
 
-/// The desktop, for our package and with it for the disc. (Not all of KDE's
-/// programs: those that a computer needs on its first day.)
+/// The desktop, for our package and with it for the disc. (None of KDE's
+/// programs that SegOS has one of its own for: terminal, editor, pictures,
+/// archives, calculator, monitor, screenshots. They are a tenth of the size.)
 const PLASMA: &[&str] = &[
     "plasma-desktop",
     "plasma-workspace",
@@ -147,21 +147,13 @@ const PLASMA: &[&str] = &[
     "power-profiles-daemon-dinit",
     "bluedevil",
     "kscreen",
-    "kinfocenter",
-    "plasma-systemmonitor",
     "kde-gtk-config",
     "breeze-gtk",
     "polkit-kde-agent",
     "xdg-desktop-portal-kde",
     "dolphin",
     "kio-admin",
-    "konsole",
-    "kate",
-    "ark",
     "7zip",
-    "gwenview",
-    "spectacle",
-    "kcalc",
     "ffmpegthumbs",
 ];
 
@@ -193,6 +185,9 @@ const NEEDS: &[&str] = &[
     "ttf-liberation",
     "vulkan-tools",
     "wireplumber",
+    "wl-clipboard",
+    // Where programs save their accounts, behind the login password.
+    "gnome-keyring",
     "xdg-desktop-portal",
     "xdg-desktop-portal-gtk",
     "xdg-user-dirs",
@@ -447,6 +442,7 @@ ROOT.IMG  the system (squashfs)\r\n";
 /// an empty disk, and that starts on its own.
 pub fn test(iso: &Path) -> Result<(), String> {
     const PASSWORD: &str = "correct horse";
+    const NEW: &str = "battery staple 9";
     let disk = root().join("target/linux/disk.img");
     let _ = std::fs::remove_file(&disk);
     std::fs::File::create(&disk)
@@ -470,6 +466,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
             30,
         )?;
         plasma(m)?;
+        accounts(m, true)?;
         sound(m)?;
         m.run(
             "loginctl show-session --property=Active $(loginctl list-sessions --no-legend | \
@@ -620,8 +617,40 @@ pub fn test(iso: &Path) -> Result<(), String> {
         return Err("the password does not open the locked screen".into());
     }
     windows(&mut m)?;
+    // The clock's place, without a password, and only one that exists.
     m.run(
-        &format!("echo '{PASSWORD}' | sudo -S segos-initramfs; echo MADE-$?"),
+        "sudo -n /usr/lib/segos/zone set Asia/Dubai; echo ZONE$(date +%z)",
+        "ZONE+0400",
+        30,
+    )?;
+    m.run(
+        "sudo -n /usr/lib/segos/zone set ../../../etc/shadow 2> /dev/null; echo NOZONE-$?",
+        "NOZONE-2",
+        30,
+    )?;
+    // Another password, in the way of all Linuxes: it opens the desktop and
+    // the accounts that were saved with the old one. And the light desktop.
+    accounts(&mut m, true)?;
+    let whole = memory(&mut m)?;
+    m.run(
+        &format!("printf '{PASSWORD}\\n{NEW}\\n{NEW}\\n' | passwd; echo PASSWD-$?"),
+        "PASSWD-0",
+        60,
+    )?;
+    m.run(
+        "echo segos-light > ~/.config/segdesk/session; \
+         gdbus call --session -d org.kde.Shutdown -o /Shutdown -m org.kde.Shutdown.logout; \
+         for i in $(seq 90); do pidof kwin_wayland > /dev/null || break; sleep 1; done; sleep 15; \
+         echo OUT-$(pidof kwin_wayland | wc -w)",
+        "OUT-0",
+        150,
+    )?;
+    crate::type_usb(&format!("{NEW}\n"))?;
+    light(&mut m, whole)?;
+    accounts(&mut m, false)?;
+    windows(&mut m)?;
+    m.run(
+        &format!("echo '{NEW}' | sudo -S segos-initramfs; echo MADE-$?"),
         "MADE-0",
         120,
     )?;
@@ -632,20 +661,86 @@ pub fn test(iso: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Waits for Plasma, and has the shell on the serial port speak to it.
-fn plasma(m: &mut Machine) -> Result<(), String> {
-    m.run(
-        "for i in $(seq 240); do P=$(pidof -s plasmashell) && [ -n \"$(tr '\\0' '\\n' < \
+/// Waits for the desktop that has `shell`, and has the shell on the serial
+/// port speak to it.
+fn desktop(m: &mut Machine, shell: &str) -> Result<(), String> {
+    let wait = format!(
+        "for i in $(seq 240); do P=$(pidof -s {shell}) && [ -n \"$(tr '\\0' '\\n' < \
          /proc/$P/environ 2>/dev/null | grep ^DISPLAY=)\" ] && break; sleep 1; done; \
          while IFS= read -r l; do export \"$l\"; done < <(tr '\\0' '\\n' < /proc/$P/environ | \
          grep -E '^(WAYLAND_DISPLAY|DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS|XDG_[A-Z_]*)='); \
-         echo ON-$XDG_CURRENT_DESKTOP",
-        "ON-KDE",
-        300,
+         echo ON-$XDG_CURRENT_DESKTOP-$XDG_SESSION_DESKTOP"
+    );
+    m.run(&wait, "ON-KDE", 300).map(|_| ())
+}
+
+/// A program saves an account (`new`), and has it again, without a question:
+/// it is behind the login password, and no file has it in plain words.
+fn accounts(m: &mut Machine, new: bool) -> Result<(), String> {
+    let save = "printf s3cret | timeout 20 secret-tool store --label=Test app segos-test; ";
+    let ask = "echo SAVED-$(timeout 20 secret-tool lookup app segos-test)-$(cat \
+               ~/.local/share/keyrings/* | grep -c s3cret)";
+    let all = format!("{}{ask}", if new { save } else { "" });
+    m.run(&all, "SAVED-s3cret-0", 60).map(|_| ())
+}
+
+/// The memory that the user's programs take, in MB: each one's own, and its
+/// part of what several have.
+fn memory(m: &mut Machine) -> Result<u32, String> {
+    let said = m.run(
+        "sleep 20; echo TAKES-$(cat /proc/[0-9]*/smaps_rollup 2>/dev/null | \
+         awk '/^Pss:/ { s += $2 } END { print int(s / 1024) }')-MB",
+        "-MB",
+        90,
     )?;
+    let n = said
+        .rsplit("TAKES-")
+        .next()
+        .and_then(|s| s.split('-').next());
+    n.and_then(|n| n.parse().ok())
+        .ok_or(format!("how much memory is that? {said}"))
+}
+
+/// The light desktop, with a taskbar of ours, in much less than `whole` MB.
+fn light(m: &mut Machine, whole: u32) -> Result<(), String> {
+    desktop(m, "segbar")?;
+    let takes = memory(m)?;
+    println!("xtask: Plasma takes {whole} MB of memory, the light one {takes} MB");
+    if takes * 10 > whole * 7 {
+        return Err("the light desktop is not light".into());
+    }
+    m.run(
+        "echo LIGHT-$XDG_SESSION_DESKTOP-$(pidof plasmashell kactivitymanagerd \
+         xdg-desktop-portal-gtk ksecretd | wc -w)",
+        "LIGHT-segos-light-0",
+        30,
+    )?;
+    // What was copied is still there when its program is not.
+    m.run(
+        "printf kept | wl-copy; sleep 3; pkill wl-copy; sleep 3; \
+         echo PASTE-$(timeout 10 wl-paste -n)-$(pidof wl-copy | wc -w)",
+        "PASTE-kept-0",
+        60,
+    )?;
+    // Its menu opens with its key, finds a program and starts it.
+    crate::send_key("meta_l")?;
+    std::thread::sleep(std::time::Duration::from_secs(5));
+    crate::type_usb("calcu\n")?;
+    m.run(
+        "for i in $(seq 30); do pidof segcalc > /dev/null && break; sleep 1; done; \
+         echo MENU-$(pidof segcalc | wc -w); pkill segcalc",
+        "MENU-1",
+        60,
+    )
+    .map(|_| ())
+}
+
+/// Waits for Plasma.
+fn plasma(m: &mut Machine) -> Result<(), String> {
+    desktop(m, "plasmashell")?;
     // The taskbar with its four programs, from SegOS's look.
     m.run(
-        "for i in $(seq 60); do grep -q 'launchers=.*dolphin.*firefox.*steam.*konsole' \
+        "for i in $(seq 60); do grep -q 'launchers=.*dolphin.*firefox.*steam.*segterm' \
          ~/.config/plasma-org.kde.plasma.desktop-appletsrc 2>/dev/null && break; sleep 1; done; \
          echo BAR-$(grep -c ^launchers= ~/.config/plasma-org.kde.plasma.desktop-appletsrc)-$(cat \
          ~/.config/kdedefaults/package)",
@@ -698,7 +793,7 @@ fn windows(m: &mut Machine) -> Result<(), String> {
             crate::send_key("7")?;
         }
         let shot = format!(
-            "sleep 3; timeout 60 spectacle -b -n -a -o /tmp/calc{n}.ppm 2>/dev/null; \
+            "sleep 3; timeout 60 segshot --window --out /tmp/calc{n}.ppm; \
              echo SHOT{n}-$(ls /tmp/calc{n}.ppm | wc -l)"
         );
         m.run(&shot, &format!("SHOT{n}-1"), 90)?;
@@ -757,7 +852,7 @@ fn gears(iso: &Path) -> Result<(), String> {
     // Two pictures of the screen, as the Print key makes them: the faces of
     // the gears each have one colour, and they turn.
     m.run(
-        "for n in 1 2; do timeout 60 spectacle -b -n -f -o /tmp/shot$n.ppm 2>/dev/null; sleep 2; \
+        "for n in 1 2; do timeout 60 segshot --screen --out /tmp/shot$n.ppm; sleep 2; \
          done; echo SHOTS-$(ls /tmp/shot?.ppm | wc -l)",
         "SHOTS-2",
         150,

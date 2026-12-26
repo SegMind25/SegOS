@@ -96,6 +96,8 @@ pub fn programs(dest: &Path) -> Result<(), String> {
         "segcalc",
         "segmonitor",
         "segsettings",
+        "segbar",
+        "segshot",
         "segwin",
         "segopen",
         "segshare",

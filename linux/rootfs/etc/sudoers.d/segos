@@ -4,3 +4,5 @@
 %wheel ALL=(root) NOPASSWD: /usr/lib/segos/update ""
 # How much swap there is (Settings, Memory): a number, and nothing else.
 %wheel ALL=(root) NOPASSWD: /usr/lib/segos/memory set [0-9], /usr/lib/segos/memory set [0-9][0-9]
+# The time zone (Settings, Date and time): it takes only those that exist.
+%wheel ALL=(root) NOPASSWD: /usr/lib/segos/zone set *

@@ -111,6 +111,8 @@
             <li><strong>Everything else about the desktop:</strong> <em>System Settings</em> in the menu.</li>
             <li><strong>Gaming mode, swap, hardware, other desktops:</strong> <em>SegOS Settings</em> in the menu.</li>
             <li><strong>Light and dark:</strong> System Settings, <em>Global Theme</em> has SegOS&rsquo;s seven looks, each light and dark.</li>
+            <li><strong>Saved accounts:</strong> what browsers and other programs remember opens with your login password. SegOS Settings, <em>Saved accounts</em> shows and forgets it.</li>
+            <li><strong>The clock is wrong?</strong> SegOS Settings, <em>Date and time</em>: type your city or country.</li>
             <li><strong>Discord:</strong> <code>segos-get discord</code> in the terminal.</li>
             <li><strong>Is all well?</strong> <code>segos-check</code> in the terminal looks through the whole system, sound and microphone too, and says what is wrong.</li>
             <li><strong>Smooth games:</strong> play in full screen, not in a window: only then the pictures go straight to the screen.</li>
@@ -148,7 +150,7 @@
           <ol>
             <li>Start from the stick and open <strong>Install SegOS</strong> on the desktop.</li>
             <li><strong>Disk:</strong> the free space keeps what is there; all of a disk erases it.</li>
-            <li><strong>Your computer:</strong> your name, a user name and a password. Remember it.</li>
+            <li><strong>Your computer:</strong> your name, the nearest big city for the clock, a user name and a password. Remember it.</li>
             <li><strong>Summary:</strong> read it. Nothing has changed until you press <em>Install now</em>.</li>
             <li>When it is finished, restart and take the stick out.</li>
           </ol>
@@ -178,10 +180,11 @@
             <figcaption>Quicker reactions while one game runs</figcaption>
             <pre><code>segos-gamemode run GAME</code></pre>
           </figure>
-          <p>If signing in fails, look at the clock first: a wrong date makes it fail. System Settings, <em>Date &amp; Time</em>.</p>
+          <p>If signing in fails, look at the clock first: a wrong date makes it fail. SegOS Settings, <em>Date and time</em>.</p>
         </section>
         <section id="desktops">
           <h2>Use another desktop</h2>
+          <p><strong>SegOS Light</strong> is on every SegOS: Plasma&rsquo;s windows with a taskbar of our own in Rust, for about half the memory. Log out, press <em>Desktop</em> at the bottom left of the login screen until it says &ldquo;SegOS Light&rdquo;, and log in. The same button brings the whole Plasma back.</p>
           <p>SegOS Settings, <strong>Desktops</strong> adds COSMIC (written in Rust), Hyprland, niri, Xfce, LXQt, GNOME or Sway. Log out, and choose it with the button at the bottom left of the login screen. Plasma stays and is always there to go back to.</p>
           <p class="notice">This is new and has not been tried with all of them on real PCs yet.</p>
         </section>
@@ -211,14 +214,14 @@
           <figure class="cmd">
             <figcaption>3. Download the new version and check it</figcaption>
             <pre><code>cd ~
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.3.0</span>/segos-linux-<span data-version>0.3.0</span>-1-x86_64.pkg.tar.zst
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.3.0</span>/SHA256SUMS
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.4.0</span>/segos-linux-<span data-version>0.4.0</span>-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.4.0</span>/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS</code></pre>
           </figure>
           <p>The last line has to end in <strong>OK</strong>. If it does not, stop there and download again.</p>
           <figure class="cmd">
             <figcaption>4. Install it</figcaption>
-            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.3.0</span>-1-x86_64.pkg.tar.zst</code></pre>
+            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.4.0</span>-1-x86_64.pkg.tar.zst</code></pre>
           </figure>
           <p>Then restart the computer; the first command now names the new version.</p>
           <p><strong>From before 0.3.0:</strong> step 4 also fetches KDE Plasma, which is the desktop now, about 400&nbsp;MB. Your files and programs stay. SegOS&rsquo;s own desktop is gone from the login screen.</p>

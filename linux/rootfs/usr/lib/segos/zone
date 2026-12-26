@@ -1,0 +1,14 @@
+#!/bin/sh
+# The computer's time zone: `zone set Africa/Casablanca`, one of those in
+# /usr/share/zoneinfo and nothing else (Settings, Date and time).
+export PATH=/usr/bin LC_ALL=C
+all=/usr/share/zoneinfo
+case $2 in
+"" | *[!A-Za-z0-9_+/-]* | /* | -*) known= ;;
+*) known=$(awk -F '\t' -v z="$2" '!/^#/ && $3 == z { print 1; exit }' $all/zone.tab) ;;
+esac
+if [ "$1" != set ] || [ -z "$known" ]; then
+	echo "usage: zone set PLACE (one of $all/zone.tab)" >&2
+	exit 2
+fi
+ln -sfn "$all/$2" /etc/localtime

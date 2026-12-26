@@ -175,6 +175,12 @@ pub fn choose(home: &str, id: &str) -> std::io::Result<()> {
     std::fs::write(f, format!("{id}\n"))
 }
 
+/// KWin with our own taskbar (see session.rs).
+pub const LIGHT: &str = "segos-light";
+/// What only that one has: keys, and services it goes without. (The bus
+/// looks here too, so it is set before that starts.)
+pub const LIGHT_DATA: &str = "/usr/share/segos/light:/usr/local/share:/usr/share";
+
 impl Session {
     /// The shell's command that starts it, in a login shell of the user.
     pub fn command(&self) -> String {

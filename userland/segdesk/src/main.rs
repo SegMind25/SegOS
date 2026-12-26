@@ -13,8 +13,10 @@
 //!     segos-hardware [--all]   (what is in this computer)
 //!     segos-theme [list | next | NAME]   (pixel, segos, ubuntu, ...)
 
+mod accounts;
 mod apps;
 mod archive;
+mod bar;
 mod battery;
 mod buffers;
 mod bus;
@@ -72,6 +74,7 @@ mod view;
 mod win;
 mod wire;
 mod x;
+mod zones;
 
 use desk::{Client, Desk};
 use std::os::fd::AsRawFd;
@@ -93,6 +96,7 @@ fn main() {
         "segcalc" => Some(calc::main as _),
         "segmonitor" => Some(monitor::main as _),
         "segsettings" => Some(settings::main as _),
+        "segbar" | "segshot" => Some(bar::main as _),
         "segwin" => Some(win::main as _),
         "segopen" => Some(open::main as _),
         "segshare" => Some(share::main as _),

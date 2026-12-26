@@ -48,6 +48,11 @@ from_aur() {
 	mkdir -p "$work" || return 1
 	curl -fsS --get --data-urlencode "arg[]=$name" "$aur/rpc/v5/info" > "$work/info" ||
 		{ fail "The AUR did not answer."; return; }
+	# (The compilers: large, and only for this.)
+	pacman -T base-devel > /dev/null 2>&1 || {
+		echo "What builds programs is fetched first, about 100 MB. Only this once."
+		sudo pacman -S --needed --noconfirm base-devel || return 1
+	}
 	base=$(field PackageBase "$work/info")
 	[ -n "$base" ] || { fail "$name is neither at Artix nor in the AUR."; return; }
 	bold "$name is in the AUR"

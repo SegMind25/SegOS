@@ -108,7 +108,7 @@ fn settings(c: &Computer, look: &str, layouts: &str) -> Vec<(&'static str, Strin
     all
 }
 
-fn plasma(c: &mut Command, runtime: &str) -> std::io::Result<()> {
+fn plasma(c: &mut Command, runtime: &str, light: bool) -> std::io::Result<()> {
     let computer = Computer {
         memory: crate::monitor::memory("MemTotal"),
         processors: std::thread::available_parallelism().map_or(1, |n| n.get()),
@@ -132,7 +132,29 @@ fn plasma(c: &mut Command, runtime: &str) -> std::io::Result<()> {
     let old = std::env::var("XDG_CONFIG_DIRS").unwrap_or_default();
     let old = if old.is_empty() { "/etc/xdg" } else { &old };
     c.env("XDG_CONFIG_DIRS", format!("{dir}:{SETTINGS}:{old}"));
+    // What answers programs that ask for a file or the screen: without
+    // GTK's, which would be started beside KDE's.
+    let which = if light { "light" } else { "plasma" };
+    c.env(
+        "XDG_DESKTOP_PORTAL_DIR",
+        format!("/usr/share/segos/{which}/portals"),
+    );
     Ok(())
+}
+
+/// SegOS's light Plasma: KWin with `segbar` in place of Plasma's shell. To
+/// all programs it is KDE, so that they look and work as in Plasma.
+fn light(c: &mut Command) {
+    c.args([
+        "--xwayland",
+        "--exit-with-session",
+        "/usr/bin/segbar --keep",
+    ])
+    .env("XDG_CURRENT_DESKTOP", "KDE")
+    .env("XDG_SESSION_DESKTOP", "segos-light")
+    .env("XDG_MENU_PREFIX", "plasma-")
+    .env("KDE_FULL_SESSION", "true")
+    .env("KDE_SESSION_VERSION", "6");
 }
 
 /// Shows a message with a button while there are updates.
@@ -145,7 +167,7 @@ fn updates() {
             .stdin(Stdio::null())
             .output();
         if ask.is_ok_and(|o| o.stdout.starts_with(b"now")) {
-            let mut c = Command::new("konsole");
+            let mut c = Command::new("segterm");
             c.args(["-e", "/usr/bin/segos-update", "--ask"]);
             let _ = c.stdin(Stdio::null()).status();
         }
@@ -162,10 +184,17 @@ pub fn main(args: &[String]) {
     sound(&runtime);
     let mut c = Command::new(&args[1]);
     c.args(&args[2..]);
-    if args.iter().any(|a| a.contains("startplasma")) {
-        if let Err(e) = plasma(&mut c, &runtime) {
-            eprintln!("segos-session: Plasma's settings: {e}");
-        }
+    let is_light = args[1] == "kwin_wayland";
+    let is_plasma = args.iter().any(|a| a.contains("startplasma"));
+    if (is_plasma || is_light)
+        && let Err(e) = plasma(&mut c, &runtime, is_light)
+    {
+        eprintln!("segos-session: Plasma's settings: {e}");
+    }
+    if is_light {
+        light(&mut c);
+    }
+    if is_plasma {
         updates();
     }
     let code = match c.status() {

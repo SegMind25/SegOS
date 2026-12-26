@@ -2,7 +2,7 @@
 //! session's bus): shown at the top right for a while, and kept in the
 //! quick panel until it is read.
 
-use crate::bus::{self, Body, Bus, Call, Reader, Value};
+use crate::bus::{self, Any, Body, Bus, Call, Reader, Value};
 use std::io::{self, Write};
 use std::os::unix::net::UnixStream;
 use std::sync::{Arc, Mutex};
@@ -10,6 +10,11 @@ use std::time::{Duration, Instant};
 
 const NAME: &str = "org.freedesktop.Notifications";
 const PATH: &str = "/org/freedesktop/Notifications";
+/// The same for programs in a box of their own (Flatpak), which ask the
+/// portal: it passes theirs on to who has this name.
+const BOXED: &str = "org.freedesktop.impl.portal.desktop.segos";
+const BOXED_PATH: &str = "/org/freedesktop/portal/desktop";
+const BOXED_KIND: &str = "org.freedesktop.impl.portal.Notification";
 /// The oldest are forgotten.
 const MOST: usize = 30;
 const SHOWN: Duration = Duration::from_secs(6);
@@ -32,12 +37,22 @@ pub struct Note {
     pub up: bool,
 }
 
+/// A note's program, that one's own name for it, and what a click does.
+struct Boxed {
+    note: u32,
+    app: String,
+    name: String,
+    action: Option<String>,
+}
+
 #[derive(Default)]
 struct Inside {
     notes: Vec<Note>,
     last: u32,
     /// Do not show any.
     quiet: bool,
+    /// Those that came through the portal.
+    boxed: Vec<Boxed>,
     bus: Option<UnixStream>,
     serial: u32,
 }
@@ -174,8 +189,77 @@ impl Notes {
             let mut b = Body::default();
             b.u32(id);
             b.text("default");
-            self.signal("ActionInvoked", "us", &b);
+            match self.boxed_click(id) {
+                Some(b) => self.send(|n| {
+                    let c = Call {
+                        to: "",
+                        path: BOXED_PATH,
+                        interface: BOXED_KIND,
+                        name: "ActionInvoked",
+                        signature: "sssav",
+                    };
+                    bus::any(bus::SIGNAL, n, &c, None, &b)
+                }),
+                None => self.signal("ActionInvoked", "us", &b),
+            }
         }
+        self.end(id, 2);
+    }
+
+    /// What the program in a box is told of a click on `id`.
+    fn boxed_click(&self, id: u32) -> Option<Body> {
+        let i = self.0.lock().unwrap();
+        let x = i.boxed.iter().find(|x| x.note == id)?;
+        let mut b = Body::default();
+        b.text(&x.app);
+        b.text(&x.name);
+        b.text(x.action.as_deref().unwrap_or(""));
+        b.u32(0);
+        Some(b)
+    }
+
+    /// The note that a program in a box calls `name`, taken off the list.
+    fn unbox(&self, app: &str, name: &str) -> u32 {
+        let mut i = self.0.lock().unwrap();
+        let at = i.boxed.iter().position(|x| x.app == app && x.name == name);
+        at.map_or(0, |at| i.boxed.remove(at).note)
+    }
+
+    /// One from the portal: AddNotification's program, name and the rest.
+    fn add_boxed(&self, said: &[Any]) -> Option<()> {
+        let (app, name, about) = (said.first()?.text()?, said.get(1)?.text()?, said.get(2)?);
+        let word = |k: &str| about.get(k).and_then(Any::text);
+        let action = word("default-action").map(str::to_string);
+        let urgent = word("priority") == Some("urgent");
+        let note = Note {
+            id: 0,
+            app: app.rsplit('.').next()?.into(),
+            icon: app.into(),
+            title: plain(word("title").unwrap_or("")),
+            text: plain(word("body").unwrap_or("")),
+            at: (0, 0),
+            action: action.is_some(),
+            until: (!urgent).then(|| Instant::now() + SHOWN),
+            up: true,
+        };
+        let instead = self.unbox(app, name);
+        let there = self.0.lock().unwrap().notes.iter().any(|n| n.id == instead);
+        let id = self.add(if there { instead } else { 0 }, note);
+        let mut i = self.0.lock().unwrap();
+        i.boxed.push(Boxed {
+            note: id,
+            app: app.into(),
+            name: name.into(),
+            action,
+        });
+        if i.boxed.len() > MOST {
+            i.boxed.remove(0);
+        }
+        Some(())
+    }
+
+    /// Forgets one that the user does not want.
+    pub fn dismiss(&self, id: u32) {
         self.end(id, 2);
     }
 
@@ -238,6 +322,11 @@ impl Notes {
         bus.stream.write_all(&hello)?;
         let ask = bus::message(2, &call("RequestName", "su"), &b);
         bus.stream.write_all(&ask)?;
+        let mut b = Body::default();
+        b.text(BOXED);
+        b.u32(4);
+        let ask = bus::message(3, &call("RequestName", "su"), &b);
+        bus.stream.write_all(&ask)?;
         self.0.lock().unwrap().bus = Some(bus.stream.try_clone()?);
         loop {
             bus.until = Instant::now() + Duration::from_secs(3600);
@@ -267,6 +356,16 @@ impl Notes {
                 let id = notify(body).map(|(instead, n)| self.add(instead, n));
                 b.u32(id.unwrap_or(0));
                 signature = "u";
+            }
+            "AddNotification" => {
+                let said = Reader::new(body).all(&h.signature).unwrap_or_default();
+                let _ = self.add_boxed(&said);
+            }
+            "RemoveNotification" => {
+                let mut r = Reader::new(body);
+                if let (Some(app), Some(name)) = (r.text(), r.text()) {
+                    self.end(self.unbox(&app, &name), 3);
+                }
             }
             "CloseNotification" => {
                 self.end(Reader::new(body).u32().unwrap_or(0), 3);
@@ -384,5 +483,27 @@ mod tests {
         n.set_quiet(true);
         n.say("a", "three", "");
         assert!(!n.all()[0].up);
+    }
+
+    #[test]
+    fn those_of_programs_in_a_box() {
+        let t = |s: &str| Any::Text(s.into());
+        let pair = |k: &str, v: &str| Any::List(vec![t(k), t(v)]);
+        let n = Notes::default();
+        let about = |title| {
+            Any::List(vec![
+                pair("title", title),
+                pair("default-action", "app.open"),
+            ])
+        };
+        let say = |title| n.add_boxed(&[t("com.discordapp.Discord"), t("call"), about(title)]);
+        assert!(say("One").is_some() && say("Two").is_some());
+        let all = n.all();
+        assert_eq!((all.len(), all[0].title.as_str()), (1, "Two"));
+        assert_eq!(all[0].app, "Discord");
+        assert!(n.boxed_click(all[0].id).is_some());
+        let id = n.unbox("com.discordapp.Discord", "call");
+        assert_eq!(id, all[0].id);
+        assert_eq!(n.unbox("com.discordapp.Discord", "call"), 0);
     }
 }

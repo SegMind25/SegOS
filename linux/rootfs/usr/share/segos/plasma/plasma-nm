@@ -1,0 +1,4 @@
+# Networks keep their passwords in files that only root may read, so that
+# Wi-Fi is there before anybody logs in.
+[General]
+SystemConnectionsByDefault=true

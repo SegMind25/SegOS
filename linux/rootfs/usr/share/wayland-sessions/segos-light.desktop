@@ -1,0 +1,7 @@
+[Desktop Entry]
+Name=SegOS Light
+Comment=Plasma's windows with SegOS's own taskbar in Rust: for little memory
+Exec=kwin_wayland
+TryExec=kwin_wayland
+DesktopNames=KDE
+Type=Application

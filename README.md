@@ -15,9 +15,11 @@ of [Artix Linux](https://artixlinux.org).
 
 - **KDE Plasma, made light**: no blur, splash screen or file indexer; seven
   looks, light and dark.
+- **SegOS Light**: a second desktop for about half the memory, KDE's windows
+  with a taskbar of our own in Rust (`userland/segdesk/src/bar`).
 - **Its own tools in Rust** (`userland/segdesk`): login screen, installer,
   what starts sound and the microphone, *SegOS Settings*, and light programs
-  beside KDE's (files, text editor, image viewer, archives, calculator,
+  in place of KDE's (files, text editor, image viewer, archives, calculator,
   system monitor, terminal). No third-party crates.
 - **Linux's drivers and programs**: `pacman`, Steam, Firefox, and
   `segos-get` for Artix and the AUR.

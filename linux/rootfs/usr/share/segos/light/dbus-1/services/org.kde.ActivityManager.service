@@ -1,0 +1,4 @@
+# Plasma's activities, which the light desktop has not: 13 MB of memory.
+[D-BUS Service]
+Name=org.kde.ActivityManager
+Exec=/usr/bin/false

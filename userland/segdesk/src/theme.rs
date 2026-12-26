@@ -92,6 +92,29 @@ impl Theme {
         }
     }
 
+    /// SegOS's look with KDE's plain shapes, for its programs beside
+    /// Plasma's: flat, round, and hardly coloured.
+    pub fn plain(&self) -> Theme {
+        let (ink, paper) = crate::plasma::base(self);
+        let up = |k| crate::gfx::lerp(paper, ink, k) & 0xff_ffff;
+        Theme {
+            pixel: false,
+            radius: 8,
+            panel: paper,
+            panel_alpha: 255,
+            text: ink,
+            dim: up(150),
+            title: (paper, paper),
+            title_idle: (paper, paper),
+            title_text: ink,
+            title_text_idle: up(150),
+            menu: paper,
+            select: up(30),
+            content: up(if self.light { 0 } else { 10 }),
+            ..*self
+        }
+    }
+
     /// A little of the text's colour, over what is there: bright on dark
     /// things, dark on bright ones.
     pub fn veil(&self, alpha: u8) -> u32 {
@@ -398,6 +421,11 @@ pub fn saved() -> &'static Theme {
         .unwrap_or(&all(light)[0])
 }
 
+/// Whether KDE's windows are around this program: in Plasma, whole or light.
+pub fn beside_kde() -> bool {
+    std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| d.contains("KDE"))
+}
+
 /// What Plasma calls this look (see plasma.rs).
 pub fn plasma_name(t: &Theme) -> String {
     format!("org.segos.{}{}", t.id, if t.light { ".light" } else { "" })
@@ -439,6 +467,13 @@ pub fn tell(t: &Theme) {
             .stderr(std::process::Stdio::null())
             .status();
     }
+    if beside_kde() {
+        let _ = std::process::Command::new("plasma-apply-lookandfeel")
+            .args(["-a", &plasma_name(t)])
+            .stdin(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status();
+    }
 }
 
 /// GTK's settings with only this one changed.
@@ -462,11 +497,43 @@ fn with_dark(was: &str, dark: bool) -> String {
     out.join("\n") + "\n"
 }
 
-/// Minutes the local time is ahead of UTC.
+/// Minutes the local time is ahead of UTC: as chosen, or in the system's
+/// time zone.
 pub fn offset() -> i64 {
     let at = |f: PathBuf| std::fs::read_to_string(f).ok()?.trim().parse().ok();
     let own = own("timezone").and_then(at);
-    own.or_else(|| at(system("timezone"))).unwrap_or(0)
+    own.or_else(|| at(system("timezone")))
+        .or_else(|| {
+            let now = std::time::UNIX_EPOCH.elapsed().ok()?.as_secs() as i64;
+            zone_offset(&std::fs::read("/etc/localtime").ok()?, now)
+        })
+        .unwrap_or(0)
+}
+
+/// The same from a time zone's file (TZif, its first and older part, which
+/// goes to 2037).
+pub fn zone_offset(z: &[u8], now: i64) -> Option<i64> {
+    let n = |o: usize| Some(i32::from_be_bytes(z.get(o..o + 4)?.try_into().ok()?) as i64);
+    if !z.starts_with(b"TZif") {
+        return None;
+    }
+    let (times, kinds) = (n(32)? as usize, n(36)? as usize);
+    let past = (0..times).take_while(|i| n(44 + i * 4).is_some_and(|t| t <= now));
+    let kind = match past.count() {
+        0 => 0,
+        i => *z.get(44 + times * 4 + i - 1)? as usize,
+    };
+    if kind >= kinds {
+        return None;
+    }
+    Some(n(44 + times * 5 + kind * 6)?.div_euclid(60))
+}
+
+/// The system's time zone counts again.
+pub fn forget_offset() {
+    if let Some(f) = own("timezone") {
+        let _ = std::fs::remove_file(f);
+    }
 }
 
 pub fn save_offset(minutes: i64) -> std::io::Result<()> {
@@ -855,6 +922,24 @@ mod tests {
     fn contrast(a: u32, b: u32) -> f32 {
         let (a, b) = (bright(a), bright(b));
         (a.max(b) + 0.05) / (a.min(b) + 0.05)
+    }
+
+    #[test]
+    fn time_zones() {
+        // Two kinds: an hour ahead from second 1000 on, before that none.
+        let mut z = b"TZif2".to_vec();
+        z.resize(20, 0);
+        for n in [0u32, 0, 0, 1, 2, 4, 1000] {
+            z.extend(n.to_be_bytes());
+        }
+        z.push(1);
+        for n in [0i32, 3600] {
+            z.extend(n.to_be_bytes());
+            z.extend([0, 0]);
+        }
+        assert_eq!(zone_offset(&z, 999), Some(0));
+        assert_eq!(zone_offset(&z, 1000), Some(60));
+        assert_eq!(zone_offset(b"no", 0), None);
     }
 
     #[test]

@@ -1,6 +1,7 @@
 //! segsettings: the desktop's settings: its look, sound, network, users,
 //! power, the clock, and what computer this is.
 
+use crate::accounts::{self, Account};
 use crate::gfx::{Rect, rgb};
 use crate::hardware::{Item, everything};
 use crate::icons::Icon;
@@ -19,7 +20,9 @@ const DESKTOPS: &str = "/usr/bin/segos-desktop";
 const SIDE: i32 = 180;
 const PICTURE: (i32, i32) = (150, 94);
 
-const PAGES: [(Icon, &str); 12] = [
+/// The box for a city.
+const CITY: u32 = 900;
+const PAGES: [(Icon, &str); 13] = [
     (Icon::Palette, "Appearance"),
     (Icon::Monitor, "Desktops"),
     (Icon::Sound, "Sound"),
@@ -27,6 +30,7 @@ const PAGES: [(Icon, &str); 12] = [
     (Icon::Bluetooth, "Bluetooth"),
     (Icon::Keyboard, "Keyboard"),
     (Icon::User, "Users"),
+    (Icon::Lock, "Saved accounts"),
     (Icon::Power, "Power"),
     (Icon::Disk, "Memory"),
     (Icon::Clock, "Date and time"),
@@ -35,10 +39,22 @@ const PAGES: [(Icon, &str); 12] = [
 ];
 
 /// The pages for other desktops, which have the rest in their own settings.
-const THERE: [&str; 5] = ["Desktops", "Power", "Memory", "Hardware", "About"];
+const THERE: [&str; 7] = [
+    "Desktops",
+    "Saved accounts",
+    "Date and time",
+    "Power",
+    "Memory",
+    "Hardware",
+    "About",
+];
 
 /// Whether this runs in a desktop that is not SegOS's own.
 fn elsewhere() -> bool {
+    // (The light Plasma has these for its own.)
+    if std::env::var("XDG_SESSION_DESKTOP").is_ok_and(|d| d == "segos-light") {
+        return false;
+    }
     std::env::var("XDG_CURRENT_DESKTOP").is_ok_and(|d| !d.is_empty() && d != "SegOS")
 }
 
@@ -164,6 +180,15 @@ struct Settings {
     say: Option<String>,
     /// The swap that is chosen, in GB, before it is made.
     swap: Option<u32>,
+    /// What programs have saved, once somebody looks, and how many are locked.
+    saved: Option<std::io::Result<(Vec<Account>, usize)>>,
+    /// The one whose password is shown, and that.
+    open: Option<(usize, String)>,
+    /// The one that may be forgotten.
+    forget: Option<usize>,
+    /// The places of the time zones, and what is typed to find one.
+    zones: Option<Vec<crate::zones::Place>>,
+    city: crate::ui::Field,
 }
 
 pub fn main(args: &[String]) {
@@ -188,6 +213,11 @@ pub fn main(args: &[String]) {
         off: 0,
         say: None,
         swap: None,
+        saved: None,
+        open: None,
+        forget: None,
+        zones: None,
+        city: Default::default(),
     };
     ui::run("segsettings", args, 800, 560, &mut s);
 }
@@ -352,7 +382,8 @@ impl Settings {
             let on = s.id == now;
             let text = match (s.id.as_str(), s.x11) {
                 (sessions::OWN, _) => "The one you see, light and quick",
-                ("plasma", _) => "SegOS's own look, light and with everything",
+                ("plasma", _) => "KDE's whole desktop, with everything",
+                ("segos-light", _) => "Plasma's windows, our own taskbar: half the memory",
                 (_, true) => "Installed (X11)",
                 _ => "Installed (Wayland)",
             };
@@ -584,6 +615,10 @@ impl Settings {
     fn time(&mut self, ui: &mut Ui, c: &mut Column) {
         let (h, m, date) = crate::shell::clock();
         c.line(ui, &format!("{h:02}:{m:02}"), &date, 0);
+        let zones = self.zones.get_or_insert_with(crate::zones::all);
+        if !zones.is_empty() {
+            return self.place(ui, c);
+        }
         let at = theme::offset();
         let text = format!(
             "UTC{}{}:{:02}",
@@ -616,6 +651,53 @@ impl Settings {
         }
     }
 
+    /// The time zone, by a city or a country.
+    fn place(&mut self, ui: &mut Ui, c: &mut Column) {
+        let zones = self.zones.as_deref().unwrap_or_default();
+        let now = crate::zones::now()
+            .unwrap_or("UTC".into())
+            .replace('_', " ");
+        let r = c.line(ui, "Time zone", &now, 240);
+        ui.field(
+            CITY,
+            Rect::new(r.x, r.y + 14, 240, 30),
+            &mut self.city,
+            "City or country",
+        );
+        let mut to = None;
+        for p in crate::zones::find(zones, &self.city.text)
+            .into_iter()
+            .take(6)
+        {
+            let at = crate::zones::offset(&p.zone);
+            let sign = if at < 0 { '-' } else { '+' };
+            let what = format!(
+                "{}, UTC{sign}{}:{:02}",
+                p.country,
+                at.abs() / 60,
+                at.abs() % 60
+            );
+            if c.button(ui, &p.city, &what, "Choose") {
+                to = Some(p.zone.clone());
+            }
+        }
+        let Some(zone) = to else {
+            return;
+        };
+        let command = crate::zones::command(&zone);
+        let quiet = std::process::Command::new(command[0])
+            .arg("-n")
+            .args(&command[1..])
+            .stdin(std::process::Stdio::null())
+            .output();
+        if !quiet.is_ok_and(|o| o.status.success()) {
+            // Who is no administrator is asked for a password.
+            self.terminal(&command);
+        }
+        theme::forget_offset();
+        self.city = Default::default();
+    }
+
     fn hardware(&mut self, ui: &mut Ui, c: &mut Column) {
         let t = ui.t;
         for i in self.devices.get_or_insert_with(|| everything(false)) {
@@ -626,6 +708,68 @@ impl Settings {
             let r = c.line(ui, &i.name, &what, 250);
             let color = if i.works { t.text } else { t.dim };
             ui.label_right(Rect::new(r.x, r.y + 14, r.w, 30), 12, &i.state, color);
+        }
+    }
+
+    /// The accounts that programs have saved: seen and forgotten here.
+    fn accounts(&mut self, ui: &mut Ui, c: &mut Column) {
+        let t = ui.t;
+        let (all, locked) = match self.saved.get_or_insert_with(accounts::all) {
+            Ok((all, locked)) => (all, *locked),
+            Err(e) => {
+                let text = format!("They cannot be read: {e}");
+                ui.label(Rect::new(c.x, c.y, c.w, 18), 12, &text, t.dim);
+                return;
+            }
+        };
+        let text = match (all.len(), locked) {
+            (0, 0) => "No program has saved an account yet.".into(),
+            (_, 0) => "They open with your login password, and only for you.".into(),
+            (_, n) => format!("{n} more are locked: log out and in again."),
+        };
+        ui.label(Rect::new(c.x, c.y, c.w, 18), 12, &text, t.dim);
+        c.y += 30;
+        for (i, a) in all.iter().enumerate() {
+            let shown = self.open.as_ref().filter(|o| o.0 == i).map(|o| &o.1);
+            let is_shown = shown.is_some();
+            let r = c.line(ui, &a.name, shown.unwrap_or(&a.detail), 170);
+            let look = if is_shown { "Hide" } else { "Show" };
+            if ui.button(Rect::new(r.x, r.y + 14, 80, 30), look, Look::Plain) {
+                self.open = match (is_shown, accounts::secret(a)) {
+                    (true, _) => None,
+                    (_, Ok(s)) => Some((i, s)),
+                    (_, Err(e)) => {
+                        self.say = Some(e.to_string());
+                        None
+                    }
+                };
+            }
+            if ui.button(Rect::new(r.x + 90, r.y + 14, 80, 30), "Forget", Look::Plain) {
+                self.forget = Some(i);
+            }
+        }
+    }
+
+    /// Asks before one is forgotten; whether it still does.
+    fn ask_forget(&mut self, ui: &mut Ui) {
+        let account = self.saved.as_ref().and_then(|s| s.as_ref().ok());
+        let Some(a) = self.forget.and_then(|i| account?.0.get(i)) else {
+            self.forget = None;
+            return;
+        };
+        let text = format!("{}: its program will ask for it again.", a.name);
+        let choices = [("Keep it", Look::Plain), ("Forget", Look::Main)];
+        match ui.ask("Forget this account?", &text, &choices) {
+            Some(1) => {
+                if let Err(e) = accounts::forget(a) {
+                    self.say = Some(e.to_string());
+                }
+                self.saved = None;
+                self.open = None;
+                self.forget = None;
+            }
+            Some(_) => self.forget = None,
+            None => {}
         }
     }
 
@@ -662,7 +806,7 @@ impl App for Settings {
             self.facts = Facts::read();
             self.looked = Instant::now();
         }
-        let covered = self.say.is_some() || self.radio.asks();
+        let covered = self.say.is_some() || self.forget.is_some() || self.radio.asks();
         let masked = covered.then(|| ui.mask());
         ui.fill(Rect::new(0, 0, ui.w, ui.h), ui.bg());
         ui.fill(Rect::new(0, 0, SIDE, ui.h), ui.side());
@@ -673,6 +817,9 @@ impl App for Settings {
             if ui.nav(r, *icon, name, self.page == i) {
                 self.page = i;
                 self.off = 0;
+                // (No password stays on the screen, or in here.)
+                self.saved = None;
+                self.open = None;
             }
         }
         let area = Rect::new(SIDE, 0, ui.w - SIDE, ui.h);
@@ -693,10 +840,11 @@ impl App for Settings {
             4 => self.radio.bluetooth(ui, &mut c),
             5 => self.keyboard(ui, &mut c),
             6 => self.users(ui, &mut c),
-            7 => self.power(ui, &mut c),
-            8 => self.memory(ui, &mut c),
-            9 => self.time(ui, &mut c),
-            10 => self.hardware(ui, &mut c),
+            7 => self.accounts(ui, &mut c),
+            8 => self.power(ui, &mut c),
+            9 => self.memory(ui, &mut c),
+            10 => self.time(ui, &mut c),
+            11 => self.hardware(ui, &mut c),
             _ => self.about(ui, &mut c),
         }
         let len = c.y + self.off + 14;
@@ -704,6 +852,9 @@ impl App for Settings {
         ui.clip = Rect::new(0, 0, ui.w, ui.h);
         if let Some(m) = masked {
             ui.unmask(m);
+            if self.say.is_none() && self.forget.is_some() {
+                return self.ask_forget(ui);
+            }
             if self.radio.ask(ui) || self.say.is_none() {
                 return;
             }

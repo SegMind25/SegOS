@@ -1,0 +1,51 @@
+[Desktop Entry]
+Type=Application
+Name=SegOS taskbar
+Exec=/usr/bin/segbar --do menu
+X-KDE-Shortcuts=Meta,Alt+F1,Alt+Space
+Actions=quick;up;down;mute;mic;term;files;monitor;out;
+
+[Desktop Action quick]
+Name=Quick settings
+Exec=/usr/bin/segbar --do quick
+X-KDE-Shortcuts=Meta+A
+
+[Desktop Action up]
+Name=Louder
+Exec=/usr/bin/segbar --do up
+X-KDE-Shortcuts=Volume Up
+
+[Desktop Action down]
+Name=Quieter
+Exec=/usr/bin/segbar --do down
+X-KDE-Shortcuts=Volume Down
+
+[Desktop Action mute]
+Name=Sound on or off
+Exec=/usr/bin/segbar --do mute
+X-KDE-Shortcuts=Volume Mute
+
+[Desktop Action mic]
+Name=Microphone on or off
+Exec=/usr/bin/segbar --do mic
+X-KDE-Shortcuts=Microphone Mute,Meta+Volume Mute
+
+[Desktop Action term]
+Name=Terminal
+Exec=/usr/bin/segterm
+X-KDE-Shortcuts=Ctrl+Alt+T
+
+[Desktop Action files]
+Name=Files
+Exec=dolphin
+X-KDE-Shortcuts=Meta+E
+
+[Desktop Action monitor]
+Name=System monitor
+Exec=/usr/bin/segmonitor
+X-KDE-Shortcuts=Ctrl+Shift+Esc
+
+[Desktop Action out]
+Name=Log out
+Exec=/usr/bin/segbar --do out
+X-KDE-Shortcuts=Ctrl+Alt+Del

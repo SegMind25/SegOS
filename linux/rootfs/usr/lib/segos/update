@@ -57,6 +57,12 @@ if ! pacman -Su --noconfirm; then
 	pacman -Su || exit 1
 fi
 
+# KDE's wallet is not used any more: its manager has nothing to manage, and
+# only opens windows that ask for passwords. (Settings has Saved accounts.)
+if pacman -Q kwalletmanager > /dev/null 2>&1; then
+	pacman -R --noconfirm kwalletmanager
+fi
+
 say "SegOS"
 look
 case $? in
