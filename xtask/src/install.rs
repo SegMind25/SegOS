@@ -162,7 +162,11 @@ impl Machine {
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        Err("`poweroff -f` did not turn the machine off".into())
+        let said = self.output.lock().unwrap();
+        let said = String::from_utf8_lossy(&said[self.at.min(said.len())..]).into_owned();
+        Err(format!(
+            "`{how}` did not turn the machine off\n--- serial output (end) ---\n{said}"
+        ))
     }
 }
 
