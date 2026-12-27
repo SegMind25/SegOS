@@ -5,18 +5,19 @@
   <img src="docs/images/plasma-light.png" alt="SegOS: one light Linux, made to play, talk and work. KDE Plasma in its pixel-art look.">
 </picture>
 
-A light Linux system with **KDE Plasma** in its own pixel-art look and
-**tools of its own in Rust**, on the Linux zen kernel, dinit and the packages
+A light Linux system: **KDE's windows** with a **taskbar and tools of its own
+in Rust**, in a pixel-art look, on the Linux zen kernel, dinit and the packages
 of [Artix Linux](https://artixlinux.org).
 
 [Website](https://seglinux.vercel.app) ·
 [Download the ISO](https://github.com/SegMind25/SegOS/releases) (the newest
 `linux-v` release) · [Roadmap](https://seglinux.vercel.app/roadmap)
 
-- **KDE Plasma, made light**: no blur, splash screen or file indexer; seven
-  looks, light and dark.
-- **SegOS Light**: a second desktop that takes about 200 MB less, KDE's windows
-  with a taskbar of our own in Rust (`userland/segdesk/src/bar`).
+- **SegOS Light**, the desktop it starts with: KDE's windows with a taskbar of
+  our own in Rust (`userland/segdesk/src/bar`), for about 200 MB less memory
+  than Plasma.
+- **KDE Plasma, made light**, to choose on the login screen: no blur, splash
+  screen or file indexer; seven looks, light and dark.
 - **Its own tools in Rust** (`userland/segdesk`): login screen, installer,
   what starts sound and the microphone, *SegOS Settings*, and light programs
   in place of KDE's (files, text editor, image viewer, archives, calculator,

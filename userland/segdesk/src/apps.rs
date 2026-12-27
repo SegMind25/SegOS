@@ -131,7 +131,10 @@ fn read(id: &str, text: &str, lang: &str) -> Option<App> {
     if get("Type") != "Application" || yes("NoDisplay") || yes("Hidden") {
         return None;
     }
-    let lists = |k: &str| get(k).split(';').any(|d| d == "SegOS");
+    // (SegOS Light is KDE to programs, and those for KDE run in it.)
+    let here = std::env::var("XDG_CURRENT_DESKTOP").unwrap_or_default();
+    let ours = |d: &str| d == "SegOS" || !d.is_empty() && here.split(':').any(|h| h == d);
+    let lists = |k: &str| get(k).split(';').any(ours);
     if e.contains_key("OnlyShowIn") && !lists("OnlyShowIn") || lists("NotShowIn") {
         return None;
     }

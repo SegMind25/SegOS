@@ -467,7 +467,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
             "READY-42",
             30,
         )?;
-        plasma(m)?;
+        light(m)?;
         accounts(m, true)?;
         sound(m)?;
         m.run(
@@ -585,10 +585,9 @@ pub fn test(iso: &Path) -> Result<(), String> {
     // Logging in as people do: with the password, on the screen. Then the
     // screen is locked, and the password opens it again.
     crate::type_usb(&format!("{PASSWORD}\n"))?;
-    plasma(&mut m)?;
+    light(&mut m)?;
     m.run(
-        "grep -h ^Look /run/user/$(id -u)/segos-plasma/kdeglobals; \
-         sleep 5; loginctl lock-session $(loginctl list-sessions --no-legend | \
+        "sleep 5; loginctl lock-session $(loginctl list-sessions --no-legend | \
          awk '/seat0/ { print $1; exit }'); \
          for i in $(seq 60); do pidof kscreenlocker_greet > /dev/null && break; sleep 1; done; \
          sleep 30; echo LOCKED-$(pidof kscreenlocker_greet | wc -w)",
@@ -606,7 +605,7 @@ pub fn test(iso: &Path) -> Result<(), String> {
         crate::type_usb(&format!("{PASSWORD}\n"))?;
         let said = m.run(
             "for i in $(seq 20); do pidof kscreenlocker_greet > /dev/null || break; sleep 1; done; \
-             echo OPEN-$(pidof kscreenlocker_greet | wc -w)-$(pidof plasmashell | wc -w)-SEEN-$((6*7))",
+             echo OPEN-$(pidof kscreenlocker_greet | wc -w)-$(pidof -s segbar | wc -w)-SEEN-$((6*7))",
             "SEEN-42",
             60,
         )?;
@@ -631,16 +630,17 @@ pub fn test(iso: &Path) -> Result<(), String> {
         30,
     )?;
     // Another password, in the way of all Linuxes: it opens the desktop and
-    // the accounts that were saved with the old one. And the light desktop.
+    // the accounts that were saved with the old one. And the whole Plasma.
     accounts(&mut m, true)?;
-    let whole = memory(&mut m, PASSWORD)?;
+    let takes = memory(&mut m, PASSWORD)?;
+    light_works(&mut m)?;
     m.run(
         &format!("printf '{PASSWORD}\\n{NEW}\\n{NEW}\\n' | passwd; echo PASSWD-$?"),
         "PASSWD-0",
         60,
     )?;
     m.run(
-        "mkdir -p ~/.config/segdesk; echo segos-light > ~/.config/segdesk/session; \
+        "mkdir -p ~/.config/segdesk; echo plasma > ~/.config/segdesk/session; \
          gdbus call --session -d org.kde.Shutdown -o /Shutdown -m org.kde.Shutdown.logout; \
          for i in $(seq 90); do pidof kwin_wayland > /dev/null || break; sleep 1; done; sleep 15; \
          echo OUT-$(pidof kwin_wayland | wc -w)",
@@ -648,7 +648,12 @@ pub fn test(iso: &Path) -> Result<(), String> {
         150,
     )?;
     crate::type_usb(&format!("{NEW}\n"))?;
-    light(&mut m, whole)?;
+    plasma(&mut m)?;
+    let whole = memory(&mut m, NEW)?;
+    println!("xtask: Plasma takes {whole} MB of memory, the light one {takes} MB");
+    if takes * 10 > whole * 8 {
+        return Err("the light desktop is not light".into());
+    }
     accounts(&mut m, false)?;
     windows(&mut m)?;
     m.run(
@@ -706,20 +711,26 @@ fn memory(m: &mut Machine, password: &str) -> Result<u32, String> {
         .ok_or(format!("how much memory is that? {said}"))
 }
 
-/// The light desktop, with a taskbar of ours, in much less than `whole` MB.
-fn light(m: &mut Machine, whole: u32) -> Result<(), String> {
+/// Waits for the usual desktop: the light one, with a taskbar of ours.
+fn light(m: &mut Machine) -> Result<(), String> {
     desktop(m, "segbar")?;
-    let takes = memory(m, NEW)?;
-    println!("xtask: Plasma takes {whole} MB of memory, the light one {takes} MB");
-    if takes * 10 > whole * 8 {
-        return Err("the light desktop is not light".into());
-    }
     m.run(
         "echo LIGHT-$XDG_SESSION_DESKTOP-$(pidof plasmashell kactivitymanagerd \
          xdg-desktop-portal-gtk ksecretd | wc -w)",
         "LIGHT-segos-light-0",
         30,
     )?;
+    // Every program in its menu has a picture.
+    m.run(
+        "segbar --icons | grep ^NONE; echo ICONS-$(segbar --icons | grep -c ^NONE)-$(( \
+         $(segbar --icons | grep -c ^OK) > 15 ))",
+        "ICONS-0-1",
+        60,
+    )
+    .map(|_| ())
+}
+
+fn light_works(m: &mut Machine) -> Result<(), String> {
     // What was copied is still there when its program is not.
     m.run(
         "printf kept | wl-copy; sleep 3; pkill wl-copy; sleep 3; \
@@ -854,7 +865,7 @@ fn gears(iso: &Path) -> Result<(), String> {
         "READY-42",
         30,
     )?;
-    plasma(&mut m)?;
+    light(&mut m)?;
     m.run(
         "sudo cat /dev/vda > /tmp/gears; chmod +x /tmp/gears; \
          { /tmp/gears -info > /tmp/said 2>&1 & }; \

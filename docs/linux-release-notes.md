@@ -1,16 +1,16 @@
-SegOS is a light Linux system with KDE Plasma and its own tools in Rust,
-on the **Linux zen kernel** with the packages of
+SegOS is a light Linux system: KDE's windows, with a taskbar and tools of its
+own in Rust, on the **Linux zen kernel** with the packages of
 [Artix Linux](https://artixlinux.org).
 
 **Download `segos-linux.iso`**, write it to a USB stick or start it in a
-virtual machine, and choose *Install SegOS* on the desktop to put it on a
-disk.
+virtual machine, and choose *Install SegOS* in the taskbar or the menu to put
+it on a disk.
 
 - 64-bit PC with UEFI, Secure Boot off; 4 GB of memory; a disk of at least
   20 GB to install on.
 - Linux's drivers: Wi-Fi, Bluetooth, sound, and Intel's, AMD's and NVIDIA's
   graphics with Mesa's open drivers.
-- On the disc: KDE Plasma and its programs, Firefox, Steam. More with
+- On the disc: SegOS Light, KDE Plasma and its programs, Firefox, Steam. More with
   `sudo pacman -S NAME`.
 - Updates: the message when there are some, *Update SegOS* in the menu, or
   `segos-update`: Artix's packages, the AUR's, and SegOS itself.
@@ -28,6 +28,18 @@ disk.
   as on a Steam Deck. Not every game runs on Linux:
   [protondb.com](https://www.protondb.com) and
   [areweanticheatyet.com](https://areweanticheatyet.com) tell which.
+
+### New in 0.4.2
+
+- **SegOS Light is the desktop it starts with**, for about 200 MB more free
+  memory. It has no icons on the desktop itself: programs are in the menu and
+  the taskbar. The whole KDE Plasma is still there: *Desktop*, bottom left of
+  the login screen, or SegOS Settings, *Desktops*. Whoever chose a desktop
+  there before keeps it.
+- **Icons of all kinds of programs** in Light's taskbar, menu and tray: from
+  the icon theme you choose, from Flatpak, AppImages and old X11 programs, and
+  a window's own picture when a program has no other, as many games and
+  Windows programs do. One that brings none at all has its first letter.
 
 ### New in 0.4.1
 

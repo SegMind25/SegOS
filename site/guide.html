@@ -102,7 +102,7 @@
         </section>
         <section id="around">
           <h2>Find your way around</h2>
-          <p>The desktop is <strong>KDE Plasma</strong>, set up to be light.</p>
+          <p>The desktop is <strong>SegOS Light</strong>: KDE&rsquo;s windows with a taskbar of our own. The whole <strong>KDE Plasma</strong> is there too: see <a href="#desktops">Use another desktop</a>.</p>
           <ul>
             <li><strong>Start a program:</strong> press the Windows key, type part of its name, press Enter.</li>
             <li><strong>Pin it:</strong> right-click it in the menu or on the bar.</li>
@@ -148,7 +148,7 @@
           <p class="notice"><strong>Make a backup first.</strong> The choice &ldquo;All of the disk&rdquo; erases everything on it, for good.</p>
           <p>To keep Windows or Linux, make free space before: 40&nbsp;GB is comfortable. In Windows: <em>Disk Management</em>, right-click C:, <em>Shrink Volume</em>, and leave the new space empty.</p>
           <ol>
-            <li>Start from the stick and open <strong>Install SegOS</strong> on the desktop.</li>
+            <li>Start from the stick and open <strong>Install SegOS</strong> in the taskbar or the menu.</li>
             <li><strong>Disk:</strong> the free space keeps what is there; all of a disk erases it.</li>
             <li><strong>Your computer:</strong> your name, the nearest big city for the clock, a user name and a password. Remember it.</li>
             <li><strong>Summary:</strong> read it. Nothing has changed until you press <em>Install now</em>.</li>
@@ -184,7 +184,7 @@
         </section>
         <section id="desktops">
           <h2>Use another desktop</h2>
-          <p><strong>SegOS Light</strong> is on every SegOS: Plasma&rsquo;s windows with a taskbar of our own in Rust, for about 200&nbsp;MB less memory. Log out, press <em>Desktop</em> at the bottom left of the login screen until it says &ldquo;SegOS Light&rdquo;, and log in. The same button brings the whole Plasma back.</p>
+          <p>SegOS starts with <strong>SegOS Light</strong>: KDE&rsquo;s windows with a taskbar of our own in Rust, for about 200&nbsp;MB less memory. For the whole <strong>KDE Plasma</strong>, log out, press <em>Desktop</em> at the bottom left of the login screen until it says &ldquo;KDE Plasma&rdquo;, and log in. The same button brings SegOS Light back.</p>
           <p>SegOS Settings, <strong>Desktops</strong> adds COSMIC (written in Rust), Hyprland, niri, Xfce, LXQt, GNOME or Sway. Log out, and choose it with the button at the bottom left of the login screen. Plasma stays and is always there to go back to.</p>
           <p class="notice">This is new and has not been tried with all of them on real PCs yet.</p>
         </section>
@@ -214,14 +214,14 @@
           <figure class="cmd">
             <figcaption>3. Download the new version and check it</figcaption>
             <pre><code>cd ~
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.4.1</span>/segos-linux-<span data-version>0.4.1</span>-1-x86_64.pkg.tar.zst
-curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.4.1</span>/SHA256SUMS
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.4.2</span>/segos-linux-<span data-version>0.4.2</span>-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/SegMind25/SegOS/releases/download/linux-v<span data-version>0.4.2</span>/SHA256SUMS
 sha256sum --ignore-missing -c SHA256SUMS</code></pre>
           </figure>
           <p>The last line has to end in <strong>OK</strong>. If it does not, stop there and download again.</p>
           <figure class="cmd">
             <figcaption>4. Install it</figcaption>
-            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.4.1</span>-1-x86_64.pkg.tar.zst</code></pre>
+            <pre><code>sudo pacman -U ./segos-linux-<span data-version>0.4.2</span>-1-x86_64.pkg.tar.zst</code></pre>
           </figure>
           <p>Then restart the computer; the first command now names the new version.</p>
           <p><strong>From before 0.3.0:</strong> step 4 also fetches KDE Plasma, which is the desktop now, about 400&nbsp;MB. Your files and programs stay. SegOS&rsquo;s own desktop is gone from the login screen.</p>
