@@ -40,6 +40,11 @@ it on a disk.
   the icon theme you choose, from Flatpak, AppImages and old X11 programs, and
   a window's own picture when a program has no other, as many games and
   Windows programs do. One that brings none at all has its first letter.
+- A program you just installed is in the menu the next time you open it, not up
+  to a minute later.
+- No more lines of text on the screen between the start and the desktop
+  (ModemManager's; they are in `/var/log/ModemManager.log`).
+- The installer's progress no longer jumps to 93 % at the beginning.
 
 ### New in 0.4.1
 

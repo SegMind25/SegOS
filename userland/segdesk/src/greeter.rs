@@ -35,8 +35,12 @@ const TERMINAL: u32 = 7;
 fn quiet_console() {
     const VT_ACTIVATE: u64 = 0x5606;
     const KDSETMODE: u64 = 0x4b3a;
-    if let Ok(tty) = std::fs::File::open(format!("/dev/tty{TERMINAL}")) {
+    let name = format!("/dev/tty{TERMINAL}");
+    let tty = std::fs::File::options().read(true).write(true).open(name);
+    if let Ok(mut tty) = tty {
         let _ = sys::ioctl_int(tty.as_raw_fd(), VT_ACTIVATE, TERMINAL as u64);
+        // Empty: it shows for a moment between two that draw.
+        let _ = tty.write_all(b"\x1b[H\x1b[2J\x1b[3J\x1b[?25l");
         let _ = sys::ioctl_int(tty.as_raw_fd(), KDSETMODE, 1);
         // The mode lasts while it is open.
         std::mem::forget(tty);
@@ -196,8 +200,11 @@ fn session(
         let tty = format!("/dev/tty{TERMINAL}");
         chown(&tty, Some(u.uid), None)?;
         let f = std::fs::File::options().read(true).write(true).open(&tty)?;
-        // (KDSETMODE to text: it sets its own.)
-        let _ = sys::ioctl_int(f.as_raw_fd(), 0x4b3a, 0);
+        // (KDSETMODE to text: an X server sets its own. The others get it as it
+        // is, so that nothing the system says is seen until they draw.)
+        if desktop.x11 {
+            let _ = sys::ioctl_int(f.as_raw_fd(), 0x4b3a, 0);
+        }
         c.stdin(f);
     }
     let (home_dir, id) = (u.home.clone(), remember.then(|| desktop.id.clone()));
