@@ -387,7 +387,9 @@ pub fn install(ch: &Choices, p: &Shared) -> io::Result<()> {
     if live.is_none() {
         copy_partitions(&mut dst, [first, root_first], p)?;
     }
-    report(p, 0.93, "Writing the partition table");
+    // (SegOS's own kernel's edition has copied everything by now.)
+    let far = if live.is_none() { 0.93 } else { 0.02 };
+    report(p, far, "Writing the partition table");
     if ch.place.free.is_none() {
         disk::write_protective_mbr(&mut dst, sectors)?;
     }

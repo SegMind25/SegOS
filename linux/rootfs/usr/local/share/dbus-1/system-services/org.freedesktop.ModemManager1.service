@@ -1,0 +1,6 @@
+# In place of ModemManager's own: without a file for it, what it says goes
+# over the screen while the system starts.
+[D-BUS Service]
+Name=org.freedesktop.ModemManager1
+Exec=/usr/bin/ModemManager --log-level=WARN --log-file=/var/log/ModemManager.log
+User=root

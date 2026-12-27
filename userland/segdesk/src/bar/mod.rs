@@ -571,12 +571,7 @@ impl Bar {
             self.minute = secs / 60;
             self.knobs.go(Do::Look);
             self.dirty(Kind::Panel);
-            let new = apps::stamp();
-            if new != self.apps_stamp {
-                self.apps_stamp = new;
-                self.apps = apps::load();
-                self.pictures.again();
-            }
+            self.new_apps();
         }
         if self.battery.look() {
             self.dirty(Kind::Panel);
@@ -1078,7 +1073,18 @@ impl Bar {
         self.again();
     }
 
+    /// Programs that came or went since the last look.
+    fn new_apps(&mut self) {
+        let new = apps::stamp();
+        if new != self.apps_stamp {
+            self.apps_stamp = new;
+            self.apps = apps::load();
+            self.pictures.again();
+        }
+    }
+
     fn open_menu(&mut self) {
+        self.new_apps();
         if let Some(ui) = &mut self.ui {
             ui.focus = draw::FIND;
         }
