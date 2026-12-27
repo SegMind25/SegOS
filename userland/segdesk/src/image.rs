@@ -37,6 +37,8 @@ pub fn read(d: &[u8]) -> Option<Image> {
         bmp(d)
     } else if d.starts_with(b"P6") {
         ppm(d)
+    } else if d.starts_with(b"/* XPM */") {
+        xpm(std::str::from_utf8(d).ok()?)
     } else {
         None
     }
@@ -44,6 +46,82 @@ pub fn read(d: &[u8]) -> Option<Image> {
 
 fn size(w: usize, h: usize) -> Option<usize> {
     w.checked_mul(h).filter(|n| (1..=MOST).contains(n))
+}
+
+/// Old X11 programs' icons: lines of C, with letters for the colours.
+fn xpm(d: &str) -> Option<Image> {
+    let mut lines = d.split('"').skip(1).step_by(2);
+    let mut head = lines.next()?.split_whitespace().map(|n| n.parse::<usize>());
+    let mut number = || head.next()?.ok();
+    let (w, h, n, wide) = (number()?, number()?, number()?, number()?);
+    let all = size(w, h).filter(|_| (1..=8).contains(&wide))?;
+    let mut inks = std::collections::HashMap::new();
+    for _ in 0..n {
+        let (key, said) = lines.next()?.split_at_checked(wide)?;
+        let mut words = said.split_whitespace();
+        // (For screens with colours; "m" and "g" are for others.)
+        words.by_ref().find(|w| *w == "c")?;
+        inks.insert(key, ink(words.next()?));
+    }
+    // (The picture's size is only believed as far as there are lines.)
+    let mut px = Vec::new();
+    for _ in 0..h {
+        let mut left = lines.next()?;
+        for _ in 0..w {
+            let (key, rest) = left.split_at_checked(wide)?;
+            px.push(*inks.get(key)?);
+            left = rest;
+        }
+    }
+    (px.len() == all).then_some(Image {
+        w: w as i32,
+        h: h as i32,
+        px,
+    })
+}
+
+/// A colour of XPM: #RGB with 1 to 4 digits each, or one of the usual names.
+fn ink(s: &str) -> u32 {
+    let low = s.to_lowercase();
+    if let Some(d) = low.strip_prefix('#')
+        && matches!(d.len(), 3 | 6 | 9 | 12)
+        && d.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        let n = d.len() / 3;
+        let part = |i: usize| {
+            let p = &d[i * n..(i + 1) * n];
+            let two = if n == 1 { p.repeat(2) } else { p[..2].into() };
+            u8::from_str_radix(&two, 16).unwrap_or(0)
+        };
+        return pixel(part(0), part(1), part(2), 255);
+    }
+    0xff00_0000
+        | match low.as_str() {
+            "none" | "transparent" => return 0,
+            "white" => 0xff_ffff,
+            "red" => 0xff_0000,
+            "green" => 0x00_ff00,
+            "blue" => 0x00_00ff,
+            "yellow" => 0xff_ff00,
+            "cyan" => 0x00_ffff,
+            "magenta" => 0xff_00ff,
+            "navy" | "navyblue" => 0x00_0080,
+            "orange" => 0xff_a500,
+            "brown" => 0xa5_2a2a,
+            "gray" | "grey" => 0xbe_bebe,
+            "lightgray" | "lightgrey" => 0xd3_d3d3,
+            "darkgray" | "darkgrey" => 0xa9_a9a9,
+            // gray0 to gray100
+            g => {
+                let n = g.trim_start_matches("gray").trim_start_matches("grey");
+                let n = if n == g {
+                    0
+                } else {
+                    n.parse().unwrap_or(0).min(100)
+                };
+                (n * 255 / 100) * 0x01_0101
+            }
+        }
 }
 
 fn ppm(d: &[u8]) -> Option<Image> {
@@ -757,6 +835,16 @@ mod tests {
         let i = read(&crate::png::encode(40, 30, &px)).unwrap();
         assert_eq!((i.w, i.h), (40, 30));
         assert!(i.px == px);
+    }
+
+    #[test]
+    fn xpm_of_old_programs() {
+        let t = "/* XPM */\nstatic char *a[] = {\n\"2 2 3 1\",\n\"  c None\",\n\
+                 \". s x m white c #FF8000\",\"+ c gray50\",\n\" .\",\n\"+.\"};";
+        let i = read(t.as_bytes()).unwrap();
+        assert_eq!(i.px, [0, 0xffff_8000, 0xff7f_7f7f, 0xffff_8000]);
+        assert!(read(t.replace("2 2 3", "2 9 3").as_bytes()).is_none());
+        assert!(read(t.replace("2 2 3", "99999 99999 3").as_bytes()).is_none());
     }
 
     #[test]

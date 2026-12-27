@@ -32,8 +32,8 @@ fn sheet(ui: &mut Ui, r: Rect) {
 /// A picture as large as `size` at most, around this point.
 fn image(ui: &mut Ui, i: &Image, cx: i32, cy: i32, size: i32) {
     let (size, most) = (dev(size, ui.k), i.w.max(i.h).max(1));
-    let smaller = (most != size && ui.k != 1.0)
-        .then(|| crate::image::scale(i, i.w * size / most, i.h * size / most));
+    let smaller =
+        (most != size).then(|| crate::image::scale(i, i.w * size / most, i.h * size / most));
     let i = smaller.as_ref().unwrap_or(i);
     let own = |v: i32| (v as f32 / ui.k).round() as i32;
     let (x, y) = (cx - own(i.w) / 2, cy - own(i.h) / 2);
@@ -79,14 +79,23 @@ fn today() -> (i64, i64, i64) {
 }
 
 impl Bar {
-    /// A program's picture, or a letter until it is there.
+    /// A program's picture, that of its window, or a letter until one is there.
     fn app_icon(&self, ui: &mut Ui, app: Option<usize>, id: &str, cx: i32, cy: i32, size: i32) {
         let a = app.and_then(|a| self.apps.get(a));
-        let name = match a {
-            Some(a) => a.icon.clone(),
-            None => crate::apps::icon_of_id(id),
+        let get = |name: &str| self.pictures.get(name, dev(size, ui.k));
+        let of_window = || {
+            let mine = |w: &&super::Win| match app {
+                Some(_) => crate::apps::of_window(&self.apps, &w.app) == app,
+                None => w.app == id,
+            };
+            let mut all = self.windows.iter().filter(mine);
+            all.find_map(|w| w.own.lock().unwrap().clone().or_else(|| get(&w.icon)))
         };
-        match self.pictures.get(&name, dev(size, ui.k)) {
+        let found = match a {
+            Some(a) => get(&a.icon).or_else(of_window),
+            None => of_window().or_else(|| get(&crate::apps::icon_of_id(id))),
+        };
+        match found {
             Some(i) => image(ui, &i, cx, cy, size),
             None => {
                 let t = ui.t;

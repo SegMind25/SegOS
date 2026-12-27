@@ -58,7 +58,7 @@ fn wanted(kinds: &[String]) -> Vec<&'static str> {
 }
 
 /// All that comes through a pipe, unless it is too much or too slow.
-fn take(mut from: PipeReader, most: usize) -> Option<Vec<u8>> {
+pub(super) fn take(mut from: PipeReader, most: usize) -> Option<Vec<u8>> {
     let until = Instant::now() + PATIENCE;
     let mut out = Vec::new();
     let mut buf = [0; 65536];

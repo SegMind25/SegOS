@@ -1,7 +1,7 @@
 //! The desktops one can log in to: those that packages bring (Plasma, Xfce,
-//! Sway...), each a `.desktop` file. The Linux edition's is Plasma; SegOS's
-//! own is that of the edition with SegOS's kernel, and only here where there
-//! is no Plasma. The login screen
+//! Sway...), each a `.desktop` file. The Linux edition's is SegOS Light, with
+//! the whole Plasma beside it; SegOS's own is that of the edition with SegOS's kernel, and only here where there
+//! are neither. The login screen
 //! starts the one that a user chose, there or in the settings.
 
 use crate::apps::entry;
@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 pub const OWN: &str = "segos";
 
-/// The Linux edition's.
+/// KDE's whole desktop.
 const PLASMA: &str = "plasma";
 
 #[derive(Clone, Debug, PartialEq)]
@@ -136,13 +136,18 @@ pub fn all() -> Vec<Session> {
     usual_first(out)
 }
 
-/// Plasma goes before the others, and replaces SegOS's own.
+/// SegOS Light goes before the others, and then Plasma; they replace SegOS's
+/// own.
 fn usual_first(mut all: Vec<Session>) -> Vec<Session> {
-    if let Some(i) = all.iter().position(|s| s.id == PLASMA) {
-        let mut p = all.remove(i);
-        p.name = "KDE Plasma".into();
-        all.retain(|s| s.id != OWN);
-        all.insert(0, p);
+    for id in [PLASMA, LIGHT] {
+        if let Some(i) = all.iter().position(|s| s.id == id) {
+            let mut s = all.remove(i);
+            if id == PLASMA {
+                s.name = "KDE Plasma".into();
+            }
+            all.retain(|s| s.id != OWN);
+            all.insert(0, s);
+        }
     }
     all
 }
@@ -227,8 +232,16 @@ mod tests {
         };
         let ids = |v| usual_first(v).into_iter().map(|s| s.id).collect::<Vec<_>>();
         assert_eq!(
-            ids(vec![own.clone(), s.clone(), plasma]),
+            ids(vec![own.clone(), s.clone(), plasma.clone()]),
             ["plasma", "xfce"]
+        );
+        let light = Session {
+            id: LIGHT.into(),
+            ..s.clone()
+        };
+        assert_eq!(
+            ids(vec![own.clone(), plasma, light, s.clone()]),
+            [LIGHT, "plasma", "xfce"]
         );
         assert_eq!(ids(vec![own, s]), [OWN, "xfce"]);
         assert_eq!(chosen("/nowhere"), OWN);

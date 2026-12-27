@@ -5,6 +5,7 @@
 //!
 //!     segbar            the shell, in a session of KWin's
 //!     segbar --keep     the same, started again if it fails (see session.rs)
+//!     segbar --icons    all programs, and whether their pictures are found
 //!     segbar --do WHAT  tells the one that runs: menu, up, down, mute, mic
 //!     segshot [--screen | --window] [--out FILE]   a picture of the screen
 
@@ -33,8 +34,8 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 /// The taskbar's height.
@@ -106,6 +107,9 @@ struct Win {
     title: String,
     app: String,
     state: u32,
+    /// The picture that it has itself, and what KDE's icons call it.
+    own: Arc<Mutex<Option<Arc<Image>>>>,
+    icon: String,
 }
 
 /// A button of the taskbar.
@@ -152,6 +156,7 @@ struct Bar {
     apps_stamp: Option<std::time::SystemTime>,
     pins: Vec<String>,
     pictures: Pictures,
+    wake: Arc<dyn Fn() + Send + Sync>,
     notes: Notes,
     tray: tray::Tray,
     knobs: Knobs,
@@ -185,6 +190,15 @@ pub fn main(args: &[String]) {
         if let Err(e) = sent {
             eprintln!("segbar: {e}");
             std::process::exit(1);
+        }
+        return;
+    }
+    if has("--icons") {
+        let (all, shelf) = (apps::load(), crate::pictures::Shelf::make());
+        for a in all {
+            let i = crate::pictures::load(&shelf, &a.icon, 48);
+            let said = if i.is_some() { "OK" } else { "NONE" };
+            println!("{said:5}{} ({})", a.name, a.icon);
         }
         return;
     }
@@ -402,6 +416,7 @@ fn run(shot: Option<Arc<Image>>) -> io::Result<()> {
         apps: list,
         apps_stamp: apps::stamp(),
         pictures: Pictures::new(wake()),
+        wake: Arc::new(wake()),
         notes: Notes::default(),
         tray: tray::Tray::default(),
         knobs: if only {
@@ -851,6 +866,8 @@ impl Bar {
                         title: String::new(),
                         app: String::new(),
                         state: NOT_IN_BAR,
+                        own: Arc::default(),
+                        icon: String::new(),
                     });
                 }
                 _ => {}
@@ -861,6 +878,8 @@ impl Bar {
                 0 => w.title = a.string().unwrap_or_default(),
                 1 => w.app = a.string().unwrap_or_default(),
                 2 => w.state = a.u32(),
+                4 => w.icon = a.string().unwrap_or_default(),
+                9 => self.ask_picture(i),
                 5 => {
                     let id = self.windows.remove(i).id;
                     self.wl.send(Event::new(id, 7));
@@ -901,6 +920,24 @@ impl Bar {
                 p.bufs.released(obj);
             }
         }
+    }
+
+    /// Has KWin send a window's own picture: games and Windows' programs often
+    /// have no other.
+    fn ask_picture(&mut self, i: usize) {
+        let Ok((from, to)) = io::pipe() else { return };
+        let (id, own) = (self.windows[i].id, self.windows[i].own.clone());
+        // (The file goes with the first bytes that are sent.)
+        let _ = self.wl.flush(&[]);
+        self.wl.send(Event::new(id, 8));
+        let _ = self.wl.flush(&[to.as_raw_fd()]);
+        let wake = self.wake.clone();
+        std::thread::spawn(move || {
+            let data = copied::take(from, 32 << 20).unwrap_or_default();
+            let new = std::panic::catch_unwind(|| crate::pictures::of_window(&data, 96));
+            *own.lock().unwrap() = new.ok().flatten().map(Arc::new);
+            wake();
+        });
     }
 
     fn keyboard(&mut self, op: u16, a: &mut Args) {
