@@ -602,6 +602,11 @@ musl-gcc -static -O2 -o /tmp/t userland/tests/NAME.c && /tmp/t > userland/tests/
 
 Subsystems become their own crates once they grow (see the plan).
 
+## Buy me a coffee
+
+SegOS is free and stays free. If you like it and want to help:
+[☕ Buy me a coffee with PayPal](https://www.paypal.com/paypalme/bekkaliexe).
+
 ## Licence
 
 MIT or Apache-2.0, at your option.
