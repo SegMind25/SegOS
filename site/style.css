@@ -119,6 +119,7 @@ h1 { font-size: clamp(2.1rem, 5.6vw, 3.9rem); max-width: 18ch; font-weight: 800;
 h1 em { font-style: normal; color: var(--accent-text); }
 h2 { font-size: clamp(1.5rem, 3.2vw, 2.1rem); font-weight: 750; }
 h3 { font-size: 1.1rem; }
+#coffee { margin-top: 2rem; }
 .lede { font-size: clamp(1.05rem, 2vw, 1.25rem); color: var(--muted); max-width: 46rem; margin: 0 0 2rem; }
 .lede strong { color: var(--text); font-weight: 600; }
 
