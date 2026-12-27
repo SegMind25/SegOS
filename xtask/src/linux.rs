@@ -489,6 +489,13 @@ pub fn test(iso: &Path) -> Result<(), String> {
             30,
         )?;
         m.run("wc -c < /etc/machine-id", "33", 30)?;
+        // What it says is in a file, not over the screen.
+        m.run(
+            "for i in $(seq 60); do pidof ModemManager > /dev/null && break; sleep 1; done; \
+             echo MODEMS-$(sudo grep -c . /var/log/ModemManager.log > /dev/null; echo $(($? < 2)))",
+            "MODEMS-1",
+            90,
+        )?;
         // pacman trusts Artix's packagers: it checks a package's signature.
         m.run(
             "for i in $(seq 150); do [ -e /etc/pacman.d/gnupg/segos-ready ] && break; sleep 2; \
