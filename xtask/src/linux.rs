@@ -513,8 +513,12 @@ pub fn test(iso: &Path) -> Result<(), String> {
     m.wait("$", 60)?;
     look(&mut m)?;
     m.run(
-        &format!("sudo SEGINSTALL_PASSWORD='{PASSWORD}' seginstall --auto /dev/vda segos-box"),
-        "100% SegOS is installed",
+        &format!(
+            "sudo SEGINSTALL_PASSWORD='{PASSWORD}' seginstall --auto /dev/vda segos-box; \
+             echo INSTALLED-$?"
+        ),
+        // (Not its 100 %: sudo swallows what is typed until it ends.)
+        "INSTALLED-0",
         1200,
     )?;
     m.power_off("sudo shutdown -p")?;

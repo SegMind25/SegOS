@@ -45,6 +45,8 @@ it on a disk.
 - No more lines of text on the screen between the start and the desktop
   (ModemManager's; they are in `/var/log/ModemManager.log`).
 - The installer's progress no longer jumps to 93 % at the beginning.
+- Turning the computer off during its very first start no longer waits for
+  pacman's keys to be made: the next start makes them.
 
 ### New in 0.4.1
 
