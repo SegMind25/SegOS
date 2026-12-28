@@ -118,7 +118,12 @@ fn plasma(c: &mut Command, runtime: &str, light: bool) -> std::io::Result<()> {
     let layouts = layout::line(&layout::chosen()).trim().replace(' ', ",");
     let dir = format!("{runtime}/segos-plasma");
     std::fs::create_dir_all(&dir)?;
-    for (f, text) in settings(&computer, &theme::plasma_name(theme::saved()), &layouts) {
+    let t = theme::saved();
+    let look = theme::plasma_name(t);
+    for (f, mut text) in settings(&computer, &look, &layouts) {
+        if light && f == "kdeglobals" {
+            text += &crate::plasma::globals(t);
+        }
         std::fs::write(format!("{dir}/{f}"), text)?;
     }
     // The picture while it starts takes longer than the start. (A look brings
@@ -131,7 +136,18 @@ fn plasma(c: &mut Command, runtime: &str, light: bool) -> std::io::Result<()> {
     }
     let old = std::env::var("XDG_CONFIG_DIRS").unwrap_or_default();
     let old = if old.is_empty() { "/etc/xdg" } else { &old };
-    c.env("XDG_CONFIG_DIRS", format!("{dir}:{SETTINGS}:{old}"));
+    // (Where a look that is chosen later is put: Plasma reads it by itself.)
+    let mut dirs = format!("{dir}:{SETTINGS}:{old}");
+    if light {
+        let looks = format!("{home}/.config/kdedefaults");
+        let package = std::fs::read_to_string(format!("{looks}/package"));
+        if package.is_ok_and(|p| p.trim() != look) {
+            // One from before the last choice.
+            std::fs::write(format!("{looks}/kdeglobals"), crate::plasma::chosen(t))?;
+        }
+        dirs = format!("{looks}:{dirs}");
+    }
+    c.env("XDG_CONFIG_DIRS", dirs);
     // What answers programs that ask for a file or the screen: without
     // GTK's, which would be started beside KDE's.
     let which = if light { "light" } else { "plasma" };

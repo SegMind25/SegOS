@@ -315,13 +315,36 @@ pub fn pins(apps: &[App]) -> Vec<String> {
     }
     // At first, what most look for.
     // (The installer is only on the live system.)
-    ["seginstall", "segfiles", "firefox", "steam", "segterm"]
+    let files = match crate::ui::files() {
+        "segfiles" => "segfiles".into(),
+        _ => crate::manager::chosen(),
+    };
+    ["seginstall", &files, "firefox", "steam", "segterm"]
         .iter()
         .filter_map(|p| {
             let is = |a: &&App| a.cmd == *p || a.id == *p;
             Some(apps.iter().find(is)?.id.clone())
         })
         .collect()
+}
+
+/// Puts `new` where `old` was pinned, if the user chose their own pins.
+pub fn swap_pin(old: &str, new: &str) -> std::io::Result<()> {
+    let file = pins_file().and_then(|f| std::fs::read_to_string(f).ok());
+    let Some(text) = file else { return Ok(()) };
+    match swapped(&text, old, new) {
+        Some(pins) => save_pins(&pins),
+        None => Ok(()),
+    }
+}
+
+fn swapped(text: &str, old: &str, new: &str) -> Option<Vec<String>> {
+    let mut pins: Vec<String> = text.lines().map(|l| l.trim().into()).collect();
+    if pins.iter().any(|p| p == new) {
+        return None;
+    }
+    *pins.iter_mut().find(|p| *p == old)? = new.into();
+    Some(pins)
 }
 
 pub fn save_pins(pins: &[String]) -> std::io::Result<()> {
@@ -341,6 +364,14 @@ mod tests {
         GenericName=Web Browser\nExec=/usr/bin/brave \"--a b\" %U\nTerminal=false\n\
         Icon=brave-desktop\nType=Application\nStartupWMClass=Brave-browser\n\
         [Desktop Action new-window]\nName=New Window\nExec=/usr/bin/brave --new\n";
+
+    #[test]
+    fn a_pin_changes_place() {
+        let s = |t, a, b| swapped(t, a, b).map(|p| p.join(" "));
+        assert_eq!(s("a\nb\nc\n", "b", "x").as_deref(), Some("a x c"));
+        assert_eq!(s("a\nb\n", "b", "a"), None);
+        assert_eq!(s("a\n", "b", "c"), None);
+    }
 
     #[test]
     fn windows_find_their_program() {

@@ -573,6 +573,12 @@ impl Bar {
             self.dirty(Kind::Panel);
             self.new_apps();
         }
+        // (SegOS Settings changes them with the file manager.)
+        let pins = apps::pins(&self.apps);
+        if pins != self.pins {
+            self.pins = pins;
+            self.dirty(Kind::Panel);
+        }
         if self.battery.look() {
             self.dirty(Kind::Panel);
         }
@@ -592,6 +598,13 @@ impl Bar {
             for p in &mut self.panes {
                 p.dirty = true;
             }
+            // KDE's and other programs follow, whoever chose the look: one
+            // after the other, so that the last choice stays.
+            std::thread::spawn(|| {
+                static TURN: std::sync::Mutex<()> = std::sync::Mutex::new(());
+                let _turn = TURN.lock();
+                theme::tell(theme::saved());
+            });
         }
         self.leave_on();
     }

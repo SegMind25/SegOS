@@ -58,6 +58,10 @@ pub trait App {
     fn every(&self) -> Option<Duration> {
         None
     }
+    /// Asked at each of these times: whether there is anything new to draw.
+    fn stale(&mut self) -> bool {
+        true
+    }
     /// The window is to be closed; false keeps it open.
     fn closing(&mut self) -> bool {
         true
@@ -72,6 +76,8 @@ pub struct Field {
     pub cursor: usize,
     /// All of it is replaced by what is typed next.
     pub all: bool,
+    /// Not all of it then, but as many characters (a name without its end).
+    pub most: Option<usize>,
 }
 
 impl Field {
@@ -79,7 +85,7 @@ impl Field {
         Field {
             text: text.into(),
             cursor: text.chars().count(),
-            all: false,
+            ..Field::default()
         }
     }
     fn at(&self, i: usize) -> usize {
@@ -90,7 +96,8 @@ impl Field {
     }
     fn insert(&mut self, s: &str) {
         if std::mem::take(&mut self.all) {
-            self.text.clear();
+            let n = self.most.take().unwrap_or(usize::MAX);
+            self.text.replace_range(..self.at(n), "");
             self.cursor = 0;
         }
         let s: String = s.chars().filter(|c| !c.is_control()).collect();
@@ -103,6 +110,7 @@ impl Field {
         if k.ctrl {
             if k.ch == Some('a') {
                 self.all = true;
+                self.most = None;
             }
             return;
         }
@@ -161,6 +169,13 @@ pub struct Ui {
     /// The left button went down now: 1, or 2 for a double click.
     pub click: u32,
     pub rclick: bool,
+    /// The middle button went down now.
+    pub mclick: bool,
+    /// The buttons at the mouse's side: -1 for back, 1 for forward.
+    pub side_click: i32,
+    /// These were held when that happened.
+    pub shift: bool,
+    pub control: bool,
     /// Lines the wheel turned, down positive.
     pub wheel: i32,
     pub keys: Vec<Key>,
@@ -168,6 +183,12 @@ pub struct Ui {
     pub pasted: Option<String>,
     /// Text to put on the clipboard.
     pub copied: Option<String>,
+    /// Files to put there: as text, as a list of addresses, and whether they
+    /// are to move.
+    pub copied_files: Option<(String, String, bool)>,
+    /// Set to have the clipboard's files in `pasted_files` in the next frame.
+    pub want_files: bool,
+    pub pasted_files: Option<(String, bool)>,
     /// Which field has the keyboard, and which widget the mouse holds.
     pub focus: u32,
     pub held: u32,
@@ -197,10 +218,17 @@ impl Ui {
             down: false,
             click: 0,
             rclick: false,
+            mclick: false,
+            side_click: 0,
+            shift: false,
+            control: false,
             wheel: 0,
             keys: Vec::new(),
             pasted: None,
             copied: None,
+            copied_files: None,
+            want_files: false,
+            pasted_files: None,
             focus: 0,
             held: 0,
             title: String::new(),
@@ -239,6 +267,8 @@ impl Ui {
     pub(crate) fn one_shot_done(&mut self) {
         self.click = 0;
         self.rclick = false;
+        self.mclick = false;
+        self.side_click = 0;
         self.wheel = 0;
         self.keys.clear();
         self.pasted = None;
@@ -515,6 +545,7 @@ impl Ui {
             }
             f.cursor = n;
             f.all = self.click == 2;
+            f.most = None;
         } else if self.click > 0 && self.focus == id {
             self.focus = 0;
         }
@@ -566,7 +597,8 @@ impl Ui {
         // Long text moves left so that the cursor shows.
         let x = inner.x - (before - inner.w + 4).max(0);
         if f.all && focused {
-            let w = self.font.width(&f.text, 13);
+            let n = f.at(f.most.unwrap_or(usize::MAX));
+            let w = self.font.width(&f.text[..n], 13);
             let mark = Rect::new(x, r.y + 5, w, r.h - 10);
             self.canvas().fill(mark, rgba(t.accent, 110));
         }
@@ -611,8 +643,9 @@ impl Ui {
     /// A question over the window: its buttons, the last one meant most.
     /// Esc is the first, Enter the last.
     pub fn ask(&mut self, title: &str, text: &str, buttons: &[(&str, Look)]) -> Option<usize> {
-        let lines: Vec<&str> = text.lines().collect();
         let w = 420.min(self.w - 20);
+        let font = &mut self.font;
+        let lines = wrapped(text, |s| font.width(s, 13) <= w - 40);
         let h = 104 + 20 * lines.len() as i32;
         let r = Rect::new((self.w - w) / 2, (self.h - h) / 2, w, h);
         let whole = Rect::new(0, 0, self.w, self.h);
@@ -642,6 +675,32 @@ impl Ui {
         }
         hit
     }
+}
+
+/// `text` in lines that fit, broken between words, or in one that is too long.
+fn wrapped(text: &str, mut fits: impl FnMut(&str) -> bool) -> Vec<String> {
+    let mut out = Vec::new();
+    for l in text.lines().take(12) {
+        let mut line = String::new();
+        for word in l.split(' ') {
+            let gap = if line.is_empty() { "" } else { " " };
+            if fits(&format!("{line}{gap}{word}")) {
+                line = format!("{line}{gap}{word}");
+                continue;
+            }
+            if !line.is_empty() {
+                out.push(std::mem::take(&mut line));
+            }
+            for c in word.chars() {
+                if !line.is_empty() && !fits(&format!("{line}{c}")) {
+                    out.push(std::mem::take(&mut line));
+                }
+                line.push(c);
+            }
+        }
+        out.push(line);
+    }
+    out
 }
 
 fn fonts(t: &Theme) -> (Font, Font, Font) {
@@ -682,6 +741,14 @@ pub fn home() -> std::path::PathBuf {
 /// The terminal, which is the same in all desktops.
 pub fn terminal() -> &'static str {
     "segterm"
+}
+
+/// What shows a folder: the user's choice, or in SegOS's own desktop its own.
+pub fn files() -> &'static str {
+    match std::env::var("XDG_CURRENT_DESKTOP") {
+        Ok(d) if !d.is_empty() && d != "SegOS" => "segos-files",
+        _ => "segfiles",
+    }
 }
 
 /// Starts a program of the desktop without waiting for it.
@@ -844,8 +911,20 @@ impl Window<'_> {
 
     /// Lets the program take what was just clicked or typed.
     fn act(&mut self) {
+        (self.ui.shift, self.ui.control) = (self.mods & 1 != 0, self.mods & 4 != 0);
         self.app.frame(&mut self.ui);
         self.ui.one_shot_done();
+        if std::mem::take(&mut self.ui.want_files) {
+            self.ui.pasted_files = self.clip.paste_files(&mut self.wl);
+            if self.ui.pasted_files.is_some() {
+                self.app.frame(&mut self.ui);
+                self.ui.pasted_files = None;
+            }
+        }
+        if let Some((text, list, cut)) = self.ui.copied_files.take() {
+            let (wl, serial) = (&mut self.wl, self.serial);
+            self.clip.copy_files(wl, serial, text, list, cut);
+        }
         self.dirty = true;
         if let Some(t) = self.ui.copied.take() {
             self.clip.copy(&mut self.wl, self.serial, t);
@@ -1020,6 +1099,14 @@ impl Window<'_> {
                         self.ui.rclick = true;
                         self.act();
                     }
+                    (0x112, 1) => {
+                        self.ui.mclick = true;
+                        self.act();
+                    }
+                    (0x113 | 0x114, 1) => {
+                        self.ui.side_click = if button == 0x113 { -1 } else { 1 };
+                        self.act();
+                    }
                     _ => {}
                 }
             }
@@ -1063,7 +1150,7 @@ impl Window<'_> {
             }
             if every.is_some_and(|e| last.elapsed() >= e) {
                 last = Instant::now();
-                self.dirty = true;
+                self.dirty |= self.app.stale();
             }
             // Another theme was chosen: this window changes too.
             if theme.1.elapsed() > Duration::from_millis(900) {
@@ -1129,6 +1216,13 @@ mod tests {
         assert_eq!(f.text, "a");
         typed(&mut f, &[(30, 4), (48, 0)]); // Control+A, b
         assert_eq!(f.text, "b");
+    }
+
+    #[test]
+    fn lines() {
+        let short = |s: &str| s.len() <= 6;
+        let l = wrapped("ab cd efg\nabcdefgh i\n ", short);
+        assert_eq!(l, ["ab cd", "efg", "abcdef", "gh i", ""]);
     }
 
     #[test]

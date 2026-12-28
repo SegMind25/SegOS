@@ -20,6 +20,12 @@ pub struct Pictures {
 impl Pictures {
     /// `wake` is called when another one is there.
     pub fn new(wake: impl Fn() + Send + 'static) -> Pictures {
+        Pictures::from(0, wake)
+    }
+
+    /// Pictures that were made for at least `least` pixels: themes' smaller
+    /// ones are signs in one colour, for bars of KDE's own programs.
+    pub fn from(least: i32, wake: impl Fn() + Send + 'static) -> Pictures {
         let (ask, asked) = channel::<Key>();
         let found = Found::default();
         let to = found.clone();
@@ -29,6 +35,7 @@ impl Pictures {
                 // (Programs come, and another theme may be chosen.)
                 if (shelf.made).is_none_or(|t| t.elapsed() > Duration::from_secs(20)) {
                     shelf = Shelf::make();
+                    shelf.least = least;
                 }
                 // (A broken picture is only not shown.)
                 let i = std::panic::catch_unwind(|| load(&shelf, &key.0, key.1));
@@ -83,6 +90,7 @@ pub struct Shelf {
     themes: Vec<Vec<Dir>>,
     loose: Vec<PathBuf>,
     made: Option<Instant>,
+    least: i32,
 }
 
 /// The value of `key` in the part `[part]` of a file.
@@ -195,11 +203,13 @@ impl Shelf {
             themes,
             loose,
             made: Some(Instant::now()),
+            least: 0,
         }
     }
 
     /// The files that may be the picture `name`, the best first.
     fn find(&self, name: &str, size: i32) -> Vec<PathBuf> {
+        let size = size.max(self.least);
         let mut out = Vec::new();
         let ends = |d: &Path| {
             let all = ENDS.iter().map(|e| d.join(format!("{name}.{e}")));

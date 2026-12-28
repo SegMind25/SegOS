@@ -47,6 +47,7 @@ mod live;
 mod lock;
 mod logind;
 mod look;
+mod manager;
 mod monitor;
 mod news;
 mod notes;
@@ -99,6 +100,7 @@ fn main() {
         "segsettings" => Some(settings::main as _),
         "segbar" | "segshot" => Some(bar::main as _),
         "segwin" => Some(win::main as _),
+        "segos-files" => Some(manager::main as _),
         "segopen" => Some(open::main as _),
         "segshare" => Some(share::main as _),
         _ => None,

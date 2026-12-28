@@ -29,6 +29,28 @@ it on a disk.
   [protondb.com](https://www.protondb.com) and
   [areweanticheatyet.com](https://areweanticheatyet.com) tell which.
 
+### New in 0.4.3
+
+- **SegOS's own file manager is new, and the usual one now**: it opens from the
+  taskbar, Super+E and other programs. In Rust, about 14 MB of memory. It has
+  tabs, two folders beside each other (F3), pictures of pictures, a panel that
+  tells about files and shows the start of texts (space bar), a search in all
+  folders below (Ctrl+F), disks and sticks at the side, a menu for the right
+  button, dragging, Ctrl+Z, and a trash that puts things back where they were.
+  Large copies show how far they are and can be stopped. Files are copied and
+  pasted between it and other programs. Not yet: dragging files into other
+  programs' windows, and folders on the network.
+- **Dolphin stays installed**: *SegOS Settings*, *Desktops*, *File manager*
+  chooses between them.
+- **Fixed: in SegOS Light, KDE's and other programs were bright beside a dark
+  taskbar.** They follow the look now, from the first start, icons too.
+- **Fixed: a look chosen in *SegOS Settings* changed only SegOS's own
+  programs.** Window title bars, KDE's programs and browsers follow at once.
+- SegOS Settings no longer says "That did not work" when a choice did work.
+- Files open with the program that you chose for them in KDE's settings or
+  elsewhere; Flatpak's programs are offered, too.
+- Long messages in SegOS's programs are no longer cut off.
+
 ### New in 0.4.2
 
 - **SegOS Light is the desktop it starts with**, for about 200 MB more free

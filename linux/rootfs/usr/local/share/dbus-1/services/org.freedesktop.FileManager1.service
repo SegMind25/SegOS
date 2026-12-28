@@ -1,0 +1,5 @@
+# "Show in folder" of browsers and others: by the file manager that the user
+# chose, not always by Dolphin, whose own file this one replaces.
+[D-BUS Service]
+Name=org.freedesktop.FileManager1
+Exec=/usr/bin/segos-files --answer

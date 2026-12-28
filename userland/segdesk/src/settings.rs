@@ -7,6 +7,7 @@ use crate::hardware::{Item, everything};
 use crate::icons::Icon;
 use crate::knobs::{self, output};
 use crate::layout;
+use crate::manager;
 use crate::monitor::ram_text;
 use crate::radio::Radio;
 use crate::sessions;
@@ -178,6 +179,8 @@ struct Settings {
     looked: Instant,
     off: i32,
     say: Option<String>,
+    /// What `say` tells is good news.
+    done: bool,
     /// The swap that is chosen, in GB, before it is made.
     swap: Option<u32>,
     /// What programs have saved, once somebody looks, and how many are locked.
@@ -212,6 +215,7 @@ pub fn main(args: &[String]) {
         looked: Instant::now(),
         off: 0,
         say: None,
+        done: false,
         swap: None,
         saved: None,
         open: None,
@@ -401,6 +405,7 @@ impl Settings {
         if let Some(s) = choose {
             match sessions::choose(&home, &s.id) {
                 Ok(()) => {
+                    self.done = true;
                     self.say = Some(format!("{} starts when you log in again.", s.name));
                 }
                 Err(e) => self.say = Some(e.to_string()),
@@ -420,6 +425,33 @@ impl Settings {
                 if let Err(e) = ui::start(ui::terminal(), &args) {
                     self.say = Some(e.to_string());
                 }
+            }
+        }
+        self.managers(ui, c);
+    }
+
+    /// Which program shows folders.
+    fn managers(&mut self, ui: &mut Ui, c: &mut Column) {
+        let now = manager::chosen();
+        let text = "What opens folders, from Super+E, the taskbar and other programs";
+        c.line(ui, "File manager", text, 0);
+        for m in manager::ALL.iter().filter(|m| manager::here(m)) {
+            let on = m.id == now;
+            let r = c.line(ui, m.name, m.text, 100);
+            let b = Rect::new(r.x, r.y + 14, r.w, 30);
+            let (label, look) = if on {
+                ("In use", Look::Flat)
+            } else {
+                ("Use", Look::Main)
+            };
+            if ui.button(b, label, look) && !on {
+                self.say = Some(match manager::choose(m.id) {
+                    Ok(()) => {
+                        self.done = true;
+                        format!("{} opens folders now.", m.name)
+                    }
+                    Err(e) => e.to_string(),
+                });
             }
         }
     }
@@ -859,11 +891,13 @@ impl App for Settings {
                 return;
             }
             let s = self.say.clone().unwrap_or_default();
-            if ui
-                .ask("That did not work", &s, &[("OK", Look::Main)])
-                .is_some()
-            {
+            let title = match self.done {
+                true => "Done",
+                false => "That did not work",
+            };
+            if ui.ask(title, &s, &[("OK", Look::Main)]).is_some() {
                 self.say = None;
+                self.done = false;
             }
         }
     }

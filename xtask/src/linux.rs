@@ -731,6 +731,40 @@ fn light(m: &mut Machine) -> Result<(), String> {
         "LIGHT-segos-light-0",
         30,
     )?;
+    // Programs of KDE and others are dark beside the dark taskbar.
+    m.run(
+        "echo LOOK-$(kreadconfig6 --group General --key ColorScheme)-$(gdbus call --session \
+         -d org.freedesktop.portal.Desktop -o /org/freedesktop/portal/desktop \
+         -m org.freedesktop.portal.Settings.Read org.freedesktop.appearance color-scheme \
+         | tr -dc '0-9 ' | awk '{ print $NF }')",
+        "LOOK-SegosPixel-1",
+        60,
+    )?;
+    // They follow a look that is chosen while they run, and back.
+    for (mode, scheme, dark) in [("light", "SegosPixelLight", 2), ("dark", "SegosPixel", 1)] {
+        m.run(
+            &format!(
+                "segos-theme {mode}; for i in $(seq 60); do \
+                 L=$(kreadconfig6 --group General --key ColorScheme)-$(gdbus call --session \
+                 -d org.freedesktop.portal.Desktop -o /org/freedesktop/portal/desktop \
+                 -m org.freedesktop.portal.Settings.Read org.freedesktop.appearance color-scheme \
+                 | tr -dc '0-9 ' | awk '{{ print $NF }}'); \
+                 [ $L = {scheme}-{dark} ] && break; sleep 1; done; echo NOW-$L"
+            ),
+            &format!("NOW-{scheme}-{dark}"),
+            90,
+        )?;
+    }
+    // What a browser asks for to show a download: our file manager answers.
+    m.run(
+        "echo hi > ~/shown.txt; gdbus call --session -d org.freedesktop.FileManager1 \
+         -o /org/freedesktop/FileManager1 -m org.freedesktop.FileManager1.ShowItems \
+         \"['file://$HOME/shown.txt']\" ''; sleep 2; \
+         echo SHOWN-$(xdg-mime query default inode/directory)-$(pgrep -f 'segfiles --select' | wc -l); \
+         pkill segfiles; rm ~/shown.txt",
+        "SHOWN-segfiles.desktop-1",
+        60,
+    )?;
     // Every program in its menu has a picture.
     m.run(
         "segbar --icons | grep ^NONE; echo ICONS-$(segbar --icons | grep -c ^NONE)-$(( \
@@ -776,7 +810,7 @@ fn plasma(m: &mut Machine) -> Result<(), String> {
     desktop(m, "plasmashell")?;
     // The taskbar with its four programs, from SegOS's look.
     m.run(
-        "for i in $(seq 60); do grep -q 'launchers=.*dolphin.*firefox.*steam.*segterm' \
+        "for i in $(seq 60); do grep -q 'launchers=.*filemanager.*firefox.*steam.*segterm' \
          ~/.config/plasma-org.kde.plasma.desktop-appletsrc 2>/dev/null && break; sleep 1; done; \
          echo BAR-$(grep -c ^launchers= ~/.config/plasma-org.kde.plasma.desktop-appletsrc)-$(cat \
          ~/.config/kdedefaults/package)",

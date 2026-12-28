@@ -12,7 +12,7 @@ use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, IsTerminal, Read};
 use std::os::unix::fs::PermissionsExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -130,7 +130,7 @@ pub fn open(p: &Path, here: bool) -> Result<(), String> {
     let p = p.canonicalize().map_err(say)?;
     let file = p.as_os_str();
     if p.is_dir() {
-        return ui::start("segfiles", &[file]).map_err(say);
+        return ui::start(ui::files(), &[file]).map_err(say);
     }
     let terminal = |args: &[&OsStr]| {
         if here {
@@ -175,30 +175,89 @@ fn document(p: &Path, kind: Kind) -> Option<Vec<String>> {
     };
     let file = p.to_str()?;
     let with = |program: &str| vec![program.to_string(), file.to_string()];
-    own.map(with)
+    chosen(&name, file)
+        .or_else(|| own.map(with))
         .or_else(|| installed(&name, file))
         .or_else(|| (kind == Kind::Text).then(|| with("segedit")))
 }
 
-/// Where installed programs tell what they open: SegOS's own and Artix's.
-const SHARE: [&str; 2] = ["/usr/share", "/artix/usr/share"];
+/// Where installed programs tell what they open: the user's own, those of
+/// Flatpak, SegOS's and Artix's.
+fn shares() -> Vec<PathBuf> {
+    let own = ui::home().join(".local/share");
+    let all = [
+        "/var/lib/flatpak/exports/share",
+        "/usr/local/share",
+        "/usr/share",
+        "/artix/usr/share",
+    ];
+    let mut out = vec![own.join("flatpak/exports/share"), own];
+    out.extend(all.map(PathBuf::from));
+    out
+}
+
+fn read_all(f: &str) -> String {
+    let one = |d: PathBuf| fs::read_to_string(d.join(f)).unwrap_or_default();
+    shares().into_iter().map(one).collect()
+}
+
+/// The first `.desktop` file with this name.
+fn entry(id: &str) -> Option<String> {
+    let f = format!("applications/{id}");
+    shares()
+        .iter()
+        .find_map(|d| fs::read_to_string(d.join(&f)).ok())
+}
 
 /// The command of an installed program that says it opens such files.
 fn installed(name: &str, file: &str) -> Option<Vec<String>> {
-    let read = |f: &str| {
-        let texts = SHARE.map(|d| fs::read_to_string(format!("{d}/{f}")).unwrap_or_default());
-        texts.concat()
+    let programs = read_all("applications/mimeinfo.cache");
+    mimes(&read_all("mime/globs2"), name)
+        .iter()
+        .find_map(|mime| programs_for(&programs, mime).find_map(|id| command(&entry(id)?, file)))
+}
+
+/// The program that the user chose for such files, in KDE's settings or in
+/// another program that lets one choose.
+fn chosen(name: &str, file: &str) -> Option<Vec<String>> {
+    let list = fs::read_to_string(ui::home().join(".config/mimeapps.list")).ok()?;
+    mimes(&read_all("mime/globs2"), name)
+        .iter()
+        .find_map(|mime| {
+            let id = crate::manager::named(&list, mime)?;
+            command(&entry(&format!("{id}.desktop"))?, file)
+        })
+}
+
+/// The programs that can open `p`: their names, and the commands for it.
+pub fn choices(p: &Path) -> Vec<(String, Vec<String>)> {
+    let mut out: Vec<(String, Vec<String>)> = Vec::new();
+    let (Some(name), Some(file)) = (p.file_name().and_then(OsStr::to_str), p.to_str()) else {
+        return out;
     };
-    let programs = read("applications/mimeinfo.cache");
-    for mime in mimes(&read("mime/globs2"), name) {
-        for id in programs_for(&programs, &mime) {
-            let text = read(&format!("applications/{id}"));
-            if let Some(c) = command(&text, file) {
-                return Some(c);
-            }
+    let mut types = match p.is_dir() {
+        true => vec!["inode/directory".to_string()],
+        false => mimes(&read_all("mime/globs2"), &name.to_lowercase()),
+    };
+    // All that is a text is one for an editor.
+    if !p.is_dir() && matches!(look(p), Ok(Kind::Text | Kind::Script)) {
+        types.push("text/plain".into());
+    }
+    let programs = read_all("applications/mimeinfo.cache");
+    for id in types.iter().flat_map(|t| programs_for(&programs, t)) {
+        let Some(text) = entry(id) else { continue };
+        let Some(name) = text.lines().find_map(|l| l.strip_prefix("Name=")) else {
+            continue;
+        };
+        // (Not this program again, for a folder.)
+        if id != "segfiles.desktop"
+            && !out.iter().any(|o| o.0 == name)
+            && let Some(c) = command(&text, file)
+        {
+            out.push((name.into(), c));
         }
     }
-    None
+    out
 }
 
 /// The types a file of this name has: lines `50:application/pdf:*.pdf`,
@@ -248,6 +307,9 @@ fn command(desktop: &str, file: &str) -> Option<Vec<String>> {
     c[0] = program;
     if !takes {
         c.push(file.into());
+    }
+    if desktop.lines().any(|l| l == "Terminal=true") {
+        c.splice(0..0, ["segterm".to_string(), "-e".into()]);
     }
     Some(c)
 }

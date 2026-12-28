@@ -27,7 +27,7 @@ menu.writeConfig(\"icon\", \"segos\")
 var tasks = panel.addWidget(\"org.kde.plasma.icontasks\")
 tasks.currentConfigGroup = [\"General\"]
 tasks.writeConfig(\"launchers\", [
-    \"applications:org.kde.dolphin.desktop\",
+    \"preferred://filemanager\",
     \"applications:firefox.desktop\",
     \"applications:steam.desktop\",
     \"applications:segterm.desktop\"
@@ -119,9 +119,33 @@ fn about(id: &str, name: &str, kind: &str) -> String {
     )
 }
 
+/// What Plasma makes of a look for all of KDE's programs when it starts, for
+/// a desktop in which it does not: without it they are bright beside a dark
+/// taskbar.
+pub fn globals(t: &Theme) -> String {
+    let id = colours_name(t);
+    let all = colours(t, &id, &id);
+    // (KDE's groups stand once in a file; this one's `[KDE]` is ours.)
+    let all = all.replace("[KDE]\ncontrast=4\n\n", "");
+    format!("{all}\n[Icons]\nTheme={}\n", icons(t))
+}
+
+/// The same as names alone, as Plasma keeps it for a chosen look.
+pub fn chosen(t: &Theme) -> String {
+    format!(
+        "[General]\nColorScheme={}\n\n[Icons]\nTheme={}\n\n[KDE]\nwidgetStyle=Breeze\n",
+        colours_name(t),
+        icons(t)
+    )
+}
+
+fn icons(t: &Theme) -> &'static str {
+    if t.light { "breeze" } else { "breeze-dark" }
+}
+
 /// What a theme's "global theme" chooses.
 fn defaults(t: &Theme, id: &str) -> String {
-    let breeze = if t.light { "breeze" } else { "breeze-dark" };
+    let breeze = icons(t);
     format!(
         "[kdeglobals][KDE]\nwidgetStyle=Breeze\n\n\
          [kdeglobals][General]\nColorScheme={id}\n\n\
@@ -197,6 +221,10 @@ mod tests {
         assert_eq!(c.matches("[Colors:").count(), 8);
         assert!(c.contains("[Colors:Header][Inactive]\n"));
         assert!(c.contains("ForegroundNormal=35,38,41"));
+        let all = globals(t);
+        assert_eq!(all.matches("[Colors:Window]").count(), 1);
+        assert!(all.contains("ColorScheme=SegosPixelLight\n") && !all.contains("[KDE]"));
+        assert!(all.ends_with("[Icons]\nTheme=breeze\n"));
         assert!(defaults(t, "SegosPixelLight").contains("Theme=breeze\n"));
     }
 }

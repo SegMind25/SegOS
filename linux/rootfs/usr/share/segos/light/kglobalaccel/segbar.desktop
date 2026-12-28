@@ -37,7 +37,7 @@ X-KDE-Shortcuts=Ctrl+Alt+T
 
 [Desktop Action files]
 Name=Files
-Exec=dolphin
+Exec=/usr/bin/segos-files
 X-KDE-Shortcuts=Meta+E
 
 [Desktop Action monitor]

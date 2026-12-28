@@ -22,6 +22,10 @@ of [Artix Linux](https://artixlinux.org).
   what starts sound and the microphone, *SegOS Settings*, and light programs
   in place of KDE's (files, text editor, image viewer, archives, calculator,
   system monitor, terminal). No third-party crates.
+- **SegOS Files**, its own file manager in Rust
+  (`userland/segdesk/src/files`), opens folders by default: tabs, two folders
+  beside each other, previews, search, disks, undo, for about 14 MB of memory.
+  Dolphin can be chosen in *SegOS Settings*.
 - **Linux's drivers and programs**: `pacman`, Steam, Firefox, and
   `segos-get` for Artix and the AUR.
 - **One update** for all of it: `segos-update`, or the button.

@@ -566,7 +566,7 @@ impl Bar {
                     if let Err(e) = theme::save_light(!t.light) {
                         eprintln!("segbar: {e}");
                     }
-                    std::thread::spawn(|| theme::tell(theme::saved()));
+                    // (tick() tells the other programs.)
                 }
                 4 => {
                     // (When this is away.)

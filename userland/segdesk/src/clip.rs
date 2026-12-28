@@ -15,6 +15,11 @@ const TYPES: [&str; 4] = [
     "UTF8_STRING",
     "TEXT",
 ];
+/// Files, for file managers: a list of addresses, and whether they are to
+/// move, which each desktop tells in its own way.
+const LIST: &str = "text/uri-list";
+const GNOME: &str = "x-special/gnome-copied-files";
+const KDE: &str = "application/x-kde-cutselection";
 /// More text than this is not pasted.
 const MOST: usize = 64 << 20;
 
@@ -26,6 +31,8 @@ pub struct Clip {
     source: u32,
     /// What this program copied, while it is the clipboard.
     text: String,
+    /// The same as files' addresses, and whether they move.
+    files: Option<(String, bool)>,
     /// The types each offer names.
     offers: HashMap<u32, Vec<String>>,
     selection: u32,
@@ -70,13 +77,14 @@ impl Clip {
                 // Written by a thread: the reader may be slow, or be us.
                 1 if !wl.fds.is_empty() => {
                     let mut f = unsafe { File::from_raw_fd(wl.fds.remove(0)) };
-                    let text = self.text.clone();
+                    let text = self.said(&a.string().unwrap_or_default());
                     std::thread::spawn(move || f.write_all(text.as_bytes()));
                 }
                 2 => {
                     wl.send(Event::new(obj, 1));
                     self.source = 0;
                     self.text.clear();
+                    self.files = None;
                 }
                 _ => {}
             }
@@ -90,17 +98,42 @@ impl Clip {
         true
     }
 
+    /// What is copied, as the type `ty`.
+    fn said(&self, ty: &str) -> String {
+        match (&self.files, ty) {
+            (Some((list, _)), LIST) => list.clone(),
+            (Some((list, cut)), GNOME) => {
+                let what = if *cut { "cut" } else { "copy" };
+                format!("{what}\n{}", list.trim_end().replace("\r\n", "\n"))
+            }
+            (Some((_, cut)), KDE) => (*cut as u8).to_string(),
+            _ => self.text.clone(),
+        }
+    }
+
     /// Makes `text` the clipboard; `serial` is of the key or click that
     /// asked for it.
     pub fn copy(&mut self, wl: &mut Wl, serial: u32, text: String) {
+        self.put(wl, serial, text, None);
+    }
+
+    /// The same with files, whose addresses are in `list`.
+    pub fn copy_files(&mut self, wl: &mut Wl, serial: u32, text: String, list: String, cut: bool) {
+        self.put(wl, serial, text, Some((list, cut)));
+    }
+
+    fn put(&mut self, wl: &mut Wl, serial: u32, text: String, files: Option<(String, bool)>) {
         if self.device == 0 || text.is_empty() {
             return;
         }
         let old = self.source;
         self.source = wl.id();
         self.text = text;
+        self.files = files;
         wl.send(Event::new(self.manager, 0).u32(self.source));
-        for t in TYPES {
+        let more = [LIST, GNOME, KDE];
+        let more = more.iter().filter(|_| self.files.is_some());
+        for t in more.chain(&TYPES) {
             wl.send(Event::new(self.source, 0).string(t));
         }
         wl.send(Event::new(self.device, 1).u32(self.source).u32(serial));
@@ -119,8 +152,28 @@ impl Clip {
         if self.source != 0 {
             return Some(self.text.clone());
         }
+        self.read(wl, &TYPES)
+    }
+
+    /// The clipboard's files: their addresses, and whether they are to move.
+    pub fn paste_files(&mut self, wl: &mut Wl) -> Option<(String, bool)> {
+        if self.source != 0 {
+            return self.files.clone();
+        }
+        let list = self.read(wl, &[LIST])?;
+        let gnome = self.read(wl, &[GNOME]);
+        let cut = match gnome {
+            Some(g) => g.starts_with("cut"),
+            None => self.read(wl, &[KDE]).is_some_and(|k| k.starts_with('1')),
+        };
+        Some((list, cut))
+    }
+
+    /// Reads the clipboard of another program as the first of these types
+    /// that it has.
+    fn read(&mut self, wl: &mut Wl, wanted: &[&str]) -> Option<String> {
         let types = self.offers.get(&self.selection)?;
-        let ty = TYPES.iter().find(|t| types.iter().any(|x| x == *t))?;
+        let ty = wanted.iter().find(|t| types.iter().any(|x| x == *t))?;
         let (mut r, w) = std::io::pipe().ok()?;
         wl.send(Event::new(self.selection, 1).string(ty));
         wl.flush(&[w.as_raw_fd()]).ok()?;

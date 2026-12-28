@@ -1,5 +1,5 @@
 [Default Applications]
-inode/directory=org.kde.dolphin.desktop
+inode/directory=segfiles.desktop
 text/plain=segedit.desktop
 text/markdown=segedit.desktop
 application/x-shellscript=segedit.desktop

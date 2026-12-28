@@ -194,7 +194,7 @@ impl App for Archive {
         match done(&mut self.unpacking) {
             Some(Ok(to)) => {
                 self.say = format!("It is in {}", to.display());
-                let _ = ui::start("segfiles", &[to.as_os_str()]);
+                let _ = ui::start(ui::files(), &[to.as_os_str()]);
             }
             Some(Err(e)) => self.say = format!("It cannot be unpacked: {e}"),
             None => {}

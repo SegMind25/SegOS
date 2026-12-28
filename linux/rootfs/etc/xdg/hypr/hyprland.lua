@@ -41,7 +41,7 @@ end
 run("SUPER + T", "kitty")
 run("SUPER + RETURN", "kitty")
 run("SUPER + D", "fuzzel")
-run("SUPER + E", "dolphin")
+run("SUPER + E", "segos-files")
 run("SUPER + L", "swaylock -c 1a1b26")
 run("SUPER + SHIFT + E", "/usr/lib/segos/leave")
 run("Print", "mkdir -p ~/Pictures && grim ~/Pictures/$(date +%F-%H%M%S).png")

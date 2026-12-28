@@ -56,6 +56,12 @@ pub enum Icon {
     Camera,
     Archive,
     Store,
+    Cross,
+    Grid,
+    List,
+    Split,
+    Panel,
+    Eject,
 }
 
 /// The icon of a program: by its launcher name or its app id.
@@ -250,6 +256,35 @@ fn shape(p: &mut Pen, icon: Icon) {
             p.path(&[9, 18, 9, 5, 19, 3, 19, 16]);
             p.dot(6.5, 18.0, 2.8);
             p.dot(16.5, 16.0, 2.8);
+        }
+        Icon::Cross => {
+            p.path(&[6, 6, 18, 18]);
+            p.path(&[18, 6, 6, 18]);
+        }
+        Icon::Grid => {
+            for (x, y) in [(4, 4), (14, 4), (4, 14), (14, 14)] {
+                p.path(&[x, y, x + 6, y, x + 6, y + 6, x, y + 6, x, y]);
+            }
+        }
+        Icon::List => {
+            for y in [6, 12, 18] {
+                p.path(&[9, y, 21, y]);
+                p.dot(4.5, y as f32, 1.6);
+            }
+        }
+        Icon::Split => {
+            p.path(&[3, 4, 21, 4, 21, 20, 3, 20, 3, 4]);
+            p.path(&[12, 4, 12, 20]);
+        }
+        Icon::Panel => {
+            p.path(&[3, 4, 21, 4, 21, 20, 3, 20, 3, 4]);
+            p.path(&[15, 4, 15, 20]);
+            p.path(&[17, 8, 19, 8]);
+            p.path(&[17, 12, 19, 12]);
+        }
+        Icon::Eject => {
+            p.path(&[5, 14, 12, 6, 19, 14, 5, 14]);
+            p.path(&[5, 19, 19, 19]);
         }
         Icon::Back => p.path(&[15, 5, 8, 12, 15, 19]),
         Icon::Forward => p.path(&[9, 5, 16, 12, 9, 19]),
