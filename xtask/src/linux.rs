@@ -582,19 +582,19 @@ pub fn test(iso: &Path) -> Result<(), String> {
         "CHECK-4",
         240,
     )?;
-    // What the system is, beside its own logo.
-    m.run(
-        "fastfetch --pipe false > /tmp/ff; echo LOGO-$(grep -c '38;2;255;122;61.*▄▄▄▄▄▄▄▄▄▄' /tmp/ff)-$(\
-         grep -ac 'SegOS Linux' /tmp/ff)",
-        "LOGO-3-1",
-        60,
-    )?;
     // Title bars that programs draw have all their buttons, and what Hyprland
     // and niri start with is here.
     m.run(
         "gsettings get org.gnome.desktop.wm.preferences button-layout",
         "minimize,maximize,close",
         30,
+    )?;
+    // What the system is, beside its own logo.
+    m.run(
+        "fastfetch --pipe false > /tmp/ff; echo LOGO-$(grep -c '38;2;255;122;61.*▄▄▄▄▄▄▄▄▄▄' /tmp/ff)-$(\
+         grep -ac 'SegOS Linux' /tmp/ff)",
+        "LOGO-3-1",
+        60,
     )?;
     m.run(
         "echo OTHERS-$(ls /etc/xdg/hypr/hyprland.lua /etc/niri/config.kdl /etc/segdesk/waybar.* \
