@@ -1097,7 +1097,7 @@ int main(int argc, char **argv)
 #define PART(f) do { if (!strstr(SKIP, #f)) f(); } while (0)
 	PART(create_join); PART(contention); PART(broadcast); PART(tls); PART(futexes); PART(signals); PART(exits);
 	PART(robust_mutex); PART(alt_stack); PART(proc_and_exec); PART(scheduling); PART(shared_memory_map);
-	for (int i = 0; i < 6; i++)
+	for (int i = 0; i < 30; i++)
 		copy_on_write();
 	PART(polled_list);
 	printf("%s\n", failures ? "FAILED" : "PASSED");

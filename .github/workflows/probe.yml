@@ -6,7 +6,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [as-is, again, all-cpus, late-copy, no-takeover, rust-1.101, fence]
+        v: [a, b, c, d, e, f, g, h]
     steps:
       - uses: actions/checkout@v5
       - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf musl-tools e2fsprogs xterm weston xkb-data fonts-dejavu-core gcc-mingw-w64-x86-64-win32
@@ -25,5 +25,5 @@ jobs:
           no-takeover) sed -i 's/if frame::ref_count(old) == 1 {/if false {/' kernel/src/mm/vm.rs ;;
           esac
           git diff | cat
-          cargo xtask test 2>&1 | tee log || true
+          (timeout 700 cargo xtask test 2>&1 || true) | sed "/all .* tests passed/q" | tee log
           grep -a "PROBE\|PANIC" log
