@@ -716,7 +716,7 @@ fn accounts(m: &mut Machine, new: bool) -> Result<(), String> {
 
 /// The memory that all programs take, in MB: each one's own, and its part of
 /// what several have. Only root is told of KWin's, which is much of it.
-fn memory(m: &mut Machine, password: &str) -> Result<u32, String> {
+pub fn memory(m: &mut Machine, password: &str) -> Result<u32, String> {
     let said = m.run(
         &format!(
             "sleep 20; echo TAKES-$(echo '{password}' | sudo -S bash -c \

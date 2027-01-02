@@ -916,9 +916,14 @@ fn stat() -> String {
     for (i, [user, system, idle]) in cpus.iter().enumerate() {
         let _ = writeln!(s, "cpu{i} {user} 0 {system} {idle} 0 0 0 0 0 0");
     }
+    let all = crate::hal::percpu::all();
+    let interrupts: u64 = all
+        .iter()
+        .map(|c| c.interrupts.load(Ordering::Relaxed))
+        .sum();
     let _ = write!(
         s,
-        "intr 0\nctxt 0\nbtime {boot}\nprocesses {}\nprocs_running 1\nprocs_blocked 0\n",
+        "intr {interrupts}\nctxt 0\nbtime {boot}\nprocesses {}\nprocs_running 1\nprocs_blocked 0\n",
         proc::all().len()
     );
     s

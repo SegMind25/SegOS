@@ -242,6 +242,10 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
         return_to_user(frame);
         return;
     }
+    if frame.vector >= 32 {
+        let count = &super::percpu::this_cpu().interrupts;
+        count.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+    }
     match frame.vector {
         vector::BREAKPOINT => {
             crate::debug!("breakpoint at {:#x}", frame.rip);
