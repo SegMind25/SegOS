@@ -754,8 +754,13 @@ impl AddressSpace {
         unsafe {
             core::ptr::copy_nonoverlapping(phys_to_virt(old), phys_to_virt(new), PAGE_SIZE as usize)
         };
-        paging::set_user_entry(pml4, page, new | page_flags | flags::PRESENT);
+        // First every CPU forgets the old page, and only then is there a new
+        // one: or a thread could write to that while another still reads the
+        // old one, and misses what was written before something it does see.
+        // (Whoever touches the page meanwhile faults, and waits for us.)
+        paging::set_user_entry(pml4, page, 0);
         tlb::flush(pml4, Some(page));
+        paging::set_user_entry(pml4, page, new | page_flags | flags::PRESENT);
         frame::free(old);
         Ok(new)
     }
