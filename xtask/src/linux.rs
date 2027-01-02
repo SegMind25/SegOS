@@ -349,19 +349,20 @@ pub fn iso() -> Result<PathBuf, String> {
     let work = work();
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let our = package()?;
-    let packages = artix::packages()?;
-    let mut packages = packages;
-    // It makes the initramfs: none of Artix's makers of one is needed.
-    let mut ours = Desc::new();
-    ours.insert("PROVIDES".into(), PROVIDES.map(String::from).into());
-    for p in PROVIDES {
-        packages.remove(p);
-    }
-    packages.insert(OURS.into(), ("", ours));
-    let all = [PACKAGES, NEEDS, PLASMA, artix::BASE, &[OURS]].concat();
-    let mut files = artix::with_dependencies(&packages, &all)?;
-    files.remove(OURS);
-    artix::download(&files)?;
+    let packages = artix::with_lists(|mut packages| {
+        // It makes the initramfs: none of Artix's makers of one is needed.
+        let mut ours = Desc::new();
+        ours.insert("PROVIDES".into(), PROVIDES.map(String::from).into());
+        for p in PROVIDES {
+            packages.remove(p);
+        }
+        packages.insert(OURS.into(), ("", ours));
+        let all = [PACKAGES, NEEDS, PLASMA, artix::BASE, &[OURS]].concat();
+        let mut files = artix::with_dependencies(&packages, &all)?;
+        files.remove(OURS);
+        artix::download(&files)?;
+        Ok(packages)
+    })?;
     let tools = artix::with_dependencies(&packages, &[artix::BASE, &["squashfs-tools"]].concat())?;
     let system = work.join("system");
     artix::unpack(&tools, &system)?;
