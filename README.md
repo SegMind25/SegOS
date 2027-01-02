@@ -222,7 +222,9 @@ a backtrace.
 
 ### How it runs many threads at once
 
-Every CPU has a timer that fires 100 times a second. Each tick, the
+Every CPU that has work has a timer that fires 100 times a second. (One with
+nothing to do sleeps; it is called when there is new work, or when a sleep
+that began on it ends.) Each tick, the
 scheduler may take the CPU from the running thread and give it to the next
 one waiting in line. This is preemption: a thread that never stops cannot
 freeze the system.
@@ -509,7 +511,8 @@ files, for a GitHub release or any HTTPS server
 
 `segos-gamemode on` (or the installer's switch, for every start-up)
 turns on SegOS's low-latency profile: the timer runs at 1000 Hz instead of
-100 Hz, so sleeps, timers and frame pacing wake within a millisecond.
+100 Hz, so a thread that waits behind busy ones has its turn sooner. Sleeps
+and timers end on time in both.
 Always on: real-time threads (`SCHED_FIFO`, `SCHED_RR`, which games' audio
 and render threads ask for) run before all others, with Linux's 5% reserve
 for the rest, `SCHED_IDLE` work only runs when nothing else would, and

@@ -66,8 +66,9 @@ pub fn suspend() -> KResult<()> {
     ASLEEP.store(true, Ordering::Release);
     WAKE.wait_until(|| !asleep());
     hal::apic::slow_tick(false);
-    hal::apic::wake_others();
     time::thaw();
+    // (Their timers are set by the clock, which goes on by now.)
+    hal::apic::wake_others();
     let slept = time::boot_ns() - before;
     crate::fs::event::after_sleep(slept);
     crate::proc::itimer::after_sleep();

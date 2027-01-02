@@ -18,7 +18,7 @@ use crate::hal::x86;
 use crate::sync::SpinLock;
 use alloc::collections::VecDeque;
 use alloc::sync::Arc;
-use core::sync::atomic::Ordering;
+use core::sync::atomic::{AtomicUsize, Ordering};
 
 /// The ready tasks, by class: real-time (SCHED_FIFO and SCHED_RR, the
 /// highest priority first), normal, and SCHED_IDLE (only when nothing
@@ -39,6 +39,14 @@ static RUN_QUEUE: SpinLock<Queues> = SpinLock::new(Queues {
     idle: VecDeque::new(),
     rt_streak: 0,
 });
+
+/// How many tasks are in it, to look without taking the lock.
+static QUEUED: AtomicUsize = AtomicUsize::new(0);
+/// How many CPUs with nothing to do look out for work, awake.
+static LOOKING: AtomicUsize = AtomicUsize::new(0);
+/// For how long they do, and how short a sleep must have been for it.
+const LOOK_NS: u64 = 50_000;
+const SHORT_NS: u64 = 200_000;
 
 const SCHED_FIFO: u64 = 1;
 const SCHED_RR: u64 = 2;
@@ -63,13 +71,20 @@ impl Queues {
             0 => self.normal.push_back(t),
             _ => self.idle.push_back(t),
         }
+        QUEUED.store(self.len(), Ordering::Relaxed);
+    }
+
+    fn pop(&mut self, cur: &Arc<Task>) -> Option<Arc<Task>> {
+        let t = self.take(cur);
+        QUEUED.store(self.len(), Ordering::Relaxed);
+        t
     }
 
     /// The next task to run on the CPU whose task is `cur`. One woken so
     /// soon that another CPU is still switching away from it is left
     /// alone: waiting for that CPU here would hang both if it had picked
     /// `cur` meanwhile.
-    fn pop(&mut self, cur: &Arc<Task>) -> Option<Arc<Task>> {
+    fn take(&mut self, cur: &Arc<Task>) -> Option<Arc<Task>> {
         let free = |t: &Arc<Task>| Arc::ptr_eq(t, cur) || !t.on_cpu.load(Ordering::Acquire);
         let first = |q: &mut VecDeque<Arc<Task>>| q.iter().position(free).and_then(|i| q.remove(i));
         if self.rt_streak < 19 || self.normal.is_empty() {
@@ -90,8 +105,8 @@ impl Queues {
         first(&mut self.normal).or_else(|| first(&mut self.idle))
     }
 
-    fn is_empty(&self) -> bool {
-        self.rt.is_empty() && self.normal.is_empty() && self.idle.is_empty()
+    fn len(&self) -> usize {
+        self.rt.len() + self.normal.len() + self.idle.len()
     }
 }
 
@@ -194,14 +209,20 @@ pub fn init_cpu() {
 
 /// Runs the idle loop forever: sleep until an interrupt, then look for work.
 /// With work queued that `schedule` could not take yet, do not sleep.
+/// An idle CPU has no tick: `make_ready` wakes it.
 pub fn idle_loop() -> ! {
     // While the machine is suspended only the bootstrap CPU's timer runs.
     let mut stopped = false;
-    let first = this_cpu().index == 0;
+    let index = this_cpu().index;
+    let mut short = false;
     loop {
+        if short && look_out() {
+            schedule();
+            continue;
+        }
         x86::disable_interrupts();
         let asleep = crate::power::asleep();
-        if !first && asleep != stopped {
+        if index != 0 && asleep != stopped {
             if asleep {
                 crate::hal::apic::stop_timer();
             } else {
@@ -209,14 +230,42 @@ pub fn idle_loop() -> ! {
             }
             stopped = asleep;
         }
-        if RUN_QUEUE.lock().is_empty() {
+        percpu::set_idling(index, true);
+        if RUN_QUEUE.lock().len() == 0 {
+            if !stopped {
+                crate::hal::apic::idle_tick();
+            }
+            let since = crate::time::boot_ns();
             crate::hal::idle::wait(asleep);
+            percpu::set_idling(index, false);
+            short = !asleep && crate::time::boot_ns() - since < SHORT_NS;
         } else {
+            percpu::set_idling(index, false);
             x86::enable_interrupts();
             core::hint::spin_loop();
         }
         schedule();
     }
+}
+
+/// Threads that answer each other leave a CPU idle for some microseconds
+/// at a time. To wake it costs more than that, so after a short sleep it
+/// looks out for work a little before the next. Whether some came.
+fn look_out() -> bool {
+    LOOKING.fetch_add(1, Ordering::SeqCst);
+    let until = crate::time::boot_ns() + LOOK_NS;
+    let found = loop {
+        if QUEUED.load(Ordering::Relaxed) != 0 {
+            break true;
+        }
+        if crate::time::boot_ns() >= until {
+            break false;
+        }
+        core::hint::spin_loop();
+    };
+    // (Work queued for us just now is found by the look before the sleep.)
+    LOOKING.fetch_sub(1, Ordering::SeqCst);
+    found
 }
 
 pub fn spawn(f: impl FnOnce() + Send + 'static) -> Arc<Task> {
@@ -225,7 +274,7 @@ pub fn spawn(f: impl FnOnce() + Send + 'static) -> Arc<Task> {
 
 pub(super) fn spawn_task(task: Task) -> Arc<Task> {
     let task = Arc::new(task);
-    RUN_QUEUE.lock().push(task.clone());
+    make_ready(task.clone());
     task
 }
 
@@ -242,9 +291,18 @@ pub fn try_current() -> Option<Arc<Task>> {
     x86::without_interrupts(|| unsafe { (*this_cpu().current.get()).clone() })
 }
 
-/// Puts a blocked or new task on the run queue.
+/// Puts a blocked or new task on the run queue, and wakes a CPU for it if
+/// one sleeps, unless enough of them look out for work.
 pub(crate) fn make_ready(task: Arc<Task>) {
-    RUN_QUEUE.lock().push(task);
+    let last = task.last_cpu.load(Ordering::Relaxed);
+    let queued = {
+        let mut q = RUN_QUEUE.lock();
+        q.push(task);
+        q.len()
+    };
+    if LOOKING.load(Ordering::SeqCst) < queued {
+        percpu::wake_idle(last);
+    }
 }
 
 /// Called from the timer interrupt.
@@ -316,6 +374,9 @@ pub fn schedule() {
     next.last_cpu.store(cpu.index, Ordering::Relaxed);
     let next_rsp = unsafe { *next.rsp.get() };
 
+    if cur_is_idle {
+        crate::hal::apic::busy_tick();
+    }
     // Address space, user kernel stack, FS/GS bases, FPU registers.
     crate::proc::switch_hook(cur, &next);
     let prev = slot.replace(next).unwrap();

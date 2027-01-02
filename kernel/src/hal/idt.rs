@@ -276,14 +276,18 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
         v if v == super::apic::TIMER_VECTOR as u64 => {
             super::apic::eoi();
             let cpu = super::percpu::this_cpu();
-            cpu.ticks
-                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            super::apic::retune(cpu.index as usize);
-            crate::cpufreq::tick(cpu);
-            if cpu.index == 0 {
-                crate::time::tick();
+            let tick = super::apic::tick_due(cpu);
+            if tick {
+                crate::cpufreq::tick(cpu);
+                if cpu.index == 0 {
+                    crate::time::tick();
+                }
             }
-            crate::task::sched::preempt();
+            let woke = crate::time::expire(cpu.index);
+            super::apic::arm(cpu);
+            if tick || woke {
+                crate::task::sched::preempt();
+            }
         }
         v if v == super::apic::TLB_VECTOR as u64 => {
             super::tlb::answer();

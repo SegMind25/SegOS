@@ -8,7 +8,7 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU64, Ordering};
+use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 
 #[repr(C)]
 pub struct PerCpu {
@@ -39,9 +39,59 @@ pub struct PerCpu {
     pub(super) user_table: AtomicU64,
     pub(super) tlb_asked: AtomicU64,
     pub(super) tlb_done: AtomicU64,
+    /// When the next tick is due, and when the timer was set to go off
+    /// (boot clock; see `apic::arm`).
+    pub(super) next_tick: AtomicU64,
+    pub(super) armed: AtomicU64,
 }
 
 unsafe impl Sync for PerCpu {}
+
+/// Which CPUs sleep with nothing to do, a bit for each, and how to call
+/// them. (Those from the 65th on are left to find work at their tick.)
+static IDLING: AtomicU64 = AtomicU64::new(0);
+static LAPIC_IDS: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+
+/// This CPU found nothing to run and is about to sleep. Whoever queues
+/// work afterwards sees that; what was queued before, this CPU must look
+/// for once more.
+pub fn set_idling(index: u32, on: bool) {
+    let bit = 1u64.checked_shl(index).unwrap_or(0);
+    if on {
+        IDLING.fetch_or(bit, Ordering::SeqCst);
+    } else {
+        IDLING.fetch_and(!bit, Ordering::SeqCst);
+    }
+}
+
+/// Wakes one sleeping CPU, if there is one: `first`, whose caches may
+/// still have what the task needs, or else any. Call with work queued.
+pub fn wake_idle(first: u32) {
+    // (Suspended, the others sleep on.)
+    let first = if crate::power::asleep() { 0 } else { first };
+    loop {
+        let all = IDLING.load(Ordering::SeqCst);
+        if all == 0 {
+            return;
+        }
+        let bit = match 1u64.checked_shl(first) {
+            Some(b) if all & b != 0 => b,
+            _ => 1 << all.trailing_zeros(),
+        };
+        // Another may have called it meanwhile, for other work.
+        if IDLING.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
+            let index = bit.trailing_zeros();
+            x86::without_interrupts(|| {
+                // (This CPU itself looks for work after its interrupt.)
+                if this_cpu().index != index {
+                    let id = LAPIC_IDS[index as usize].load(Ordering::Relaxed);
+                    super::apic::send_ipi(id, super::apic::WAKE_VECTOR);
+                }
+            });
+            return;
+        }
+    }
+}
 
 static CPUS: crate::sync::SpinLock<Vec<&'static PerCpu>> = crate::sync::SpinLock::new(Vec::new());
 
@@ -69,6 +119,8 @@ pub fn init(index: u32, lapic_id: u32, tss: *mut TaskStateSegment) {
         user_table: AtomicU64::new(0),
         tlb_asked: AtomicU64::new(0),
         tlb_done: AtomicU64::new(0),
+        next_tick: AtomicU64::new(u64::MAX),
+        armed: AtomicU64::new(u64::MAX),
     }));
     cpu.self_ptr = cpu;
     unsafe {
@@ -76,10 +128,19 @@ pub fn init(index: u32, lapic_id: u32, tss: *mut TaskStateSegment) {
         // The user's GS base, swapped in by `swapgs` on the way to ring 3.
         x86::wrmsr(x86::msr::KERNEL_GS_BASE, 0);
     }
+    if let Some(id) = LAPIC_IDS.get(index as usize) {
+        id.store(lapic_id, Ordering::Relaxed);
+    }
     CPUS.lock().push(cpu);
 }
 
 impl PerCpu {
+    /// Whether it runs nothing. For this CPU itself, interrupts off.
+    pub(super) fn is_idle(&self) -> bool {
+        let now = unsafe { (*self.current.get()).as_ref() };
+        now.is_none_or(|t| self.idle.get().is_some_and(|i| Arc::ptr_eq(t, i)))
+    }
+
     /// Sets the kernel stack that traps and system calls from user mode
     /// land on. Called on every switch to a user thread, interrupts off.
     pub fn set_kernel_stack(&self, top: u64) {

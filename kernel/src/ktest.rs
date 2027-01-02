@@ -38,6 +38,7 @@ const TESTS: &[(&str, fn())] = &[
         power_registers,
     ),
     ("smp: every CPU is online and ticking", smp_online),
+    ("smp: sleepers wake at once", wakes_soon),
     ("sched: threads run on several CPUs", threads_spread),
     (
         "sched: more spinning threads than CPUs (preemption)",
@@ -54,6 +55,10 @@ const TESTS: &[(&str, fn())] = &[
     (
         "sched: tasks woken while still switching away",
         wake_while_switching,
+    ),
+    (
+        "sched: threads that answer each other cost few interrupts",
+        answers_are_cheap,
     ),
     (
         "poll: an event wakes only who waits for its object",
@@ -350,17 +355,25 @@ fn suspends() {
     let (mono, boot) = (time::monotonic_ns(), time::boot_ns());
     let at = time::realtime_ns() / time::NS_PER_SEC + 2;
     crate::power::set_alarm(&alloc::format!("{at}")).unwrap();
+    // A thread of the kernel's own that goes on, and keeps the CPU from
+    // being idle for long.
+    let over = Arc::new(AtomicUsize::new(0));
+    let busy = {
+        let over = over.clone();
+        task::spawn(move || {
+            while over.load(Ordering::Acquire) == 0 {
+                time::sleep_ms(5);
+            }
+        })
+    };
     crate::power::set_state("mem").unwrap();
+    over.store(1, Ordering::Release);
+    busy.join();
     let asleep = time::boot_ns() - boot;
     let awake = time::monotonic_ns() - mono;
     assert!(asleep >= time::NS_PER_SEC, "back after {asleep} ns");
     assert!(awake < asleep / 2, "{awake} ns of {asleep} counted");
-    // Every CPU ticks again.
-    let before = percpu::ticks();
-    time::sleep_ms(200);
-    for (a, b) in before.iter().zip(percpu::ticks()) {
-        assert!(b.1 > a.1, "cpu {} does not tick", a.0);
-    }
+    every_cpu_ticks();
 }
 
 fn power_registers() {
@@ -371,11 +384,52 @@ fn power_registers() {
 fn smp_online() {
     let expected = crate::hal::smp::cpu_count_from_acpi();
     assert_eq!(percpu::count(), expected);
+    every_cpu_ticks();
+}
+
+/// A CPU that has something to do ticks (an idle one need not).
+fn every_cpu_ticks() {
     let before = percpu::ticks();
-    time::sleep_ms(50);
+    let busy: Vec<_> = (0..percpu::count())
+        .map(|_| task::spawn(|| spin_for_ms(200)))
+        .collect();
+    busy.iter().for_each(|t| t.join());
     for ((cpu, a), (_, b)) in before.iter().zip(percpu::ticks()) {
         assert!(b > *a, "CPU {cpu} timer is not ticking");
     }
+}
+
+/// Sleeps end when they should and a sleeping CPU is called for new work:
+/// neither waits for a tick, which are 10 ms apart.
+fn wakes_soon() {
+    // (A quarter of the times are better than this one: what else the
+    // machine under QEMU does is not what is measured.)
+    let good = |mut v: Vec<u64>| {
+        v.sort_unstable();
+        v[v.len() / 4]
+    };
+    let late = (0..31).map(|i| {
+        let ns = 1_000_000 + 311_000 * (i % 10);
+        let t = time::monotonic_ns();
+        time::sleep_ns(ns);
+        time::monotonic_ns() - t - ns
+    });
+    let late = good(late.collect());
+    assert!(late < 3_000_000, "sleeps end {late} ns late");
+    let took = (0..31).map(|_| {
+        time::sleep_ms(2);
+        let ran = Arc::new(AtomicU64::new(0));
+        let (t, r) = (time::monotonic_ns(), ran.clone());
+        let other = task::spawn(move || r.store(time::monotonic_ns(), Ordering::SeqCst));
+        // (This CPU stays busy: another has to take it.)
+        while percpu::count() > 1 && ran.load(Ordering::SeqCst) == 0 {
+            core::hint::spin_loop();
+        }
+        other.join();
+        ran.load(Ordering::SeqCst) - t
+    });
+    let took = good(took.collect());
+    assert!(took < 2_000_000, "a sleeping CPU began after {took} ns");
 }
 
 fn threads_spread() {
@@ -467,12 +521,41 @@ fn thread_churn() {
 /// often on the run queue again before its CPU has left it. No two CPUs
 /// may then wait for each other's.
 fn wake_while_switching() {
+    play_ball(6, 20_000);
+}
+
+/// A CPU that is called again and again is awake already, and needs no
+/// interrupt each time.
+fn answers_are_cheap() {
+    const ROUNDS: usize = 5_000;
+    let interrupts = || {
+        let mut n = 0;
+        percpu::for_each(|c| n += c.interrupts.load(Ordering::Relaxed));
+        n
+    };
+    // (The machine may have other things to do once.)
+    let least = (0..3)
+        .map(|_| {
+            let before = interrupts();
+            play_ball(1, ROUNDS);
+            interrupts() - before
+        })
+        .min()
+        .unwrap();
+    assert!(
+        least < ROUNDS as u64 / 4,
+        "{least} interrupts for {ROUNDS} answers"
+    );
+}
+
+/// `pairs` of threads: each has its turn `rounds` times, when the other
+/// has had its own.
+fn play_ball(pairs: usize, rounds: usize) {
     struct Ball {
         turn: AtomicUsize,
         wait: task::wait::WaitQueue,
     }
-    const ROUNDS: usize = 20_000;
-    let threads: Vec<_> = (0..6)
+    let threads: Vec<_> = (0..pairs)
         .flat_map(|_| {
             let ball = Arc::new(Ball {
                 turn: AtomicUsize::new(0),
@@ -481,7 +564,7 @@ fn wake_while_switching() {
             (0..2).map(move |side| {
                 let ball = ball.clone();
                 task::spawn(move || {
-                    for _ in 0..ROUNDS {
+                    for _ in 0..rounds {
                         ball.wait
                             .wait_until(|| ball.turn.load(Ordering::Acquire) % 2 == side);
                         ball.turn.fetch_add(1, Ordering::AcqRel);
