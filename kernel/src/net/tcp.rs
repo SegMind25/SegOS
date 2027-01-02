@@ -181,13 +181,27 @@ fn random_u32() -> u32 {
     u32::from_le_bytes(b)
 }
 
+/// Who waits for data waits by this key, everybody else by all of them.
+const DATA: u64 = 1;
+
 fn changed(t: &Tcb) {
     t.generation.fetch_add(1, Ordering::Release);
-    t.wait.wake_all();
+    // (A receipt for what was sent is nothing for a reader.)
+    let for_all = t.c.lock().readable();
+    t.wait.wake_keys(if for_all { u64::MAX } else { !DATA });
     crate::fs::poll_notify_keys(t.keys);
 }
 
 impl Conn {
+    /// Whether a reader need not wait: for data, or because none comes.
+    fn readable(&self) -> bool {
+        !self.rcvbuf.is_empty()
+            || self.peer_fin
+            || self.rd_shut
+            || self.error.is_some()
+            || self.state == State::Closed
+    }
+
     fn new(local: Endpoint, remote: Endpoint, state: State) -> Conn {
         let iss = random_u32();
         Conn {
@@ -753,7 +767,8 @@ pub fn set_backlog(t: &Tcb, backlog: usize) {
 /// The next connection a listener accepted.
 pub fn accept(t: &Tcb, nonblock: bool) -> KResult<Arc<Tcb>> {
     loop {
-        if let Some(n) = t.c.lock().backlog.pop_front() {
+        let first = t.c.lock().backlog.pop_front();
+        if let Some(n) = first {
             changed(t);
             return Ok(n);
         }
@@ -886,14 +901,7 @@ pub fn recv(t: &Tcb, buf: &mut [u8], peek: bool, waitall: bool, nonblock: bool) 
                 Err(Errno::EAGAIN)
             };
         }
-        let r = t.wait.wait_interruptible(|| {
-            let c = t.c.lock();
-            !c.rcvbuf.is_empty()
-                || c.peer_fin
-                || c.rd_shut
-                || c.error.is_some()
-                || c.state == State::Closed
-        });
+        let r = t.wait.wait_keys(DATA, || t.c.lock().readable());
         if let Err(e) = r {
             return if done > 0 { Ok(done) } else { Err(e) };
         }
