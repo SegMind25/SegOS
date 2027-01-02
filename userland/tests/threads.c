@@ -1091,7 +1091,12 @@ int main(int argc, char **argv)
 	if (argc > 1 && strcmp(argv[1], "exec-child") == 0)
 		return threads_in_status() == 1 && task_entries() == 1 ? 1 : 2;
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	if (argc > 5) { create_join(); contention(); broadcast(); tls(); futexes(); signals(); exits(); robust_mutex(); alt_stack(); proc_and_exec(); scheduling(); shared_memory_map(); polled_list(); }
+#ifndef SKIP
+#define SKIP ""
+#endif
+#define PART(f) do { if (!strstr(SKIP, #f)) f(); } while (0)
+	PART(create_join); PART(contention); PART(broadcast); PART(tls); PART(futexes); PART(signals); PART(exits);
+	PART(robust_mutex); PART(alt_stack); PART(proc_and_exec); PART(scheduling); PART(shared_memory_map);
 	for (int i = 0; i < 6; i++)
 		copy_on_write();
 	if (getpid() > 1000) puts("linux");

@@ -6,7 +6,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        v: [as-is, all-cpus, late-copy, rust-1.101, no-takeover]
+        v: [as-is, again, all-cpus, late-copy, rust-1.101, skip-early, skip-scheduling, skip-map]
     steps:
       - uses: actions/checkout@v5
       - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf musl-tools e2fsprogs xterm weston xkb-data fonts-dejavu-core gcc-mingw-w64-x86-64-win32
@@ -19,6 +19,9 @@ jobs:
       - run: |
           case ${{ matrix.v }} in
           all-cpus) sed -i 's/cpu.index != me && cpu.user_table.load(Ordering::SeqCst) == pml4/cpu.index != me/' kernel/src/hal/tlb.rs ;;
+          skip-early) sed -i '1i #define SKIP "create_join contention broadcast tls futexes signals exits robust_mutex alt_stack"' userland/tests/threads.c ;;
+          skip-scheduling) sed -i '1i #define SKIP "scheduling"' userland/tests/threads.c ;;
+          skip-map) sed -i '1i #define SKIP "shared_memory_map"' userland/tests/threads.c ;;
           late-copy) python3 late.py ;;
           rust-1.101) sed -i 's/1\.97\.0/1.101.0/' rust-toolchain.toml ;;
           no-takeover) sed -i 's/if frame::ref_count(old) == 1 {/if false {/' kernel/src/mm/vm.rs ;;
