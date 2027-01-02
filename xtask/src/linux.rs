@@ -154,6 +154,8 @@ const PLASMA: &[&str] = &[
     "dolphin",
     "kio-admin",
     "7zip",
+    // (With our logo: linux/rootfs/etc/xdg/fastfetch.)
+    "fastfetch",
     "ffmpegthumbs",
 ];
 
@@ -586,6 +588,13 @@ pub fn test(iso: &Path) -> Result<(), String> {
         "gsettings get org.gnome.desktop.wm.preferences button-layout",
         "minimize,maximize,close",
         30,
+    )?;
+    // What the system is, beside its own logo.
+    m.run(
+        "fastfetch --pipe false > /tmp/ff; echo LOGO-$(grep -c '38;2;255;122;61.*▄▄▄▄▄▄▄▄▄▄' /tmp/ff)-$(\
+         grep -ac 'SegOS Linux' /tmp/ff)",
+        "LOGO-3-1",
+        60,
     )?;
     m.run(
         "echo OTHERS-$(ls /etc/xdg/hypr/hyprland.lua /etc/niri/config.kdl /etc/segdesk/waybar.* \
