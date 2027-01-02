@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <setjmp.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/stat.h>
 #include <sys/mman.h>
 #include <sys/syscall.h>
@@ -977,6 +978,104 @@ static void shared_memory_map(void)
 	signal(SIGSEGV, SIG_DFL);
 }
 
+/* A page that a fork made copy-on-write is copied for the first thread that
+ * writes to it, while others write and read it too. What one of them writes
+ * there before it writes elsewhere is there for who saw the latter. */
+static volatile int *cow_page, *seen_page;
+static volatile int cow_stop, cow_missed;
+
+static void *cow_breaker(void *arg)
+{
+	while (!cow_stop)
+		cow_page[512]++;
+	return arg;
+}
+
+static void *cow_writer(void *arg)
+{
+	for (int n = 1; !cow_stop; n++) {
+		__atomic_store_n(&cow_page[0], n, __ATOMIC_RELEASE);
+		__atomic_store_n(&seen_page[0], n, __ATOMIC_RELEASE);
+	}
+	return arg;
+}
+
+static void *cow_reader(void *arg)
+{
+	while (!cow_stop) {
+		int seen = __atomic_load_n(&seen_page[0], __ATOMIC_ACQUIRE);
+		if (__atomic_load_n(&cow_page[0], __ATOMIC_ACQUIRE) < seen)
+			cow_missed++;
+	}
+	return arg;
+}
+
+static void copy_on_write(void)
+{
+	pthread_t t[3];
+	cow_page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+	seen_page = mmap(NULL, 4096, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANONYMOUS, -1, 0);
+	pthread_create(&t[0], NULL, cow_breaker, NULL);
+	pthread_create(&t[1], NULL, cow_writer, NULL);
+	pthread_create(&t[2], NULL, cow_reader, NULL);
+	for (int i = 0; i < 300; i++) {
+		pid_t p = fork();
+		if (p == 0)
+			_exit(0);
+		waitpid(p, NULL, 0);
+	}
+	cow_stop = 1;
+	for (int i = 0; i < 3; i++)
+		pthread_join(t[i], NULL);
+	CHECK(cow_missed == 0);
+}
+
+/* A file that is ready is found, whatever others do to the epoll's list. */
+static int poll_ep, poll_other;
+static volatile int poll_stop;
+
+static void *poll_changer(void *arg)
+{
+	struct epoll_event e = {.events = EPOLLIN, .data.fd = poll_other};
+	while (!poll_stop) {
+		epoll_ctl(poll_ep, EPOLL_CTL_DEL, poll_other, NULL);
+		epoll_ctl(poll_ep, EPOLL_CTL_ADD, poll_other, &e);
+	}
+	return arg;
+}
+
+static void polled_list(void)
+{
+	int a[2], b[2], missed = 0;
+	pthread_t t;
+	poll_ep = epoll_create1(0);
+	pipe(a);
+	pipe(b);
+	poll_other = a[0];
+	struct epoll_event e = {.events = EPOLLIN, .data.fd = a[0]}, got[2];
+	epoll_ctl(poll_ep, EPOLL_CTL_ADD, a[0], &e);
+	e.data.fd = b[0];
+	epoll_ctl(poll_ep, EPOLL_CTL_ADD, b[0], &e);
+	write(b[1], "x", 1);
+	pthread_create(&t, NULL, poll_changer, NULL);
+	for (int i = 0; i < 20000; i++)
+		if (epoll_wait(poll_ep, got, 2, 0) != 1 || got[0].data.fd != b[0])
+			missed++;
+	poll_stop = 1;
+	pthread_join(t, NULL);
+	CHECK(missed == 0);
+
+	/* Asked for one at a time, all that are ready have their turn. */
+	int turns = 0;
+	e.data.fd = a[0];
+	epoll_ctl(poll_ep, EPOLL_CTL_ADD, a[0], &e); /* (if it is not there) */
+	write(a[1], "x", 1);
+	for (int i = 0; i < 2; i++)
+		if (epoll_wait(poll_ep, got, 1, 0) == 1)
+			turns |= got[0].data.fd == a[0] ? 1 : 2;
+	CHECK(turns == 3);
+}
+
 int main(int argc, char **argv)
 {
 	self = argv[0];
@@ -995,6 +1094,8 @@ int main(int argc, char **argv)
 	proc_and_exec();
 	scheduling();
 	shared_memory_map();
+	copy_on_write();
+	polled_list();
 	printf("%s\n", failures ? "FAILED" : "PASSED");
 	return failures != 0;
 }

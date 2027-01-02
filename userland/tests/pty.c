@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/epoll.h>
 #include <sys/ioctl.h>
 #include <sys/stat.h>
 #include <sys/sysmacros.h>
@@ -242,6 +243,29 @@ static void session(void)
 	close(m);
 }
 
+/* Edge-triggered: what comes after all was read is news, though nobody
+ * asked in between, for the master and for the terminal. */
+static void edges(void)
+{
+	char name[64], buf[64];
+	int m = pair(name, 1), s = open(name, O_RDWR | O_NOCTTY);
+	int ep = epoll_create1(0), from[2] = {s, m}, to[2] = {m, s};
+	for (int i = 0; i < 2; i++) {
+		struct epoll_event e = {.events = EPOLLIN | EPOLLET, .data.fd = to[i]}, got;
+		CHECK(epoll_ctl(ep, EPOLL_CTL_ADD, to[i], &e) == 0);
+		CHECK(write(from[i], "1\n", 2) == 2);
+		CHECK(epoll_wait(ep, &got, 1, 2000) == 1 && got.data.fd == to[i]);
+		CHECK(epoll_wait(ep, &got, 1, 0) == 0);
+		CHECK(rd(to[i], buf, 3 - i) == 3 - i);
+		CHECK(write(from[i], "2\n", 2) == 2);
+		CHECK(epoll_wait(ep, &got, 1, 2000) == 1 && got.data.fd == to[i]);
+		CHECK(epoll_ctl(ep, EPOLL_CTL_DEL, to[i], NULL) == 0);
+	}
+	close(ep);
+	close(s);
+	close(m);
+}
+
 int main(void)
 {
 	setvbuf(stdout, NULL, _IOLBF, 0);
@@ -251,6 +275,8 @@ int main(void)
 	switching();
 	printf("# a controlling terminal\n");
 	session();
+	printf("# edges\n");
+	edges();
 	printf("%s\n", failures ? "FAILED" : "PASSED");
 	return failures ? 1 : 0;
 }

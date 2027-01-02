@@ -187,8 +187,19 @@ pub struct Tty {
     fg_pgrp: AtomicU32,
     session: AtomicU32,
     winsize: SpinLock<Winsize>,
+    /// Counts what may have made it ready ([`Inode::poll_generation`]).
+    ///
+    /// [`Inode::poll_generation`]: crate::fs::Inode::poll_generation
+    pub(crate) generation: AtomicU64,
     /// The master side, for a pseudo-terminal's slave; none for the console.
     pub(crate) pty: Option<PtyState>,
+}
+
+/// Something changed for who polls: `side` is the terminal's `generation`
+/// or its master's.
+fn changed(side: &AtomicU64) {
+    side.fetch_add(1, Ordering::Release);
+    crate::fs::poll_notify();
 }
 
 /// What a pseudo-terminal adds: the output its master reads.
@@ -198,6 +209,8 @@ pub struct PtyState {
     out: SpinLock<VecDeque<u8>>,
     /// Master readers and slave writers (waiting for room) wait here.
     out_wait: WaitQueue,
+    /// As the terminal's, for the master.
+    pub(crate) generation: AtomicU64,
     /// TIOCSPTLCK: the slave cannot be opened while locked.
     pub locked: AtomicBool,
     pub master_open: AtomicBool,
@@ -234,6 +247,7 @@ impl PtyState {
             index,
             out: SpinLock::new(VecDeque::new()),
             out_wait: WaitQueue::new(),
+            generation: AtomicU64::new(1),
             locked: AtomicBool::new(true),
             master_open: AtomicBool::new(true),
             slaves: AtomicU32::new(0),
@@ -256,7 +270,7 @@ impl PtyState {
     pub fn slave_closed(&self) {
         self.slaves.fetch_sub(1, Ordering::AcqRel);
         self.out_wait.wake_all();
-        crate::fs::poll_notify();
+        changed(&self.generation);
     }
 }
 
@@ -278,6 +292,7 @@ impl Tty {
                 xpixel: 0,
                 ypixel: 0,
             }),
+            generation: AtomicU64::new(1),
             pty,
         }
     }
@@ -305,7 +320,7 @@ impl Tty {
         }
         drop(out);
         p.out_wait.wake_all();
-        crate::fs::poll_notify();
+        changed(&p.generation);
     }
 
     /// How a byte echoes: control characters as `^X` with ECHOCTL.
@@ -365,7 +380,7 @@ impl Tty {
             }
         }
         self.read_wait.wake_all();
-        crate::fs::poll_notify();
+        changed(&self.generation);
     }
 
     fn signal_fg(&self, sig: i32) {
@@ -596,7 +611,7 @@ impl Tty {
                     }
                     drop(out);
                     p.out_wait.wake_all();
-                    crate::fs::poll_notify();
+                    changed(&self.generation);
                     return Ok(n);
                 }
             }
@@ -650,7 +665,7 @@ impl Tty {
         }
         self.read_wait.wake_all();
         p.out_wait.wake_all();
-        crate::fs::poll_notify();
+        changed(&self.generation);
     }
 
     /// Makes this terminal the controlling terminal of `p`'s session.
