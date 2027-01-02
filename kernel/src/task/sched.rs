@@ -49,11 +49,12 @@ const LOOK_NS: u64 = 50_000;
 const SHORT_NS: u64 = 200_000;
 
 /// A thread that goes to sleep this soon after it woke another, so many
-/// times in a row, will do so again. Once it did not, it must show it so
-/// many times more.
+/// times in a row, will do so again. Once it did not, it must show it some
+/// times more: few if the other waited little, many if it waited for a tick.
 const SOON_NS: u64 = 50_000;
-const SURE: i32 = 4;
-const DOUBT: i32 = -64;
+const SURE: i32 = 2;
+const DOUBT: i32 = -4;
+const NO_MORE: i32 = -64;
 
 const SCHED_FIFO: u64 = 1;
 const SCHED_RR: u64 = 2;
@@ -343,7 +344,7 @@ fn hand_over(task: Arc<Task>) -> Option<Arc<Task>> {
         let Some(me) = (unsafe { (*cpu.current.get()).as_ref() }) else {
             return Some(task);
         };
-        if cpu.in_interrupt() || me.user().is_none() {
+        if cpu.in_interrupt() || Arc::ptr_eq(me, cpu.idle.get().unwrap()) {
             return Some(task);
         }
         if me.woke_at.load(Ordering::Relaxed) == 0 {
@@ -361,17 +362,21 @@ fn hand_over(task: Arc<Task>) -> Option<Arc<Task>> {
     })
 }
 
-/// Learns from what `me`, which woke another, does now.
-fn learn(me: &Task, sleeps: bool, owed: bool) {
+/// Learns from what `me`, which woke another (`handed`: and kept it
+/// waiting), does now.
+fn learn(me: &Task, sleeps: bool, handed: bool) {
     let woke = me.woke_at.swap(0, Ordering::Relaxed);
     if woke == 0 {
         return;
     }
+    let took = crate::time::boot_ns() - woke;
     let sure = me.hands_over.load(Ordering::Relaxed);
-    let soon = sleeps && crate::time::boot_ns() - woke < SOON_NS;
-    let sure = match soon {
-        true => (sure + 1).min(SURE),
-        false if owed => DOUBT,
+    let sure = match took < SOON_NS {
+        true if sleeps => (sure + 1).min(SURE),
+        // (A tick came between: that says nothing.)
+        true => return,
+        false if handed && took > 20 * SOON_NS => NO_MORE,
+        false if handed => DOUBT,
         false => sure.min(0),
     };
     me.hands_over.store(sure, Ordering::Relaxed);
