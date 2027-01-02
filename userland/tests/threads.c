@@ -981,19 +981,20 @@ static void shared_memory_map(void)
 /* A page that a fork made copy-on-write is copied for the first thread that
  * writes to it, while others write and read it too. What one of them writes
  * there before it writes elsewhere is there for who saw the latter. */
-static volatile int *cow_page, *seen_page;
+/* (64 bits: a fast CPU counts past 32 of them in seconds.) */
+static volatile long *cow_page, *seen_page;
 static volatile int cow_stop, cow_missed;
 
 static void *cow_breaker(void *arg)
 {
 	while (!cow_stop)
-		cow_page[512]++;
+		cow_page[256]++;
 	return arg;
 }
 
 static void *cow_writer(void *arg)
 {
-	for (int n = 1; !cow_stop; n++) {
+	for (long n = 1; !cow_stop; n++) {
 		__atomic_store_n(&cow_page[0], n, __ATOMIC_RELEASE);
 		__atomic_store_n(&seen_page[0], n, __ATOMIC_RELEASE);
 	}
@@ -1003,7 +1004,7 @@ static void *cow_writer(void *arg)
 static void *cow_reader(void *arg)
 {
 	while (!cow_stop) {
-		int seen = __atomic_load_n(&seen_page[0], __ATOMIC_ACQUIRE);
+		long seen = __atomic_load_n(&seen_page[0], __ATOMIC_ACQUIRE);
 		if (__atomic_load_n(&cow_page[0], __ATOMIC_ACQUIRE) < seen)
 			cow_missed++;
 	}
