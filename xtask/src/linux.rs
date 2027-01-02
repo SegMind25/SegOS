@@ -581,6 +581,17 @@ pub fn test(iso: &Path) -> Result<(), String> {
         "CHECK-4",
         240,
     )?;
+    // CVE-2026-136270: with an older glibc any program can become root. The
+    // mended one has its loader take this variable away from such programs.
+    let mended = m.run(
+        "echo GLIBC-$(grep -c OUTPUT_CHARSET /usr/lib/ld-linux-x86-64.so.2)-$(\
+         pacman -Q glibc | tr ' ' =) E\"ND\"",
+        " END",
+        30,
+    )?;
+    if mended.contains("GLIBC-0") {
+        println!("::warning::Artix's glibc still has CVE-2026-136270: do not release this disc");
+    }
     // Title bars that programs draw have all their buttons, and what Hyprland
     // and niri start with is here.
     m.run(
