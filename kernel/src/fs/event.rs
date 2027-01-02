@@ -688,6 +688,11 @@ impl Epoll {
             }
             out.push((r, i.data));
         }
+        // More may be ready than was asked for: the next call goes on
+        // from here, or the last of a long list would never have a turn.
+        if out.len() == max && at < items.len() {
+            items.rotate_left(at);
+        }
         out
     }
 

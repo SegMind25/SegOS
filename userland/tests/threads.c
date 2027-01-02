@@ -1064,6 +1064,16 @@ static void polled_list(void)
 	poll_stop = 1;
 	pthread_join(t, NULL);
 	CHECK(missed == 0);
+
+	/* Asked for one at a time, all that are ready have their turn. */
+	int turns = 0;
+	e.data.fd = a[0];
+	epoll_ctl(poll_ep, EPOLL_CTL_ADD, a[0], &e); /* (if it is not there) */
+	write(a[1], "x", 1);
+	for (int i = 0; i < 2; i++)
+		if (epoll_wait(poll_ep, got, 1, 0) == 1)
+			turns |= got[0].data.fd == a[0] ? 1 : 2;
+	CHECK(turns == 3);
 }
 
 int main(int argc, char **argv)

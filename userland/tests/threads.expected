@@ -106,4 +106,5 @@ ok   torn == 0
 ok   pthread_join(t[0], &ret) == 0 && ret == (void *)1
 ok   cow_missed == 0
 ok   missed == 0
+ok   turns == 3
 PASSED
