@@ -76,7 +76,7 @@ pub fn wake_idle(first: u32) {
         }
         let bit = match 1u64.checked_shl(first) {
             Some(b) if all & b != 0 => b,
-            _ => all & all.wrapping_neg(),
+            _ => 1 << all.trailing_zeros(),
         };
         // Another may have called it meanwhile, for other work.
         if IDLING.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
