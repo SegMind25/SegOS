@@ -634,37 +634,44 @@ impl Epoll {
     pub fn collect(&self, max: usize) -> Vec<(u32, u64)> {
         // The files are polled without the list lock held: a nested epoll
         // polls its own list.
-        let snapshot: Vec<(usize, Arc<File>, u32)> = {
+        let snapshot: Vec<(i32, Arc<File>, u32)> = {
             let mut items = self.items.lock();
             items.retain(|i| i.file.strong_count() > 0);
             items
                 .iter()
-                .enumerate()
-                .filter(|(_, i)| !i.disarmed)
-                .filter_map(|(n, i)| i.file.upgrade().map(|f| (n, f, i.events)))
+                .filter(|i| !i.disarmed)
+                .filter_map(|i| i.file.upgrade().map(|f| (i.fd, f, i.events)))
                 .collect()
         };
-        let polled: Vec<(usize, Arc<File>, u32, u64)> = snapshot
+        let polled: Vec<(i32, Arc<File>, u32, u64)> = snapshot
             .into_iter()
-            .map(|(n, f, events)| {
+            .map(|(fd, f, events)| {
                 let generation_now = f.inode.poll_generation();
                 let r = readiness(&f, events);
-                (n, f, r, generation_now)
+                (fd, f, r, generation_now)
             })
             .collect();
         let mut out = Vec::new();
         let mut items = self.items.lock();
-        for (n, f, r, generation_now) in polled {
+        let mut at = 0;
+        for (fd, f, r, generation_now) in polled {
             if out.len() >= max {
                 break;
             }
-            // The list may have changed meanwhile: find the entry again.
-            let Some(i) = items
-                .get_mut(n)
-                .filter(|i| core::ptr::eq(i.file.as_ptr(), Arc::as_ptr(&f)) && !i.disarmed)
-            else {
+            // The list may have changed meanwhile, and the entry be at
+            // another place (the next one, if it has not).
+            let its = |i: &Interest| i.fd == fd && core::ptr::eq(i.file.as_ptr(), Arc::as_ptr(&f));
+            if !items.get(at).is_some_and(its) {
+                let Some(n) = items.iter().position(its) else {
+                    continue;
+                };
+                at = n;
+            }
+            let i = &mut items[at];
+            at += 1;
+            if i.disarmed {
                 continue;
-            };
+            }
             if i.events & EPOLLET != 0 {
                 let fresh =
                     r & !i.last_ready != 0 || (generation_now != 0 && generation_now != i.last_gen);
@@ -680,6 +687,11 @@ impl Epoll {
                 i.disarmed = true;
             }
             out.push((r, i.data));
+        }
+        // More may be ready than was asked for: the next call goes on
+        // from here, or the last of a long list would never have a turn.
+        if out.len() == max && at < items.len() {
+            items.rotate_left(at);
         }
         out
     }

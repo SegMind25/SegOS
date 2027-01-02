@@ -129,6 +129,9 @@ impl Inode for Master {
     fn poll(&self) -> u16 {
         self.tty.master_poll()
     }
+    fn poll_generation(&self) -> u64 {
+        state(&self.tty).generation.load(Ordering::Acquire)
+    }
     fn as_any(&self) -> Option<&dyn core::any::Any> {
         Some(self)
     }
@@ -265,6 +268,9 @@ impl Inode for Slave {
     }
     fn poll(&self) -> u16 {
         self.tty.poll()
+    }
+    fn poll_generation(&self) -> u64 {
+        self.tty.generation.load(Ordering::Acquire)
     }
     fn ioctl(&self, req: u32, arg: u64, mm: &AddressSpace) -> KResult<u64> {
         if req == TIOCGPTN {
