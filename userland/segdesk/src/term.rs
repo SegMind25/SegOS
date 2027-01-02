@@ -37,6 +37,13 @@ pub fn palette(i: u8) -> u32 {
     }
 }
 
+/// In a line's last cell: its text goes on in the next line.
+const WRAPPED: u8 = 0x80;
+
+/// A place in all that was written: the column, and the line, counted from
+/// the first that ever was.
+pub type Place = (usize, usize);
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Cell {
     pub ch: char,
@@ -117,6 +124,8 @@ pub struct Term {
     pub reply: Vec<u8>,
     /// Lines that scrolled off the top, the newest last.
     pub history: VecDeque<Vec<Cell>>,
+    /// How many lines the history has lost at its beginning.
+    gone: usize,
     /// How many lines back the view is scrolled (0: the live screen).
     pub view: usize,
     pub bell: bool,
@@ -167,6 +176,7 @@ impl Term {
             title: None,
             reply: Vec::new(),
             history: VecDeque::new(),
+            gone: 0,
             view: 0,
             bell: false,
         }
@@ -179,6 +189,84 @@ impl Term {
             return line.get(x).copied().unwrap_or(Cell::BLANK);
         }
         self.grid[(y - self.view) * self.cols + x]
+    }
+
+    /// The line that is shown in row `y`, as `Place` counts them.
+    pub fn line_at(&self, y: usize) -> usize {
+        self.gone + self.history.len() - self.view + y
+    }
+
+    fn cell(&self, (x, line): Place) -> Cell {
+        let Some(i) = line.checked_sub(self.gone) else {
+            return Cell::BLANK;
+        };
+        let cell = match self.history.get(i) {
+            Some(l) => l.get(x),
+            None => {
+                let y = i - self.history.len();
+                self.grid.get(y * self.cols + x).filter(|_| x < self.cols)
+            }
+        };
+        cell.copied().unwrap_or(Cell::BLANK)
+    }
+
+    fn wrapped(&self, line: usize) -> bool {
+        self.cell((self.cols - 1, line)).attr & WRAPPED != 0
+    }
+
+    /// The text from one place up to another. A line that was too long for
+    /// the window is one line again.
+    pub fn text(&self, a: Place, b: Place) -> String {
+        let mut out = String::new();
+        for line in a.1.max(self.gone)..=b.1 {
+            let from = if line == a.1 { a.0 } else { 0 };
+            let to = if line == b.1 { b.0 } else { self.cols };
+            let s: String = (from..to).map(|x| self.cell((x, line)).ch).collect();
+            if to == self.cols && self.wrapped(line) {
+                out.push_str(&s);
+                continue;
+            }
+            out.push_str(s.trim_end());
+            if line != b.1 {
+                out.push('\n');
+            }
+        }
+        out
+    }
+
+    /// The word at a place: where it begins, and where it has ended.
+    pub fn word(&self, at: Place) -> [Place; 2] {
+        let part = |p: Place| {
+            let c = self.cell(p).ch;
+            !c.is_whitespace() && !"\"'`()[]{}<>|;,│".contains(c)
+        };
+        if !part(at) {
+            return [at, (at.0 + 1, at.1)];
+        }
+        let (mut a, mut b) = (at, at);
+        loop {
+            let p = match a {
+                (0, l) if l > self.gone && self.wrapped(l - 1) => (self.cols - 1, l - 1),
+                (0, _) => break,
+                (x, l) => (x - 1, l),
+            };
+            if !part(p) {
+                break;
+            }
+            a = p;
+        }
+        loop {
+            let p = match b {
+                (x, l) if x + 1 < self.cols => (x + 1, l),
+                (_, l) if self.wrapped(l) => (0, l + 1),
+                _ => break,
+            };
+            if !part(p) {
+                break;
+            }
+            b = p;
+        }
+        [a, (b.0 + 1, b.1)]
     }
 
     pub fn scroll_view(&mut self, lines: isize) {
@@ -240,6 +328,7 @@ impl Term {
         }
         if self.history.len() == HISTORY {
             self.history.pop_front();
+            self.gone += 1;
         }
         self.history.push_back(line);
     }
@@ -395,6 +484,8 @@ impl Term {
         }
         if self.wrap_next {
             if self.autowrap {
+                let (x, y) = (self.cols - 1, self.y);
+                self.at(x, y).attr |= WRAPPED;
                 self.x = 0;
                 self.linefeed();
             }
@@ -868,6 +959,32 @@ mod tests {
         assert_eq!(t.line(2), "w");
         assert_eq!(t.history.len(), 2);
         assert_eq!((t.x, t.y), (1, 2));
+    }
+
+    #[test]
+    fn text_is_taken_as_it_was_written() {
+        let mut t = Term::new(5, 3);
+        t.feed(b"abcdefg h\r\nxy\r\nz\r\nw");
+        // Lines: "abcde" "fg h" "xy" "z" "w"; the first two are one.
+        assert_eq!(t.text((0, 0), (5, 4)), "abcdefg h\nxy\nz\nw");
+        assert_eq!(t.text((1, 0), (2, 1)), "bcdefg");
+        assert_eq!(t.word((3, 0)), [(0, 0), (2, 1)]);
+        assert_eq!(t.word((0, 1)), [(0, 0), (2, 1)]);
+        // What comes later does not change which lines these are.
+        let first = t.line_at(0);
+        let was = t.text((0, first), (5, first));
+        t.feed(b"\r\nmore\r\nmore");
+        assert_eq!(t.text((0, first), (5, first)), was);
+        t.scroll_view(2);
+        assert_eq!(t.line_at(0), first);
+        // Nor does the history's end.
+        for _ in 0..HISTORY + 10 {
+            t.feed(b"\r\nq");
+        }
+        assert_eq!(t.history.len(), HISTORY);
+        assert_eq!(t.text((0, 0), (5, 1)), "");
+        t.view = 0;
+        assert_eq!(t.text((0, t.line_at(1)), (5, t.line_at(2))), "q\nq");
     }
 
     #[test]

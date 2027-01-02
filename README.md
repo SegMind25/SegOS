@@ -26,6 +26,9 @@ of [Artix Linux](https://artixlinux.org).
   (`userland/segdesk/src/files`), opens folders by default: tabs, two folders
   beside each other, previews, search, disks, undo, for about 14 MB of memory.
   Dolphin can be chosen in *SegOS Settings*.
+- **Copy and paste** everywhere with Ctrl+C and Ctrl+V (in the terminal
+  Ctrl+Shift+C and Ctrl+Shift+V); what is selected is also pasted with the
+  middle button.
 - **Linux's drivers and programs**: `pacman`, Steam, Firefox, and
   `segos-get` for Artix and the AUR.
 - **One update** for all of it: `segos-update`, or the button.

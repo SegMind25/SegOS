@@ -809,6 +809,23 @@ fn light_works(m: &mut Machine) -> Result<(), String> {
         "PASTE-kept-0",
         60,
     )?;
+    // The terminal pastes a lot of text, to a program that writes it back,
+    // and nothing of it is lost.
+    m.run(
+        "seq -f 'line %05g of what is pasted at once' 4000 > /tmp/much; wl-copy < /tmp/much; \
+         (segterm -e sh -c 'cat > /tmp/got' > /dev/null 2>&1 &); \
+         for i in $(seq 30); do pidof segterm > /dev/null && break; sleep 1; done; \
+         sleep 5; echo TERM-$(pidof segterm | wc -w)",
+        "TERM-1",
+        60,
+    )?;
+    crate::send_keys(&["ctrl", "shift", "v"])?;
+    m.run(
+        "for i in $(seq 60); do cmp -s /tmp/much /tmp/got && break; sleep 1; done; \
+         cmp /tmp/much /tmp/got && echo MUCH-$((6*7)); pkill segterm; rm /tmp/much /tmp/got",
+        "MUCH-42",
+        90,
+    )?;
     // While nothing happens, the taskbar does nothing (in hundredths of
     // seconds, of ten).
     m.run(
