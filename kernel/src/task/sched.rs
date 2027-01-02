@@ -51,7 +51,7 @@ const SHORT_NS: u64 = 200_000;
 /// A thread that goes to sleep this soon after it woke another, so many
 /// times in a row, will do so again. Once it did not, it must show it so
 /// many times more.
-const SOON_NS: u64 = 20_000;
+const SOON_NS: u64 = 50_000;
 const SURE: i32 = 4;
 const DOUBT: i32 = -64;
 
@@ -293,6 +293,21 @@ pub fn current() -> Arc<Task> {
     })
 }
 
+/// Calls `f` with the running task, which cannot go away meanwhile: `f` runs
+/// on its stack. Cheaper than [`current`], which counts a reference.
+pub fn with_current<R>(f: impl FnOnce(&Task) -> R) -> R {
+    let me = x86::without_interrupts(|| unsafe {
+        let me = (*this_cpu().current.get()).as_ref();
+        Arc::as_ptr(me.expect("scheduler not running on this CPU"))
+    });
+    f(unsafe { &*me })
+}
+
+/// The running task is about to end: the one it wakes now can have this CPU.
+pub fn ending() {
+    with_current(|me| me.hands_over.store(SURE, Ordering::Relaxed));
+}
+
 /// The running task, if the scheduler runs on this CPU yet.
 pub fn try_current() -> Option<Arc<Task>> {
     x86::without_interrupts(|| unsafe { (*this_cpu().current.get()).clone() })
@@ -355,10 +370,17 @@ fn learn(me: &Task, sleeps: bool, owed: bool) {
 
 /// The end of a system call, interrupts off: a task left to this CPU in an
 /// earlier one has waited long enough.
+#[inline]
 pub fn settle() {
     let cpu = this_cpu();
+    if cpu.owed.load(Ordering::Relaxed) != 0 {
+        call_in(cpu);
+    }
+}
+
+#[cold]
+fn call_in(cpu: &percpu::PerCpu) {
     match cpu.owed.load(Ordering::Relaxed) {
-        0 => {}
         1 => cpu.owed.store(2, Ordering::Relaxed),
         _ => {
             cpu.owed.store(0, Ordering::Relaxed);
