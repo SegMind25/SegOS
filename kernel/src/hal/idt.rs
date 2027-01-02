@@ -245,6 +245,7 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
     if frame.vector >= 32 {
         let count = &super::percpu::this_cpu().interrupts;
         count.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        super::percpu::set_in_interrupt(true);
     }
     match frame.vector {
         vector::BREAKPOINT => {
@@ -286,6 +287,7 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
             let woke = crate::time::expire(cpu.index);
             super::apic::arm(cpu);
             if tick || woke {
+                super::percpu::set_in_interrupt(false);
                 crate::task::sched::preempt();
             }
         }
@@ -314,6 +316,7 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
         ),
         v => crate::warn!("unexpected interrupt vector {v}"),
     }
+    super::percpu::set_in_interrupt(false);
     if frame.came_from_user() {
         return_to_user(frame);
     }

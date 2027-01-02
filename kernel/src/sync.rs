@@ -156,6 +156,9 @@ impl<T> Once<T> {
     }
 }
 
+/// How long to look whether a [`Mutex`] becomes free before sleeping.
+const SPIN_NS: u64 = 5_000;
+
 /// A sleeping lock for kernel threads.
 pub struct Mutex<T> {
     locked: AtomicBool,
@@ -199,8 +202,20 @@ impl<T> Mutex<T> {
             {
                 return MutexGuard { mutex: self };
             }
-            self.waiters
-                .wait_until(|| !self.locked.load(Ordering::Relaxed));
+            // Most are held for less time than it takes to sleep and be
+            // woken.
+            let until = crate::time::boot_ns() + SPIN_NS;
+            // (Counted too: early at boot the clock stands still.)
+            let mut left = 1000;
+            while self.locked.load(Ordering::Relaxed) {
+                left -= 1;
+                if left == 0 || crate::time::boot_ns() >= until {
+                    self.waiters
+                        .wait_until(|| !self.locked.load(Ordering::Relaxed));
+                    break;
+                }
+                core::hint::spin_loop();
+            }
         }
     }
 }

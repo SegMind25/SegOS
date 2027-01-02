@@ -148,6 +148,7 @@ fn enter(frame: &mut TrapFrame, small: bool) {
     let restartable = (!returns).then_some(nr);
     crate::proc::signal::on_return_to_user(frame, restartable);
     x86::disable_interrupts();
+    crate::task::sched::settle();
 }
 
 /// seccomp: what the thread's filters say about the call. None: run it;
