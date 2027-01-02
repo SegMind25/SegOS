@@ -502,13 +502,11 @@ impl Files {
     fn rename(&mut self) {
         if let [p] = &self.here().list()[..] {
             let name = p.file_name().unwrap_or_default().to_string_lossy();
-            let mut f = Field::new(&name);
-            f.all = true;
+            let mut f = Field::chosen(&name);
             // Its end stays, unless that is changed too.
             let end = name.rsplit_once('.').filter(|(s, _)| !s.is_empty());
             if let Some((stem, _)) = end.filter(|_| !p.is_dir()) {
-                f.cursor = stem.chars().count();
-                f.most = Some(f.cursor);
+                f.choose(stem.chars().count());
             }
             self.dialog = Some(Dialog::Rename(p.clone(), f));
         }
@@ -522,9 +520,7 @@ impl Files {
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let mut f = Field::new(&name);
-        f.all = true;
-        self.dialog = Some(Dialog::New(dir, f));
+        self.dialog = Some(Dialog::New(dir, Field::chosen(&name)));
     }
 
     fn act(&mut self, a: Act, ui: &mut Ui) {

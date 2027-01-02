@@ -521,10 +521,7 @@ impl Edit {
         if find || ui.ctrl('f') {
             let s = self.text.selected();
             let s = if s.contains('\n') { "" } else { &s };
-            self.find = Some(Field {
-                all: true,
-                ..Field::new(s)
-            });
+            self.find = Some(Field::chosen(s));
             ui.focus = 1;
         }
         if let Some(mut f) = self.find.take() {
@@ -576,6 +573,14 @@ impl Edit {
             let x = ((ui.mx - r.x + s.x) as f32 / cw).round().max(0.0) as usize;
             (l, col_at(&s.text.lines[l], x))
         };
+        if ui.mclick && ui.over(area) && !ui.over(bar) {
+            // (It is pasted there in the next frame.)
+            ui.focus = 0;
+            self.text.move_to(there(self, ui), false);
+            ui.want_marked = true;
+        } else if ui.held == 7 && !ui.down {
+            ui.marked = Some(self.text.selected());
+        }
         if ui.clicked(area) && !ui.over(bar) {
             ui.focus = 0;
             ui.held = 7;

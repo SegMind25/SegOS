@@ -361,21 +361,8 @@ impl Radio {
         ui.focus = 700;
         // Dots, unless it is to be seen.
         let shown = Rect::new(x, r.y + 52, w, 34);
-        if self.show {
-            ui.field(700, shown, &mut field, "8 letters or more");
-        } else {
-            let mut dots = Field {
-                text: "\u{2022}".repeat(field.text.chars().count()),
-                ..field.clone()
-            };
-            // (The true one takes the keys.)
-            let clip = std::mem::replace(&mut ui.clip, Rect::new(0, 0, 0, 0));
-            ui.field(700, shown, &mut field, "");
-            ui.clip = clip;
-            dots.text = "\u{2022}".repeat(field.text.chars().count());
-            (dots.cursor, dots.all) = (field.cursor, field.all);
-            ui.field(700, shown, &mut dots, "8 letters or more");
-        }
+        field.secret = !self.show;
+        ui.field(700, shown, &mut field, "8 letters or more");
         if ui.toggle(x, r.y + 100, self.show) {
             self.show = !self.show;
         }
