@@ -64,4 +64,21 @@ ok   waitpid(pid, &status, 0) == pid && status == 0
 ok   m >= 0
 ok   waitpid(pid, &status, 0) == pid && WIFEXITED(status) && WEXITSTATUS(status) == 0
 ok   rd(m, buf, 9) == 9 && strcmp(buf, "via tty\r\n") == 0
+# edges
+ok   epoll_ctl(ep, EPOLL_CTL_ADD, to[i], &e) == 0
+ok   write(from[i], "1\n", 2) == 2
+ok   epoll_wait(ep, &got, 1, 2000) == 1 && got.data.fd == to[i]
+ok   epoll_wait(ep, &got, 1, 0) == 0
+ok   rd(to[i], buf, 3 - i) == 3 - i
+ok   write(from[i], "2\n", 2) == 2
+ok   epoll_wait(ep, &got, 1, 2000) == 1 && got.data.fd == to[i]
+ok   epoll_ctl(ep, EPOLL_CTL_DEL, to[i], NULL) == 0
+ok   epoll_ctl(ep, EPOLL_CTL_ADD, to[i], &e) == 0
+ok   write(from[i], "1\n", 2) == 2
+ok   epoll_wait(ep, &got, 1, 2000) == 1 && got.data.fd == to[i]
+ok   epoll_wait(ep, &got, 1, 0) == 0
+ok   rd(to[i], buf, 3 - i) == 3 - i
+ok   write(from[i], "2\n", 2) == 2
+ok   epoll_wait(ep, &got, 1, 2000) == 1 && got.data.fd == to[i]
+ok   epoll_ctl(ep, EPOLL_CTL_DEL, to[i], NULL) == 0
 PASSED
