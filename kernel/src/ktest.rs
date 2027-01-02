@@ -188,6 +188,7 @@ const TESTS: &[(&str, fn())] = &[
         crate::hal::fpu::tests::made_up_state,
     ),
     ("ip: fragments", crate::net::ip::tests::fragments),
+    ("ip: checksums", crate::net::ip::tests::sums),
     ("ip6: addresses", crate::net::ip6::tests::addresses),
     ("ip6: fragments", crate::net::ip6::tests::fragments),
     (
