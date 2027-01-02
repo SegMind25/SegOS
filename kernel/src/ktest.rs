@@ -38,6 +38,7 @@ const TESTS: &[(&str, fn())] = &[
         power_registers,
     ),
     ("smp: every CPU is online and ticking", smp_online),
+    ("smp: sleepers wake at once", wakes_soon),
     ("sched: threads run on several CPUs", threads_spread),
     (
         "sched: more spinning threads than CPUs (preemption)",
@@ -354,12 +355,7 @@ fn suspends() {
     let awake = time::monotonic_ns() - mono;
     assert!(asleep >= time::NS_PER_SEC, "back after {asleep} ns");
     assert!(awake < asleep / 2, "{awake} ns of {asleep} counted");
-    // Every CPU ticks again.
-    let before = percpu::ticks();
-    time::sleep_ms(200);
-    for (a, b) in before.iter().zip(percpu::ticks()) {
-        assert!(b.1 > a.1, "cpu {} does not tick", a.0);
-    }
+    every_cpu_ticks();
 }
 
 fn power_registers() {
@@ -370,11 +366,50 @@ fn power_registers() {
 fn smp_online() {
     let expected = crate::hal::smp::cpu_count_from_acpi();
     assert_eq!(percpu::count(), expected);
+    every_cpu_ticks();
+}
+
+/// A CPU that has something to do ticks (an idle one need not).
+fn every_cpu_ticks() {
     let before = percpu::ticks();
-    time::sleep_ms(50);
+    let busy: Vec<_> = (0..percpu::count())
+        .map(|_| task::spawn(|| spin_for_ms(200)))
+        .collect();
+    busy.iter().for_each(|t| t.join());
     for ((cpu, a), (_, b)) in before.iter().zip(percpu::ticks()) {
         assert!(b > *a, "CPU {cpu} timer is not ticking");
     }
+}
+
+/// Sleeps end when they should and a sleeping CPU is called for new work:
+/// neither waits for a tick, which are 10 ms apart.
+fn wakes_soon() {
+    let middle = |mut v: Vec<u64>| {
+        v.sort_unstable();
+        v[v.len() / 2]
+    };
+    let late = (0..31).map(|i| {
+        let ns = 1_000_000 + 311_000 * (i % 10);
+        let t = time::monotonic_ns();
+        time::sleep_ns(ns);
+        time::monotonic_ns() - t - ns
+    });
+    let late = middle(late.collect());
+    assert!(late < 2_000_000, "sleeps end {late} ns late");
+    let took = (0..31).map(|_| {
+        time::sleep_ms(2);
+        let ran = Arc::new(AtomicU64::new(0));
+        let (t, r) = (time::monotonic_ns(), ran.clone());
+        let other = task::spawn(move || r.store(time::monotonic_ns(), Ordering::SeqCst));
+        // (This CPU stays busy: another has to take it.)
+        while percpu::count() > 1 && ran.load(Ordering::SeqCst) == 0 {
+            core::hint::spin_loop();
+        }
+        other.join();
+        ran.load(Ordering::SeqCst) - t
+    });
+    let took = middle(took.collect());
+    assert!(took < 2_000_000, "a sleeping CPU began after {took} ns");
 }
 
 fn threads_spread() {

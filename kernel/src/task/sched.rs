@@ -194,14 +194,15 @@ pub fn init_cpu() {
 
 /// Runs the idle loop forever: sleep until an interrupt, then look for work.
 /// With work queued that `schedule` could not take yet, do not sleep.
+/// An idle CPU has no tick: `make_ready` wakes it.
 pub fn idle_loop() -> ! {
     // While the machine is suspended only the bootstrap CPU's timer runs.
     let mut stopped = false;
-    let first = this_cpu().index == 0;
+    let index = this_cpu().index;
     loop {
         x86::disable_interrupts();
         let asleep = crate::power::asleep();
-        if !first && asleep != stopped {
+        if index != 0 && asleep != stopped {
             if asleep {
                 crate::hal::apic::stop_timer();
             } else {
@@ -209,9 +210,15 @@ pub fn idle_loop() -> ! {
             }
             stopped = asleep;
         }
+        percpu::set_idling(index, true);
         if RUN_QUEUE.lock().is_empty() {
+            if !stopped {
+                crate::hal::apic::idle_tick();
+            }
             crate::hal::idle::wait(asleep);
+            percpu::set_idling(index, false);
         } else {
+            percpu::set_idling(index, false);
             x86::enable_interrupts();
             core::hint::spin_loop();
         }
@@ -225,7 +232,7 @@ pub fn spawn(f: impl FnOnce() + Send + 'static) -> Arc<Task> {
 
 pub(super) fn spawn_task(task: Task) -> Arc<Task> {
     let task = Arc::new(task);
-    RUN_QUEUE.lock().push(task.clone());
+    make_ready(task.clone());
     task
 }
 
@@ -242,9 +249,12 @@ pub fn try_current() -> Option<Arc<Task>> {
     x86::without_interrupts(|| unsafe { (*this_cpu().current.get()).clone() })
 }
 
-/// Puts a blocked or new task on the run queue.
+/// Puts a blocked or new task on the run queue, and wakes a CPU for it if
+/// one sleeps.
 pub(crate) fn make_ready(task: Arc<Task>) {
+    let last = task.last_cpu.load(Ordering::Relaxed);
     RUN_QUEUE.lock().push(task);
+    percpu::wake_idle(last);
 }
 
 /// Called from the timer interrupt.
@@ -316,6 +326,9 @@ pub fn schedule() {
     next.last_cpu.store(cpu.index, Ordering::Relaxed);
     let next_rsp = unsafe { *next.rsp.get() };
 
+    if cur_is_idle {
+        crate::hal::apic::busy_tick();
+    }
     // Address space, user kernel stack, FS/GS bases, FPU registers.
     crate::proc::switch_hook(cur, &next);
     let prev = slot.replace(next).unwrap();

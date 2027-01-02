@@ -1,12 +1,16 @@
 //! Local APIC: per-CPU interrupt controller and timer.
 //!
 //! Every CPU sees its own local APIC at the same physical address, so one
-//! mapping serves all of them. The timer runs periodically at [`HZ`] and
-//! drives timekeeping and preemption. Its frequency is unknown, so the
-//! bootstrap CPU measures it once against the legacy PIT.
+//! mapping serves all of them. Its timer is set for one moment at a time
+//! ([`arm`]): the next tick, [`HZ`] of which a second drive preemption, or
+//! the end of a sleep before that. A CPU with nothing to do has no ticks.
+//! The timer's frequency is unknown, so the bootstrap CPU measures it once
+//! against the legacy PIT.
 
+use super::percpu::PerCpu;
 use super::x86;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use crate::time::NS_PER_SEC;
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 pub const TIMER_VECTOR: u8 = 0x20;
 /// Another CPU changed page tables loaded here (see `tlb`).
@@ -34,58 +38,127 @@ const REG_TIMER_INIT: u32 = 0x380;
 const REG_TIMER_CURRENT: u32 = 0x390;
 const REG_TIMER_DIVIDE: u32 = 0x3e0;
 
-const TIMER_PERIODIC: u32 = 1 << 17;
 const LVT_MASKED: u32 = 1 << 16;
 const DIVIDE_BY_16: u32 = 0x3;
 
 static BASE: AtomicU64 = AtomicU64::new(0);
-/// Timer counts per tick at divide-by-16, measured on the BSP.
-static COUNTS_PER_TICK: AtomicU32 = AtomicU32::new(0);
 /// Timer counts per 10 ms (the measurement).
 static PER_10MS: AtomicU32 = AtomicU32::new(0);
 /// The tick rate now (see `set_tick_hz`).
 static TICK_HZ: AtomicU64 = AtomicU64::new(HZ);
-/// What each CPU's timer was last programmed with, by CPU index.
-static PROGRAMMED: [AtomicU32; 64] = [const { AtomicU32::new(0) }; 64];
+/// While the machine is suspended.
+static SLOW: AtomicBool = AtomicBool::new(false);
 
 /// The timer's rate now.
 pub fn tick_hz() -> u64 {
     TICK_HZ.load(Ordering::Relaxed)
 }
 
-/// Changes every CPU's timer to `hz` interrupts a second (each CPU takes
-/// the new rate at its next tick).
+/// Changes every CPU's ticks to `hz` a second (each CPU takes the new rate
+/// at its next tick).
 pub fn set_tick_hz(hz: u64) {
-    let hz = hz.clamp(HZ, 2000);
-    let per = PER_10MS.load(Ordering::Relaxed) as u64;
-    if per == 0 {
-        return;
-    }
-    COUNTS_PER_TICK.store((per * 100 / hz).max(1) as u32, Ordering::Relaxed);
-    TICK_HZ.store(hz, Ordering::Relaxed);
+    TICK_HZ.store(hz.clamp(HZ, 2000), Ordering::Relaxed);
 }
 
 /// While the machine is suspended: ten ticks a second, on the bootstrap
 /// CPU alone (the others stop their timers when they idle). False: as
 /// before.
 pub fn slow_tick(on: bool) {
-    let hz = tick_hz();
-    let per = PER_10MS.load(Ordering::Relaxed) as u64;
-    let hz = if on { 10 } else { hz };
-    COUNTS_PER_TICK.store(
-        (per * 100 / hz).clamp(1, u32::MAX as u64) as u32,
-        Ordering::Relaxed,
-    );
+    SLOW.store(on, Ordering::Relaxed);
+}
+
+/// Nanoseconds from one tick to the next. The bootstrap CPU has some when
+/// idle too, to look at the power button and the battery.
+fn period(idle: bool) -> u64 {
+    if idle || SLOW.load(Ordering::Relaxed) {
+        NS_PER_SEC / 10
+    } else {
+        NS_PER_SEC / tick_hz()
+    }
+}
+
+/// Sets this CPU's timer for what comes first: its next tick, or the end
+/// of a sleep that began here. Interrupts are off.
+pub fn arm(cpu: &PerCpu) {
+    let mut at = cpu.next_tick.load(Ordering::Relaxed);
+    // (Suspended, the slow ticks are soon enough.)
+    if !SLOW.load(Ordering::Relaxed) {
+        at = at.min(crate::time::next_timer(cpu.index));
+    }
+    cpu.armed.store(at, Ordering::Relaxed);
+    let counts = if at == u64::MAX {
+        0 // off
+    } else {
+        let ns = at
+            .saturating_sub(crate::time::boot_ns())
+            .min(30 * NS_PER_SEC);
+        let per = PER_10MS.load(Ordering::Relaxed) as u64;
+        // (Rounded up, not to be there a little too early.)
+        (ns * per / 10_000_000 + 1).min(u32::MAX as u64) as u32
+    };
+    write(REG_TIMER_INIT, counts);
+}
+
+/// A sleep that ends at `at` began on this CPU. Interrupts are off.
+pub fn arm_for(cpu: &PerCpu, at: u64) {
+    if at < cpu.armed.load(Ordering::Relaxed) {
+        arm(cpu);
+    }
+}
+
+/// From the timer interrupt: whether a tick is due, and then when the next
+/// one is.
+pub fn tick_due(cpu: &PerCpu) -> bool {
+    let now = crate::time::boot_ns();
+    let due = cpu.next_tick.load(Ordering::Relaxed);
+    if now < due {
+        return false;
+    }
+    cpu.ticks.fetch_add(1, Ordering::Relaxed);
+    // In step with the last one, unless that was long ago.
+    let idle = cpu.is_idle();
+    let next = (due + period(idle)).max(now + period(idle) / 2);
+    cpu.next_tick.store(next, Ordering::Relaxed);
+    true
+}
+
+/// This CPU goes to sleep with nothing to do. Interrupts are off.
+pub fn idle_tick() {
+    let cpu = super::percpu::this_cpu();
+    let next = if cpu.index == 0 {
+        crate::time::boot_ns() + period(true)
+    } else {
+        u64::MAX
+    };
+    cpu.next_tick.store(next, Ordering::Relaxed);
+    // (Coming too early once costs less than setting it each time.)
+    if cpu.armed.load(Ordering::Relaxed) == u64::MAX && next != u64::MAX {
+        arm(cpu);
+    }
+}
+
+/// This CPU has something to do again. Interrupts are off.
+pub fn busy_tick() {
+    let cpu = super::percpu::this_cpu();
+    let next = crate::time::boot_ns() + period(false);
+    cpu.next_tick.store(next, Ordering::Relaxed);
+    // (It may have been stopped for a suspend.)
+    if cpu.armed.load(Ordering::Relaxed) == u64::MAX && !SLOW.load(Ordering::Relaxed) {
+        write(REG_LVT_TIMER, TIMER_VECTOR as u32);
+    }
+    arm_for(cpu, next);
 }
 
 /// Stops this CPU's timer. Interrupts are off.
 pub fn stop_timer() {
     write(REG_LVT_TIMER, LVT_MASKED);
+    let cpu = super::percpu::this_cpu();
+    cpu.armed.store(u64::MAX, Ordering::Relaxed);
 }
 
 /// Starts it again, at the rate of now.
 pub fn restart_timer() {
-    start_timer(super::percpu::this_cpu().index as usize);
+    start_timer();
 }
 
 /// Has every other CPU look for work.
@@ -98,17 +171,6 @@ pub fn wake_others() {
             }
         });
     });
-}
-
-/// Called on each timer interrupt: reprograms this CPU's timer if the
-/// rate changed.
-pub fn retune(cpu: usize) {
-    let want = COUNTS_PER_TICK.load(Ordering::Relaxed);
-    if let Some(p) = PROGRAMMED.get(cpu)
-        && p.swap(want, Ordering::Relaxed) != want
-    {
-        write(REG_TIMER_INIT, want);
-    }
 }
 
 fn read(reg: u32) -> u32 {
@@ -147,33 +209,28 @@ pub fn init_bsp() {
 
     let per_10ms = calibrate_10ms();
     PER_10MS.store(per_10ms, Ordering::Relaxed);
-    let per_tick = (per_10ms as u64 * 100 / HZ) as u32;
-    COUNTS_PER_TICK.store(per_tick, Ordering::Relaxed);
     crate::info!(
         "apic: id {}, timer {} MHz bus, {} Hz tick",
         id(),
         per_10ms as u64 * 16 * 100 / 1_000_000,
         HZ
     );
-    start_timer(0);
 }
 
 /// Application processors: the mapping already exists.
 pub fn init_ap() {
     enable_this_cpu();
-    start_timer(super::percpu::this_cpu().index as usize);
+    start_timer();
 }
 
-/// Programs this CPU's timer. `cpu` is passed in: the bootstrap CPU calls
-/// this before its per-CPU data is set up.
-fn start_timer(cpu: usize) {
+/// Starts this CPU's ticks. Interrupts are off.
+pub fn start_timer() {
     write(REG_TIMER_DIVIDE, DIVIDE_BY_16);
-    write(REG_LVT_TIMER, TIMER_VECTOR as u32 | TIMER_PERIODIC);
-    let count = COUNTS_PER_TICK.load(Ordering::Relaxed);
-    write(REG_TIMER_INIT, count);
-    if let Some(p) = PROGRAMMED.get(cpu) {
-        p.store(count, Ordering::Relaxed);
-    }
+    write(REG_LVT_TIMER, TIMER_VECTOR as u32); // once, each time it is set
+    let cpu = super::percpu::this_cpu();
+    let next = crate::time::boot_ns() + period(false);
+    cpu.next_tick.store(next, Ordering::Relaxed);
+    arm(cpu);
 }
 
 const PIT_HZ: u64 = 1_193_182;
