@@ -139,7 +139,9 @@ impl CoreFont {
 /// Text as character codes: a byte each, or two with the high one first.
 fn codes(b: &[u8], wide: bool) -> Vec<u16> {
     if wide {
-        b.chunks_exact(2)
+        b.as_chunks::<2>()
+            .0
+            .iter()
             .map(|c| u16::from_be_bytes([c[0], c[1]]))
             .collect()
     } else {

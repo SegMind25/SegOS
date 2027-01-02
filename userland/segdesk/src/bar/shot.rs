@@ -108,7 +108,7 @@ fn picture(about: &Any, px: &[u8]) -> Option<Image> {
     let mut out = Vec::with_capacity((w * h) as usize);
     for row in px.chunks(stride as usize).take(h as usize) {
         let row = row.get(..w as usize * 4)?;
-        out.extend(row.chunks_exact(4).map(pixel));
+        out.extend(row.as_chunks::<4>().0.iter().map(|c| pixel(c)));
     }
     (out.len() == (w * h) as usize).then_some(Image { w, h, px: out })
 }

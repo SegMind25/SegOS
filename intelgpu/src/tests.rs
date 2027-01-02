@@ -25,7 +25,7 @@ impl ModelHost for Machine {
     fn alloc(&self) -> Option<u64> {
         let take = |left: usize| left.checked_sub(1);
         self.left
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, take)
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, take)
             .ok()?;
         self.pages.fetch_add(1, Ordering::Relaxed);
         Some(unsafe { std::alloc::alloc_zeroed(page()) } as u64)

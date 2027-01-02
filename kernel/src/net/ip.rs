@@ -22,18 +22,26 @@ pub const PROTO_TCP: u8 = 6;
 pub const PROTO_UDP: u8 = 17;
 
 /// The Internet checksum of `data`, continuing from `sum`.
-pub fn checksum(data: &[u8], mut sum: u32) -> u16 {
-    let mut chunks = data.chunks_exact(2);
-    for c in &mut chunks {
-        sum += u16::from_be_bytes([c[0], c[1]]) as u32;
-    }
-    if let [b] = chunks.remainder() {
-        sum += (*b as u32) << 8;
-    }
-    while sum >> 16 != 0 {
-        sum = (sum & 0xffff) + (sum >> 16);
-    }
-    !(sum as u16)
+///
+/// It is a sum of 16-bit words whose carries come back in at the bottom,
+/// so eight bytes can be added at once, in whatever order this CPU has
+/// them: only the result is put in the network's.
+pub fn checksum(data: &[u8], sum: u32) -> u16 {
+    let add = |a: u64, b: [u8; 8]| {
+        let (s, carry) = a.overflowing_add(u64::from_ne_bytes(b));
+        s + carry as u64
+    };
+    let (eights, rest) = data.as_chunks::<8>();
+    let mut last = [0u8; 8];
+    last[..rest.len()].copy_from_slice(rest);
+    let all = add(eights.iter().fold(0, |a, &b| add(a, b)), last);
+    let fold = |mut s: u64| {
+        while s >> 16 != 0 {
+            s = (s & 0xffff) + (s >> 16);
+        }
+        s as u16
+    };
+    !fold(u16::from_be(fold(all)) as u64 + sum as u64)
 }
 
 /// The TCP/UDP pseudo-header sum.
@@ -79,7 +87,7 @@ fn output4(src: u32, dst: u32, proto: u8, payload: &[u8]) -> KResult<()> {
         return Err(Errno::EMSGSIZE);
     }
     let id = ID.fetch_add(1, Ordering::Relaxed);
-    if payload.len() <= MTU - 20 {
+    if payload.len() <= MTU - 20 || payload.len() <= mtu(v4(dst)) - 20 {
         return send_part(src, dst, proto, id, DONT_FRAGMENT, payload);
     }
     let piece = (MTU - 20) & !7;
@@ -105,6 +113,21 @@ fn output4(src: u32, dst: u32, proto: u8, payload: &[u8]) -> KResult<()> {
 }
 
 const MTU: usize = 1500;
+/// Between programs of this machine no card limits a packet.
+pub const LOCAL_MTU: usize = 65535;
+
+/// The largest packet that goes to `dst` in one piece.
+pub fn mtu(dst: Ip) -> usize {
+    #[cfg(feature = "ktest")]
+    if tests::disturbed() {
+        return MTU;
+    }
+    match as_v4(dst) {
+        _ if is_local(dst) => LOCAL_MTU,
+        Some(_) => MTU,
+        None => ip6::path_mtu(dst),
+    }
+}
 const MORE_FRAGMENTS: u16 = 0x2000;
 
 /// A packet of its own, for the caller to send.
@@ -508,6 +531,39 @@ pub mod tests {
     static RANDOM: AtomicU32 = AtomicU32::new(1);
     static HELD: SpinLock<Option<(u32, Vec<u8>)>> = SpinLock::new(None);
 
+    /// Whether packets are being lost: then the small ones of a network.
+    pub fn disturbed() -> bool {
+        LOSE.load(Ordering::Relaxed) != 0
+    }
+
+    /// Eight bytes at a time or two: the same sum, at every length, and
+    /// whatever it goes on from.
+    pub fn sums() {
+        let slow = |d: &[u8], mut sum: u32| {
+            for c in d.chunks(2) {
+                sum += u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)]) as u32;
+            }
+            while sum >> 16 != 0 {
+                sum = (sum & 0xffff) + (sum >> 16);
+            }
+            !(sum as u16)
+        };
+        let mut x = 1u32;
+        let d: Vec<u8> = (0..1500)
+            .map(|_| {
+                x = x.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (x >> 24) as u8
+            })
+            .collect();
+        for n in (0..64).chain([1459, 1460, 1500]) {
+            for from in [0, 1, 0xffff, 0x3_1234] {
+                assert_eq!(checksum(&d[..n], from), slow(&d[..n], from), "{n} {from}");
+            }
+        }
+        assert_eq!(checksum(&[0xff; 1500], 0xffff), slow(&[0xff; 1500], 0xffff));
+        assert_eq!(checksum(&[], 0), 0xffff);
+    }
+
     /// Whether the packet was taken care of (lost or held back).
     pub fn disturb(dst: u32, p: &[u8]) -> bool {
         let (lose, delay) = (LOSE.load(Ordering::Relaxed), DELAY.load(Ordering::Relaxed));
@@ -516,7 +572,7 @@ pub mod tests {
         }
         let next = |x: u32| x.wrapping_mul(1_103_515_245).wrapping_add(12345);
         let r = RANDOM
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |x| Some(next(x)))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |x| Some(next(x)))
             .unwrap_or(0);
         let r = (r >> 8) % 1000;
         if r < lose {

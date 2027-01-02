@@ -201,8 +201,8 @@ pub fn recv_with_fds(fd: c_int, buf: &mut [u8], fds: &mut Vec<c_int>) -> io::Res
         let level = i32::from_ne_bytes(bytes[at + 8..at + 12].try_into().unwrap());
         let ty = i32::from_ne_bytes(bytes[at + 12..at + 16].try_into().unwrap());
         if level == SOL_SOCKET && ty == SCM_RIGHTS {
-            for c in bytes[at + 16..at + len].chunks_exact(4) {
-                fds.push(i32::from_ne_bytes(c.try_into().unwrap()));
+            for c in bytes[at + 16..at + len].as_chunks::<4>().0.iter() {
+                fds.push(i32::from_ne_bytes(*c));
             }
         }
         at += len.next_multiple_of(8);

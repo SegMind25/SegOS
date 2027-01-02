@@ -409,7 +409,7 @@ fn show_rows(fb: &Fb, y0: u32, y1: u32) {
             off += n;
         }
         if s.rgb {
-            for p in row.chunks_exact_mut(4) {
+            for p in row.as_chunks_mut::<4>().0.iter_mut() {
                 p.swap(0, 2);
             }
         }
@@ -1722,7 +1722,9 @@ impl DrmFile {
                     mm.copy_from(r64(b, 16), &mut clips)?;
                     let at = |c: &[u8], i| u16::from_le_bytes([c[i], c[i + 1]]) as u32;
                     rows = clips
-                        .chunks_exact(8)
+                        .as_chunks::<8>()
+                        .0
+                        .iter()
                         .fold((u32::MAX, 0), |r, c| (r.0.min(at(c, 2)), r.1.max(at(c, 6))));
                 }
                 if let Some((_, x)) = &*SCANOUT.lock()

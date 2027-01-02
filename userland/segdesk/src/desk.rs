@@ -1257,9 +1257,8 @@ pub mod tests {
         pub fn told(&mut self) -> Vec<(u32, u16, Vec<u32>)> {
             let out = std::mem::take(&mut self.d.clients.get_mut(&self.c).unwrap().out);
             let words = |b: Vec<u8>| {
-                let w = b.chunks_exact(4);
-                w.map(|w| u32::from_ne_bytes(w.try_into().unwrap()))
-                    .collect()
+                let w = b.as_chunks::<4>().0.iter();
+                w.map(|w| u32::from_ne_bytes(*w)).collect()
             };
             let (all, _) = crate::wire::messages(&out);
             all.into_iter().map(|(o, n, b)| (o, n, words(b))).collect()

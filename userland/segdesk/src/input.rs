@@ -271,7 +271,7 @@ impl Devices {
             }
         };
         let mut out = Vec::new();
-        for e in buf[..n - n % 24].chunks_exact(24) {
+        for e in buf[..n - n % 24].as_chunks::<24>().0.iter() {
             let long = |o: usize| i64::from_ne_bytes(e[o..o + 8].try_into().unwrap());
             let ms = long(0) * 1000 + long(8) / 1000;
             let ev = Event::new(

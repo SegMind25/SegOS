@@ -9,7 +9,7 @@ jobs:
     name: Format and Clippy
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Rust toolchain (from rust-toolchain.toml)
         run: rustup show
       - name: Format
@@ -24,6 +24,8 @@ jobs:
           cargo test -q -p seglinux-init -p segdesk
           cargo clippy -p segboot -p seglinux-boot --target x86_64-unknown-uefi -- -D warnings
           cargo clippy -p segkernel --target x86_64-unknown-none -- -D warnings
+          cargo clippy -p segkernel --features ktest --target x86_64-unknown-none -- -D warnings
+          cargo clippy -p segkernel --features gpu-model --target x86_64-unknown-none -- -D warnings
 
   # What each of them does is independent of the others: side by side.
   ubuntu:
@@ -50,7 +52,7 @@ jobs:
           - name: Secure Boot
             run: cargo xtask test-secure-boot --release
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       # musl-tools: the userland test programs are built for Linux with
       # musl-gcc, exactly as a Linux user would build them. (xtask also
       # fetches Ubuntu's busybox-static with apt-get download.)
@@ -68,14 +70,14 @@ jobs:
       # Mozilla's Firefox release, which xtask downloads into target/firefox
       # (firefox.rs pins the version).
       - name: Cache the Firefox download
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: target/firefox/*.tar.xz
           key: firefox-${{ hashFiles('xtask/src/firefox.rs') }}
       # Arch Linux's bootstrap, mirror and yay (arch.rs pins the
       # bootstrap; the mirror's packages are those of the day it was cached).
       - name: Cache the Arch Linux downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             target/cache/arch/*.tar.zst
@@ -84,7 +86,7 @@ jobs:
           key: arch-${{ hashFiles('xtask/src/arch.rs') }}
       # Artix Linux's packages for the disc, those of the day it was cached.
       - name: Cache the Artix Linux packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             target/cache/artix/repo
@@ -94,7 +96,7 @@ jobs:
         run: rustup show
       - name: ${{ matrix.name }}
         run: ${{ matrix.run }}
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         if: matrix.name == 'ISO'
         with:
           name: segos-iso
@@ -115,7 +117,7 @@ jobs:
       # The glibc layer and its Firefox demo are Ubuntu packages.
       SEGOS_NO_GLIBC: "1"
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install packages with pacman
         run: |
           # A mirror stalls at times. What has arrived is kept.
@@ -136,7 +138,7 @@ jobs:
           if [ -e $f ]; then echo 0 > $f; fi
       # Arch Linux's bootstrap and mirror, the same as the Ubuntu job.
       - name: Cache the Arch Linux downloads
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             target/cache/arch/*.tar.zst
@@ -145,7 +147,7 @@ jobs:
           key: arch-${{ hashFiles('xtask/src/arch.rs') }}
       # Artix Linux's packages for the disc, those of the day it was cached.
       - name: Cache the Artix Linux packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: |
             target/cache/artix/repo
@@ -165,7 +167,7 @@ jobs:
       version: ${{ steps.look.outputs.version }}
       new: ${{ steps.look.outputs.new }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - id: look
         env:
           GH_TOKEN: ${{ github.token }}

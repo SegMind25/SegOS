@@ -947,7 +947,9 @@ fn check_tone() -> Result<(), String> {
         return Err("audio.wav: no data chunk".into());
     };
     let samples: Vec<i16> = data[at + 8..]
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .map(|f| i16::from_le_bytes([f[0], f[1]]))
         .collect();
     // Sounds, with at least 10 ms of silence between them.
@@ -1016,7 +1018,7 @@ fn screen_colours() -> Result<(usize, usize, usize, f64), String> {
     let data = read(&file)?;
     let (w, h, px) = parse_ppm(&data)?;
     let mut counts = std::collections::HashMap::<[u8; 3], usize>::new();
-    for p in px.chunks_exact(3) {
+    for p in px.as_chunks::<3>().0 {
         *counts.entry([p[0], p[1], p[2]]).or_default() += 1;
     }
     let top = counts.values().copied().max().unwrap_or(0);
@@ -1652,6 +1654,11 @@ fn shell_session(img: &Path) -> Result<(), String> {
         steps.push((
             "/usr/share/segos-test/wintest.exe x 'y z'",
             "WINDOWS-3-true-7003000-true-[child a b]-7-x+y z",
+        ));
+        // It knows a console from a pipe and a file.
+        steps.push((
+            "W=/usr/share/segos-test/wintest.exe; printf TERMINAL-; $W terminal; $W terminal | cat; $W terminal > /tmp/term; cat /tmp/term; echo",
+            "TERMINAL-true-false-false-",
         ));
     }
     if rootfs.join("python3").exists() {

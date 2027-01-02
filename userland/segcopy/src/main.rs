@@ -131,8 +131,8 @@ fn run(args: &[String]) -> io::Result<()> {
         }
         while data.len() >= WORDS * 4 {
             let mut words = [0u32; WORDS];
-            for (w, b) in words.iter_mut().zip(data.chunks_exact(4)) {
-                *w = u32::from_ne_bytes(b.try_into().unwrap());
+            for (w, b) in words.iter_mut().zip(data.as_chunks::<4>().0.iter()) {
+                *w = u32::from_ne_bytes(*b);
             }
             data.drain(..WORDS * 4);
             match words[0] {

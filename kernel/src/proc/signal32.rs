@@ -57,7 +57,7 @@ fn context(f: &TrapFrame, u: &UserThread, mask: u64, fpu: u64) -> [u8; CONTEXT] 
         x86::read_cr2(),
     ];
     let mut b = [0u8; CONTEXT];
-    for (to, w) in b.chunks_exact_mut(4).zip(words) {
+    for (to, w) in b.as_chunks_mut::<4>().0.iter_mut().zip(words) {
         to.copy_from_slice(&(w as u32).to_le_bytes());
     }
     b

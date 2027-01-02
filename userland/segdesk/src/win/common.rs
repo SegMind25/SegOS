@@ -213,9 +213,10 @@ unsafe extern "win64" fn status(h: u64, id: u32, w: u64, l: i64) -> i64 {
         }),
         0x404 => {
             state(h, |s: &mut Status| {
-                s.parts.resize(w as usize, (-1, String::new()));
-                for k in 0..w as usize {
-                    s.parts[k].0 = *(l as *const i32).add(k);
+                // (Windows has 256 parts at most.)
+                s.parts.resize((w as usize).min(256), (-1, String::new()));
+                for (k, part) in s.parts.iter_mut().enumerate() {
+                    part.0 = *(l as *const i32).add(k);
                 }
             });
             redraw(h);
