@@ -37,6 +37,7 @@ SegOS is young. It is tested in virtual machines and has run on few real PCs.
 ```bash
 cargo xtask linux-iso     # target/segos-linux.iso (as root, or with sudo)
 cargo xtask test-linux    # that, and start it, install from it in QEMU
+cargo xtask bench --release   # how fast it is, and SegOS with its own kernel
 cargo xtask key FILE      # once: the secret key that updates are signed with
 SEGOS_UPDATE_KEY=FILE cargo xtask linux-update   # target/linux-update
 ```
