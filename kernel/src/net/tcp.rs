@@ -39,7 +39,6 @@ const OOO_MAX: usize = 1024;
 /// The initial window: ten segments.
 const INITIAL_SEGMENTS: u32 = 10;
 const CWND_MAX: u32 = 4 << 20;
-const OUR_MSS: u16 = 1460;
 const RTO_INITIAL: u64 = 400;
 const RTO_MIN: u64 = 200;
 const RTO_MAX: u64 = 30_000;
@@ -63,6 +62,15 @@ pub enum State {
 }
 
 pub type Endpoint = (Ip, u16);
+
+/// `n` bytes of `q` from `at` on.
+fn piece(q: &VecDeque<u8>, at: usize, n: usize) -> Vec<u8> {
+    let (a, b) = q.as_slices();
+    let mut v = Vec::with_capacity(n);
+    v.extend_from_slice(&a[at.min(a.len())..(at + n).min(a.len())]);
+    v.extend_from_slice(&b[at.saturating_sub(a.len())..(at + n).saturating_sub(a.len())]);
+    v
+}
 
 pub struct Conn {
     pub state: State,
@@ -244,10 +252,12 @@ impl Conn {
 
     /// What fits in a packet to the peer. (IPv6's header is 20 longer.)
     fn our_mss(&self) -> u16 {
-        match as_v4(self.remote.0) {
-            Some(_) => OUR_MSS,
-            None => ip6::path_mtu(self.remote.0) as u16 - 60,
-        }
+        let header = if as_v4(self.remote.0).is_some() {
+            40
+        } else {
+            60
+        };
+        (ip::mtu(self.remote.0) - header) as u16
     }
 
     /// Takes the terms from the peer's SYN.
@@ -386,7 +396,7 @@ impl Conn {
         let off = seq.wrapping_sub(self.snd_una) as usize;
         let end = (off + n).min(self.sndbuf.len());
         if off < end {
-            let data: Vec<u8> = self.sndbuf.range(off..end).copied().collect();
+            let data = piece(&self.sndbuf, off, end - off);
             self.emit(seq, ACK, &data);
         }
         self.rtx_next = seq.wrapping_add(n as u32);
@@ -570,7 +580,7 @@ impl Conn {
                 self.arm();
                 break;
             }
-            let data: Vec<u8> = self.sndbuf.range(sent..sent + n).copied().collect();
+            let data = piece(&self.sndbuf, sent, n);
             let seq = self.snd_nxt;
             self.emit(seq, ACK | PSH, &data);
             self.advance(n as u32);
@@ -837,9 +847,10 @@ pub fn recv(t: &Tcb, buf: &mut [u8], peek: bool, waitall: bool, nonblock: bool) 
             let mut c = t.c.lock();
             let n = c.rcvbuf.len().min(buf.len() - done);
             if n > 0 {
-                for (i, b) in c.rcvbuf.iter().take(n).enumerate() {
-                    buf[done + i] = *b;
-                }
+                let (a, b) = c.rcvbuf.as_slices();
+                let k = n.min(a.len());
+                buf[done..done + k].copy_from_slice(&a[..k]);
+                buf[done + k..done + n].copy_from_slice(&b[..n - k]);
                 if !peek {
                     c.rcvbuf.drain(..n);
                     // Tell the peer when the window opened up again.
@@ -1609,6 +1620,18 @@ pub mod tests {
 
     /// A clean network needs no retransmission.
     pub fn clean() {
+        // Pieces of a queue that goes round its end.
+        let mut q: VecDeque<u8> = (0..16).collect();
+        for _ in 0..11 {
+            let b = q.pop_front().unwrap();
+            q.push_back(b);
+        }
+        for at in 0..16 {
+            for n in 0..=16 - at {
+                let want: Vec<u8> = q.range(at..at + n).copied().collect();
+                assert_eq!(piece(&q, at, n), want);
+            }
+        }
         assert_eq!(transfer(V4, 5000), 0);
         assert_eq!(transfer(V6, 5000), 0);
     }
