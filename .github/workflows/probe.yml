@@ -1,0 +1,28 @@
+name: Probe
+on: push
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        v: [as-is, all-cpus, late-copy, rust-1.101, no-takeover]
+    steps:
+      - uses: actions/checkout@v5
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf musl-tools e2fsprogs xterm weston xkb-data fonts-dejavu-core gcc-mingw-w64-x86-64-win32
+      - run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          lscpu | grep "Model name"
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
+      - run: |
+          case ${{ matrix.v }} in
+          all-cpus) sed -i 's/cpu.index != me && cpu.user_table.load(Ordering::SeqCst) == pml4/cpu.index != me/' kernel/src/hal/tlb.rs ;;
+          late-copy) python3 late.py ;;
+          rust-1.101) sed -i 's/1\.97\.0/1.101.0/' rust-toolchain.toml ;;
+          no-takeover) sed -i 's/if frame::ref_count(old) == 1 {/if false {/' kernel/src/mm/vm.rs ;;
+          esac
+          git diff | cat
+          cargo xtask test 2>&1 | tee log || true
+          grep -a "PROBE\|PANIC" log

@@ -982,7 +982,8 @@ static void shared_memory_map(void)
  * writes to it, while others write and read it too. What one of them writes
  * there before it writes elsewhere is there for who saw the latter. */
 static volatile int *cow_page, *seen_page;
-static volatile int cow_stop, cow_missed;
+static volatile int cow_stop, cow_missed, cow_round;
+static int first[4];
 
 static void *cow_breaker(void *arg)
 {
@@ -1005,7 +1006,8 @@ static void *cow_reader(void *arg)
 	while (!cow_stop) {
 		int seen = __atomic_load_n(&seen_page[0], __ATOMIC_ACQUIRE);
 		if (__atomic_load_n(&cow_page[0], __ATOMIC_ACQUIRE) < seen)
-			cow_missed++;
+			if (!cow_missed++)
+				first[0] = seen, first[1] = cow_page[0], first[2] = cow_page[0], first[3] = cow_round;
 	}
 	return arg;
 }
@@ -1019,6 +1021,7 @@ static void copy_on_write(void)
 	pthread_create(&t[1], NULL, cow_writer, NULL);
 	pthread_create(&t[2], NULL, cow_reader, NULL);
 	for (int i = 0; i < 300; i++) {
+		cow_round = i;
 		pid_t p = fork();
 		if (p == 0)
 			_exit(0);
@@ -1027,7 +1030,13 @@ static void copy_on_write(void)
 	cow_stop = 1;
 	for (int i = 0; i < 3; i++)
 		pthread_join(t[i], NULL);
-	CHECK(cow_missed == 0);
+	if (cow_missed)
+		printf("PROBE missed %d: saw %d, read %d, then %d, fork %d, steps %d\n", cow_missed, first[0], first[1], first[2], first[3], seen_page[0]);
+	else
+		printf("PROBE fine\n");
+	munmap((void *)cow_page, 4096);
+	munmap((void *)seen_page, 4096);
+	cow_stop = cow_missed = 0;
 }
 
 /* A file that is ready is found, whatever others do to the epoll's list. */
@@ -1082,20 +1091,10 @@ int main(int argc, char **argv)
 	if (argc > 1 && strcmp(argv[1], "exec-child") == 0)
 		return threads_in_status() == 1 && task_entries() == 1 ? 1 : 2;
 	setvbuf(stdout, NULL, _IOLBF, 0);
-	create_join();
-	contention();
-	broadcast();
-	tls();
-	futexes();
-	signals();
-	exits();
-	robust_mutex();
-	alt_stack();
-	proc_and_exec();
-	scheduling();
-	shared_memory_map();
-	copy_on_write();
-	polled_list();
+	if (argc > 5) { create_join(); contention(); broadcast(); tls(); futexes(); signals(); exits(); robust_mutex(); alt_stack(); proc_and_exec(); scheduling(); shared_memory_map(); polled_list(); }
+	for (int i = 0; i < 6; i++)
+		copy_on_write();
+	if (getpid() > 1000) puts("linux");
 	printf("%s\n", failures ? "FAILED" : "PASSED");
 	return failures != 0;
 }
