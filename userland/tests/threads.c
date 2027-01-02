@@ -1099,6 +1099,7 @@ int main(int argc, char **argv)
 	PART(robust_mutex); PART(alt_stack); PART(proc_and_exec); PART(scheduling); PART(shared_memory_map);
 	for (int i = 0; i < 6; i++)
 		copy_on_write();
+	PART(polled_list);
 	if (getpid() > 1000) puts("linux");
 	printf("%s\n", failures ? "FAILED" : "PASSED");
 	return failures != 0;
