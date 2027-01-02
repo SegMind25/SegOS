@@ -28,6 +28,7 @@ of [Artix Linux](https://artixlinux.org).
   Dolphin can be chosen in *SegOS Settings*.
 - **Linux's drivers and programs**: `pacman`, Steam, Firefox, and
   `segos-get` for Artix and the AUR.
+- **`fastfetch`** in the terminal shows the computer beside SegOS's logo.
 - **One update** for all of it: `segos-update`, or the button.
 - **Other desktops** from SegOS Settings: COSMIC (written in Rust), Hyprland,
   niri, Xfce, LXQt, GNOME, Sway.
