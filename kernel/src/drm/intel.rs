@@ -525,7 +525,7 @@ impl DrmFile {
                 let mut list = vec![0u8; size];
                 mm.copy_from(value, &mut list)?;
                 // (Engines that take turns, as extensions, need several.)
-                if r64(&list, 0) != 0 || list[8..].chunks_exact(4).any(|e| e != [0; 4]) {
+                if r64(&list, 0) != 0 || list[8..].as_chunks::<4>().0.iter().any(|e| *e != [0; 4]) {
                     return Err(Errno::EINVAL);
                 }
                 c.chosen = true;
@@ -574,7 +574,7 @@ impl DrmFile {
         }
         let mut signals = Vec::new();
         let mut fences = |handles: Vec<u8>, points: Vec<u8>| -> KResult<()> {
-            for (i, f) in handles.chunks_exact(8).enumerate() {
+            for (i, f) in handles.as_chunks::<8>().0.iter().enumerate() {
                 let point = points.get(8 * i..8 * i + 8).map_or(0, |p| r64(p, 0));
                 let object = self.intel.objects.get(r32(f, 0))?;
                 if r32(f, 4) & WAIT != 0 && object.fence(point).is_none() {
@@ -705,7 +705,7 @@ fn read_objects(mm: &AddressSpace, at: u64, n: u32) -> KResult<Vec<Object>> {
         offset: r64(o, 24),
         flags: r64(o, 32),
     };
-    Ok(b.chunks_exact(LEN).map(object).collect())
+    Ok(b.as_chunks::<LEN>().0.iter().map(|o| object(o)).collect())
 }
 
 fn getparam(gpu: &Gpu, param: u32) -> Option<i32> {

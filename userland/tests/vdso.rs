@@ -81,7 +81,7 @@ fn main() {
     let auxv = std::fs::read("/proc/self/auxv").unwrap();
     let word = |b: &[u8]| u64::from_ne_bytes(b.try_into().unwrap());
     let base = auxv
-        .chunks_exact(16)
+        .as_chunks::<16>().0.iter()
         .find(|e| word(&e[..8]) == AT_SYSINFO_EHDR)
         .map(|e| word(&e[8..]))
         .unwrap();

@@ -296,8 +296,8 @@ pub fn sendmsg(ctx: &Ctx, fd: i32, msg: u64, flags: u32) -> KResult<u64> {
             }
             if level == SOL_SOCKET && ty == SCM_RIGHTS {
                 let files = ctx.process().files.lock();
-                for fdb in c[o + 16..o + clen].chunks_exact(4) {
-                    rights.push(files.get(i32::from_le_bytes(fdb.try_into().unwrap()))?);
+                for fdb in c[o + 16..o + clen].as_chunks::<4>().0.iter() {
+                    rights.push(files.get(i32::from_le_bytes(*fdb))?);
                 }
             }
             o += clen.next_multiple_of(8);

@@ -29,7 +29,7 @@ pub fn sha1(parts: &[&[u8]]) -> [u8; 20] {
     block[56..].copy_from_slice(&(len * 8).to_be_bytes());
     sha1_block(&mut h, &block);
     let mut out = [0; 20];
-    for (o, w) in out.chunks_exact_mut(4).zip(h) {
+    for (o, w) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
         o.copy_from_slice(&w.to_be_bytes());
     }
     out

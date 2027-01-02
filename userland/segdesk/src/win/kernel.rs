@@ -4,6 +4,7 @@ use super::pe;
 use super::sync::{self, FileObject, Object, State, Waitable, handle, lock};
 use super::*;
 use std::collections::{BTreeMap, VecDeque};
+use std::ffi::c_void;
 use std::fs::{File, Metadata};
 use std::io::{Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
@@ -17,11 +18,11 @@ pub const HEAP: u64 = 0x5e60_0000;
 
 unsafe extern "C" {
     fn calloc(n: usize, size: usize) -> *mut u8;
-    fn free(p: *mut u8);
-    fn realloc(p: *mut u8, n: usize) -> *mut u8;
+    fn free(p: *mut c_void);
+    fn realloc(p: *mut c_void, n: usize) -> *mut c_void;
     fn malloc_usable_size(p: *mut u8) -> usize;
     fn isatty(fd: i32) -> i32;
-    fn ioctl(fd: i32, req: u64, p: *mut std::ffi::c_void) -> i32;
+    fn ioctl(fd: i32, req: u64, p: *mut c_void) -> i32;
 }
 
 #[repr(C)]
@@ -828,7 +829,7 @@ pub unsafe fn heap(old: u64, n: usize, zero: bool) -> u64 {
         return calloc(1, n.max(1)) as u64;
     }
     let had = malloc_usable_size(old as _);
-    let p = realloc(old as _, n.max(1));
+    let p = realloc(old as _, n.max(1)).cast::<u8>();
     if !p.is_null() && zero && n > had {
         std::ptr::write_bytes(p.add(had), 0, n - had);
     }

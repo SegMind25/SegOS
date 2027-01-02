@@ -148,7 +148,9 @@ fn ppm(d: &[u8]) -> Option<Image> {
         return None;
     }
     let px = data[..n * 3]
-        .chunks_exact(3)
+        .as_chunks::<3>()
+        .0
+        .iter()
         .map(|c| pixel(c[0], c[1], c[2], 255))
         .collect();
     Some(Image {

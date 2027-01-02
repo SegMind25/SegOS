@@ -431,7 +431,9 @@ unsafe fn ini_text(file: *const u16) -> String {
     match b.as_slice() {
         [0xff, 0xfe, b @ ..] => {
             let w: Vec<u16> = b
-                .chunks_exact(2)
+                .as_chunks::<2>()
+                .0
+                .iter()
                 .map(|c| u16::from_le_bytes([c[0], c[1]]))
                 .collect();
             String::from_utf16_lossy(&w)

@@ -1445,8 +1445,8 @@ impl Server {
     /// A property's 32-bit values.
     pub fn prop32(&self, id: Xid, name: &str) -> Vec<u32> {
         let p = self.prop(id, name).filter(|p| p.format == 32);
-        let word = |b: &[u8]| u32::from_le_bytes(b.try_into().unwrap());
-        p.map(|p| p.data.chunks_exact(4).map(word).collect())
+        let word = |b: &[u8; 4]| u32::from_le_bytes(*b);
+        p.map(|p| p.data.as_chunks::<4>().0.iter().map(word).collect())
             .unwrap_or_default()
     }
 

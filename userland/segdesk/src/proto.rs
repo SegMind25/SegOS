@@ -1385,7 +1385,9 @@ pub fn copy_buffer(buf: &Buffer, s: &mut Surface, copier: &mut Copier) -> Rect {
         };
         let old = &mut s.pix[y * w..(y + 1) * w];
         let new = || {
-            row.chunks_exact(4)
+            row.as_chunks::<4>()
+                .0
+                .iter()
                 .map(|p| u32::from_ne_bytes([p[0], p[1], p[2], p[3]]))
         };
         let Some(first) = old.iter().zip(new()).position(|(a, b)| *a != b) else {

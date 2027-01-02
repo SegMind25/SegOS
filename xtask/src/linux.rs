@@ -831,7 +831,12 @@ fn sound(m: &mut Machine) -> Result<(), String> {
         120,
     )?;
     let heard = super::read(&root().join("target/audio.wav"))?;
-    let samples = heard.get(44..).unwrap_or_default().chunks_exact(2);
+    let samples = heard
+        .get(44..)
+        .unwrap_or_default()
+        .as_chunks::<2>()
+        .0
+        .iter();
     let loudest = samples.map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs());
     let loudest = loudest.max().unwrap_or(0);
     println!("xtask: the loudspeakers' loudest: {loudest}");
