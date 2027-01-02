@@ -382,7 +382,7 @@ impl Queue {
         }
         let cmd = attach_backing(id, runs.len() as u32);
         self.command_with(&cmd, runs.len() * 16, |at, page| {
-            for (i, e) in page.chunks_exact_mut(16).enumerate() {
+            for (i, e) in page.as_chunks_mut::<16>().0.iter_mut().enumerate() {
                 let (addr, len) = runs[at / 16 + i];
                 e.fill(0);
                 mem_entry(e, 0, addr, len);

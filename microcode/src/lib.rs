@@ -51,7 +51,7 @@ impl Cpu {
     /// None of a maker whose updates nobody publishes.
     pub fn new(vendor: [u32; 3], signature: u32) -> Option<Cpu> {
         let mut name = [0u8; 12];
-        for (to, r) in name.chunks_exact_mut(4).zip(vendor) {
+        for (to, r) in name.as_chunks_mut::<4>().0.iter_mut().zip(vendor) {
             to.copy_from_slice(&r.to_le_bytes());
         }
         let maker = match &name {
@@ -159,7 +159,9 @@ fn intel<'a>(
         let one = file.get(..total)?;
         let body = one.get(HEADER..HEADER.checked_add(data)?)?;
         let sum = |b: &[u8]| {
-            b.chunks_exact(4)
+            b.as_chunks::<4>()
+                .0
+                .iter()
                 .fold(0u32, |s, w| s.wrapping_add(u32_at(w, 0).unwrap_or(0)))
         };
         if version != 1 || total % 4 != 0 || sum(one) != 0 {
@@ -204,8 +206,10 @@ fn amd<'a>(mut file: &'a [u8], signature: u32, found: &mut impl FnMut(Update<'a>
         match kind {
             TABLE => {
                 number = body
-                    .chunks_exact(16)
-                    .find(|e| u32_at(e, 0) == Some(signature))
+                    .as_chunks::<16>()
+                    .0
+                    .iter()
+                    .find(|e| u32_at(&e[..], 0) == Some(signature))
                     .and_then(|e| u16_at(e, 12));
             }
             UPDATE => {
@@ -283,7 +287,9 @@ mod tests {
             put(&mut b, 48 + data + 24, f);
         }
         let sum = b
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .fold(0u32, |s, w| s.wrapping_add(u32_at(w, 0).unwrap()));
         put(&mut b, 16, sum.wrapping_neg());
         b

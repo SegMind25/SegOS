@@ -874,7 +874,7 @@ impl AddressSpace {
         self.each_page(addr, 4, true, false, |p, _, _| {
             let word = unsafe { AtomicU32::from_ptr(p.cast()) };
             let (Ok(v) | Err(v)) =
-                word.fetch_update(Ordering::SeqCst, Ordering::SeqCst, |v| Some(f(v)));
+                word.try_update(Ordering::SeqCst, Ordering::SeqCst, |v| Some(f(v)));
             old = v;
         })?;
         Ok(old)

@@ -157,7 +157,7 @@ pub fn input(f: &Arc<Iface>, m: &[u8]) -> bool {
             let prefix = mask.leading_ones() as u8;
             let router = option(opts, 3).and_then(ip4);
             let dns: Vec<u32> = option(opts, 6)
-                .map(|v| v.chunks_exact(4).filter_map(ip4).collect())
+                .map(|v| v.as_chunks::<4>().0.iter().filter_map(|a| ip4(a)).collect())
                 .unwrap_or_default();
             // Half the lease (a day, if the server does not say).
             let lease = option(opts, 51).and_then(ip4).unwrap_or(86400).max(60);

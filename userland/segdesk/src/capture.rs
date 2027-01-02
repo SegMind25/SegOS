@@ -264,7 +264,12 @@ impl Desk {
             .enumerate()
         {
             let at = b.offset + y * b.stride;
-            for (d, p) in to[at..at + bytes].chunks_exact_mut(4).zip(row) {
+            for (d, p) in to[at..at + bytes]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .zip(row)
+            {
                 d.copy_from_slice(&p.to_ne_bytes());
             }
         }

@@ -280,8 +280,8 @@ impl Target {
                 let at = (y - r.y) as usize * stride + (p.x - r.x) as usize * 4;
                 let from = data.get(at..at + p.w as usize * 4).unwrap_or(&[]);
                 let row = img.row(p.x, y, p.w);
-                for (d, s) in row.iter_mut().zip(from.chunks_exact(4)) {
-                    *d = u32::from_le_bytes(s.try_into().unwrap()) & keep;
+                for (d, s) in row.iter_mut().zip(from.as_chunks::<4>().0.iter()) {
+                    *d = u32::from_le_bytes(*s) & keep;
                 }
             }
         }
@@ -386,7 +386,7 @@ fn corner(gc: &Gc, a: (f64, f64), b: (f64, f64), c: (f64, f64), half: f64, out: 
     let unit = |p: (f64, f64), q: (f64, f64)| {
         let (x, y) = (q.0 - p.0, q.1 - p.1);
         let l = x.hypot(y);
-        (l > 0.0).then(|| (x / l, y / l))
+        (l > 0.0).then_some((x / l, y / l))
     };
     let (Some(u), Some(v)) = (unit(a, b), unit(b, c)) else {
         return;

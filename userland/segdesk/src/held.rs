@@ -299,7 +299,7 @@ impl Desk {
         let new = if best != 0 && both & best != 0 {
             best
         } else {
-            both & both.wrapping_neg()
+            both.isolate_lowest_one()
         };
         if new != d.action {
             d.action = new;

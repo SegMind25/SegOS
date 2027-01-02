@@ -26,7 +26,7 @@ jobs:
   release:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Check the version
         env:
           VERSION: ${{ inputs.version }}
@@ -41,7 +41,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
           sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0 || true
       - name: Cache the Firefox download
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: target/firefox/*.tar.xz
           key: firefox-${{ hashFiles('xtask/src/firefox.rs') }}

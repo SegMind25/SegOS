@@ -743,7 +743,11 @@ impl Image {
         if card.copier.borrow_mut().fetch(&mut slot, &from)
             && let Some(slot) = &*slot
         {
-            for (d, p) in self.px.iter_mut().zip(slot.map.bytes().chunks_exact(4)) {
+            for (d, p) in self
+                .px
+                .iter_mut()
+                .zip(slot.map.bytes().as_chunks::<4>().0.iter())
+            {
                 *d = u32::from_ne_bytes([p[0], p[1], p[2], p[3]]);
             }
             return;
@@ -752,7 +756,7 @@ impl Image {
         let rows = map.bytes()[card.offset as usize..].chunks(card.stride as usize);
         let w = self.w as usize;
         for (to, from) in self.px.chunks_exact_mut(w).zip(rows) {
-            for (d, p) in to.iter_mut().zip(from.chunks_exact(4)) {
+            for (d, p) in to.iter_mut().zip(from.as_chunks::<4>().0.iter()) {
                 *d = u32::from_ne_bytes([p[0], p[1], p[2], p[3]]);
             }
         }
@@ -766,7 +770,7 @@ impl Image {
         let mut map = card.map.borrow_mut();
         let rows = map.bytes_mut()[card.offset as usize..].chunks_mut(card.stride as usize);
         for (from, to) in self.px.chunks_exact(self.w as usize).zip(rows) {
-            for (d, p) in to.chunks_exact_mut(4).zip(from) {
+            for (d, p) in to.as_chunks_mut::<4>().0.iter_mut().zip(from) {
                 d.copy_from_slice(&p.to_ne_bytes());
             }
         }

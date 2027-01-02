@@ -1053,7 +1053,7 @@ fn parse(body: &[u8]) -> Option<(u16, u16, Seg<'_>)> {
                     (2, 2) => mss = Some(u16::from_be_bytes([v[0], v[1]])),
                     (3, 1) => scale = Some(v[0]),
                     (4, 0) => sack_ok = true,
-                    (5, _) => sacks.extend(v.chunks_exact(8).map(|b| {
+                    (5, _) => sacks.extend(v.as_chunks::<8>().0.iter().map(|b| {
                         let n = |i| u32::from_be_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]]);
                         (n(0), n(4))
                     })),
@@ -1479,8 +1479,10 @@ pub fn proc_tcp(v6: bool) -> alloc::string::String {
         let bytes = ip6::on_wire(a).to_be_bytes();
         let from = if v6 { 0 } else { 12 };
         bytes[from..]
-            .chunks_exact(4)
-            .map(|w| format!("{:08X}", u32::from_le_bytes(w.try_into().unwrap())))
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|w| format!("{:08X}", u32::from_le_bytes(*w)))
             .collect()
     };
     let st = |x: State| match x {

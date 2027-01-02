@@ -561,7 +561,12 @@ fn no_serial_port(iso: &Path) -> Result<(), String> {
         std::thread::sleep(Duration::from_secs(2));
         let played = std::fs::read(&recording).unwrap_or_default();
         let side = |n: usize| -> Vec<i16> {
-            let frames = played.get(44..).unwrap_or_default().chunks_exact(4);
+            let frames = played
+                .get(44..)
+                .unwrap_or_default()
+                .as_chunks::<4>()
+                .0
+                .iter();
             frames
                 .map(|f| i16::from_le_bytes([f[2 * n], f[2 * n + 1]]))
                 .skip_while(|x| x.unsigned_abs() < 300)

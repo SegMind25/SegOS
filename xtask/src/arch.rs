@@ -32,14 +32,14 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-pub const BOOTSTRAP: &str = "2026.12.01";
-const BOOTSTRAP_SHA256: &str = "9aae9261f3cbbbec396f73ca0173834f0f451e33679ad753f1a80a0dec7eeb0c";
+pub const BOOTSTRAP: &str = "2027.01.01";
+const BOOTSTRAP_SHA256: &str = "6f1a49a4032e737ef5b48e7b111a12046d5599f8069844b8caf4cbf573985297";
 const DEFAULT_MIRROR: &str = "https://geo.mirror.pkgbuild.com";
 /// Asked for what that does not give.
 const SECOND_MIRROR: &str = "https://mirrors.dotsrc.org/archlinux";
 /// What the session installs with pacman.
 const INSTALL: &[&str] = &["base-devel", "git"];
-pub const YAY_VERSION: &str = "13.1.0";
+pub const YAY_VERSION: &str = "13.1.1";
 /// The Go toolchain yay's go.mod asks for (fetched by `go` if older).
 const GO_TOOLCHAIN: &str = "go1.26.0";
 /// Where the chroot is mounted in the guest.

@@ -349,19 +349,20 @@ pub fn iso() -> Result<PathBuf, String> {
     let work = work();
     std::fs::create_dir_all(&work).map_err(|e| e.to_string())?;
     let our = package()?;
-    let packages = artix::packages()?;
-    let mut packages = packages;
-    // It makes the initramfs: none of Artix's makers of one is needed.
-    let mut ours = Desc::new();
-    ours.insert("PROVIDES".into(), PROVIDES.map(String::from).into());
-    for p in PROVIDES {
-        packages.remove(p);
-    }
-    packages.insert(OURS.into(), ("", ours));
-    let all = [PACKAGES, NEEDS, PLASMA, artix::BASE, &[OURS]].concat();
-    let mut files = artix::with_dependencies(&packages, &all)?;
-    files.remove(OURS);
-    artix::download(&files)?;
+    let packages = artix::with_lists(|mut packages| {
+        // It makes the initramfs: none of Artix's makers of one is needed.
+        let mut ours = Desc::new();
+        ours.insert("PROVIDES".into(), PROVIDES.map(String::from).into());
+        for p in PROVIDES {
+            packages.remove(p);
+        }
+        packages.insert(OURS.into(), ("", ours));
+        let all = [PACKAGES, NEEDS, PLASMA, artix::BASE, &[OURS]].concat();
+        let mut files = artix::with_dependencies(&packages, &all)?;
+        files.remove(OURS);
+        artix::download(&files)?;
+        Ok(packages)
+    })?;
     let tools = artix::with_dependencies(&packages, &[artix::BASE, &["squashfs-tools"]].concat())?;
     let system = work.join("system");
     artix::unpack(&tools, &system)?;
@@ -580,6 +581,17 @@ pub fn test(iso: &Path) -> Result<(), String> {
         "CHECK-4",
         240,
     )?;
+    // CVE-2026-136270: with an older glibc any program can become root. The
+    // mended one has its loader take this variable away from such programs.
+    let mended = m.run(
+        "echo GLIBC-$(grep -c OUTPUT_CHARSET /usr/lib/ld-linux-x86-64.so.2)-$(\
+         pacman -Q glibc | tr ' ' =) E\"ND\"",
+        " END",
+        30,
+    )?;
+    if mended.contains("GLIBC-0") {
+        println!("::warning::Artix's glibc still has CVE-2026-136270: do not release this disc");
+    }
     // Title bars that programs draw have all their buttons, and what Hyprland
     // and niri start with is here.
     m.run(
@@ -831,7 +843,12 @@ fn sound(m: &mut Machine) -> Result<(), String> {
         120,
     )?;
     let heard = super::read(&root().join("target/audio.wav"))?;
-    let samples = heard.get(44..).unwrap_or_default().chunks_exact(2);
+    let samples = heard
+        .get(44..)
+        .unwrap_or_default()
+        .as_chunks::<2>()
+        .0
+        .iter();
     let loudest = samples.map(|s| i16::from_le_bytes([s[0], s[1]]).unsigned_abs());
     let loudest = loudest.max().unwrap_or(0);
     println!("xtask: the loudspeakers' loudest: {loudest}");

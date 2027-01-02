@@ -30,7 +30,7 @@ jobs:
     name: SegOS Linux
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@v7
       - name: Install QEMU, OVMF and musl
         run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 ovmf musl-tools zstd mesa-utils
       - name: Allow KVM (faster QEMU)
@@ -40,7 +40,7 @@ jobs:
           sudo udevadm trigger --name-match=kvm
       # A new version gets the packages of its day.
       - name: Cache the Artix Linux packages
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: target/cache/artix/repo
           key: linux-${{ hashFiles('xtask/src/linux.rs', 'linux/VERSION') }}
@@ -58,7 +58,7 @@ jobs:
           fi
           cargo xtask test-linux
           if [ -n "$KEY" ]; then cargo xtask linux-update; fi
-      - uses: actions/upload-artifact@v5
+      - uses: actions/upload-artifact@v7
         with:
           name: segos-linux-iso
           path: target/segos-linux.iso

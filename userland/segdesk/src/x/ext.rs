@@ -1342,7 +1342,12 @@ impl Server {
                 p.push((r.fixed(), r.fixed()));
             }
             corners = match op {
-                11 => p.chunks_exact(3).map(|c| [c[0], c[1], c[2]]).collect(),
+                11 => p
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|c| [c[0], c[1], c[2]])
+                    .collect(),
                 12 => p.windows(3).map(|c| [c[0], c[1], c[2]]).collect(),
                 _ => p.windows(2).skip(1).map(|c| [p[0], c[0], c[1]]).collect(),
             };

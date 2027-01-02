@@ -330,7 +330,7 @@ fn read(s: &Source) -> Option<Vec<u8>> {
 /// Whether two pictures are the same. (The fourth byte is not a colour
 /// where there is no alpha.)
 fn same(a: &[u8], b: &[u8]) -> bool {
-    let mut all = a.chunks_exact(4).zip(b.chunks_exact(4));
+    let mut all = a.as_chunks::<4>().0.iter().zip(b.as_chunks::<4>().0.iter());
     a.len() == b.len() && all.all(|(a, b)| a[..3] == b[..3])
 }
 
