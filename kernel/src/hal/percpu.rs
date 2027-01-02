@@ -8,7 +8,7 @@ use alloc::boxed::Box;
 use alloc::sync::Arc;
 use alloc::vec::Vec;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 #[repr(C)]
 pub struct PerCpu {
@@ -39,6 +39,11 @@ pub struct PerCpu {
     pub(super) user_table: AtomicU64,
     pub(super) tlb_asked: AtomicU64,
     pub(super) tlb_done: AtomicU64,
+    /// An interrupt is being handled.
+    pub(super) in_interrupt: AtomicBool,
+    /// This CPU left a task in the queue for itself and called no other: 1
+    /// in this system call, 2 in an earlier one.
+    pub(crate) owed: AtomicU32,
     /// When the next tick is due, and when the timer was set to go off
     /// (boot clock; see `apic::arm`).
     pub(super) next_tick: AtomicU64,
@@ -64,33 +69,41 @@ pub fn set_idling(index: u32, on: bool) {
     }
 }
 
+/// Notes that an interrupt is handled here, or no longer. (Interrupts are
+/// off while it is.)
+pub fn set_in_interrupt(on: bool) {
+    this_cpu().in_interrupt.store(on, Ordering::Relaxed);
+}
+
 /// Wakes one sleeping CPU, if there is one: `first`, whose caches may
-/// still have what the task needs, or else any. Call with work queued.
-pub fn wake_idle(first: u32) {
+/// still have what the task needs, or else any. Call with `queued` tasks
+/// in the queue. (The one this CPU's own interrupt came to looks after it
+/// anyway, and needs no call.)
+pub fn wake_idle(first: u32, queued: usize) {
     // (Suspended, the others sleep on.)
     let first = if crate::power::asleep() { 0 } else { first };
-    loop {
-        let all = IDLING.load(Ordering::SeqCst);
-        if all == 0 {
+    x86::without_interrupts(|| {
+        let me = 1u64.checked_shl(this_cpu().index).unwrap_or(0);
+        if queued <= 1 && IDLING.load(Ordering::SeqCst) & me != 0 {
             return;
         }
-        let bit = match 1u64.checked_shl(first) {
-            Some(b) if all & b != 0 => b,
-            _ => 1 << all.trailing_zeros(),
-        };
-        // Another may have called it meanwhile, for other work.
-        if IDLING.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
-            let index = bit.trailing_zeros();
-            x86::without_interrupts(|| {
-                // (This CPU itself looks for work after its interrupt.)
-                if this_cpu().index != index {
-                    let id = LAPIC_IDS[index as usize].load(Ordering::Relaxed);
-                    super::apic::send_ipi(id, super::apic::WAKE_VECTOR);
-                }
-            });
-            return;
+        loop {
+            let all = IDLING.load(Ordering::SeqCst) & !me;
+            if all == 0 {
+                return;
+            }
+            let bit = match 1u64.checked_shl(first) {
+                Some(b) if all & b != 0 => b,
+                _ => 1 << all.trailing_zeros(),
+            };
+            // Another may have called it meanwhile, for other work.
+            if IDLING.fetch_and(!bit, Ordering::SeqCst) & bit != 0 {
+                let id = LAPIC_IDS[bit.trailing_zeros() as usize].load(Ordering::Relaxed);
+                super::apic::send_ipi(id, super::apic::WAKE_VECTOR);
+                return;
+            }
         }
-    }
+    });
 }
 
 static CPUS: crate::sync::SpinLock<Vec<&'static PerCpu>> = crate::sync::SpinLock::new(Vec::new());
@@ -119,6 +132,8 @@ pub fn init(index: u32, lapic_id: u32, tss: *mut TaskStateSegment) {
         user_table: AtomicU64::new(0),
         tlb_asked: AtomicU64::new(0),
         tlb_done: AtomicU64::new(0),
+        in_interrupt: AtomicBool::new(false),
+        owed: AtomicU32::new(0),
         next_tick: AtomicU64::new(u64::MAX),
         armed: AtomicU64::new(u64::MAX),
     }));
@@ -135,6 +150,10 @@ pub fn init(index: u32, lapic_id: u32, tss: *mut TaskStateSegment) {
 }
 
 impl PerCpu {
+    pub fn in_interrupt(&self) -> bool {
+        self.in_interrupt.load(Ordering::Relaxed)
+    }
+
     /// Whether it runs nothing. For this CPU itself, interrupts off.
     pub(super) fn is_idle(&self) -> bool {
         let now = unsafe { (*self.current.get()).as_ref() };

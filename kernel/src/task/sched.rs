@@ -48,6 +48,13 @@ static LOOKING: AtomicUsize = AtomicUsize::new(0);
 const LOOK_NS: u64 = 50_000;
 const SHORT_NS: u64 = 200_000;
 
+/// A thread that goes to sleep this soon after it woke another, so many
+/// times in a row, will do so again. Once it did not, it must show it so
+/// many times more.
+const SOON_NS: u64 = 20_000;
+const SURE: i32 = 4;
+const DOUBT: i32 = -64;
+
 const SCHED_FIFO: u64 = 1;
 const SCHED_RR: u64 = 2;
 const SCHED_IDLE: u64 = 5;
@@ -292,7 +299,9 @@ pub fn try_current() -> Option<Arc<Task>> {
 }
 
 /// Puts a blocked or new task on the run queue, and wakes a CPU for it if
-/// one sleeps, unless enough of them look out for work.
+/// one sleeps, unless enough of them look out for work, or the thread that
+/// woke it always sleeps right afterwards: then this CPU is free for it
+/// sooner than any other.
 pub(crate) fn make_ready(task: Arc<Task>) {
     let last = task.last_cpu.load(Ordering::Relaxed);
     let queued = {
@@ -300,8 +309,67 @@ pub(crate) fn make_ready(task: Arc<Task>) {
         q.push(task);
         q.len()
     };
-    if LOOKING.load(Ordering::SeqCst) < queued {
-        percpu::wake_idle(last);
+    if LOOKING.load(Ordering::SeqCst) < queued && !hand_over(queued) {
+        percpu::wake_idle(last, queued);
+    }
+}
+
+/// Whether the thread that runs here is about to leave this CPU to the one
+/// task in the queue. If it does not, `schedule`, or `settle` after its next
+/// system call, calls another CPU.
+fn hand_over(queued: usize) -> bool {
+    x86::without_interrupts(|| {
+        let cpu = this_cpu();
+        let Some(me) = (unsafe { (*cpu.current.get()).as_ref() }) else {
+            return false;
+        };
+        if cpu.in_interrupt() || me.user().is_none() {
+            return false;
+        }
+        if me.woke_at.load(Ordering::Relaxed) == 0 {
+            me.woke_at.store(crate::time::boot_ns(), Ordering::Relaxed);
+        }
+        let sure = queued <= 1 && me.hands_over.load(Ordering::Relaxed) >= SURE;
+        if sure {
+            cpu.owed.store(1, Ordering::Relaxed);
+        }
+        sure
+    })
+}
+
+/// Learns from what `me`, which woke another, does now.
+fn learn(me: &Task, sleeps: bool, owed: bool) {
+    let woke = me.woke_at.swap(0, Ordering::Relaxed);
+    if woke == 0 {
+        return;
+    }
+    let sure = me.hands_over.load(Ordering::Relaxed);
+    let soon = sleeps && crate::time::boot_ns() - woke < SOON_NS;
+    let sure = match soon {
+        true => (sure + 1).min(SURE),
+        false if owed => DOUBT,
+        false => sure.min(0),
+    };
+    me.hands_over.store(sure, Ordering::Relaxed);
+}
+
+/// The end of a system call, interrupts off: a task left to this CPU in an
+/// earlier one has waited long enough.
+pub fn settle() {
+    let cpu = this_cpu();
+    match cpu.owed.load(Ordering::Relaxed) {
+        0 => {}
+        1 => cpu.owed.store(2, Ordering::Relaxed),
+        _ => {
+            cpu.owed.store(0, Ordering::Relaxed);
+            if let Some(me) = unsafe { (*cpu.current.get()).as_ref() } {
+                learn(me, false, true);
+            }
+            let queued = QUEUED.load(Ordering::Relaxed);
+            if queued > 0 {
+                percpu::wake_idle(cpu.index, queued);
+            }
+        }
     }
 }
 
@@ -335,6 +403,8 @@ pub fn schedule() {
         u.end_slice(now);
     }
 
+    let owed = cpu.owed.swap(0, Ordering::Relaxed) != 0;
+    learn(cur, cur.state() == State::Blocked, owed);
     let next = {
         let mut q = RUN_QUEUE.lock();
         if !cur_is_idle && cur.cas_state(State::Running, State::Ready) {
@@ -348,6 +418,10 @@ pub fn schedule() {
             None => idle.clone(),
         }
     };
+    let queued = QUEUED.load(Ordering::Relaxed);
+    if owed && queued > 0 {
+        percpu::wake_idle(cpu.index, queued);
+    }
 
     if Arc::ptr_eq(&next, cur) {
         if !cur_is_idle {
