@@ -154,6 +154,8 @@ const PLASMA: &[&str] = &[
     "dolphin",
     "kio-admin",
     "7zip",
+    // (With our logo: linux/rootfs/etc/xdg/fastfetch.)
+    "fastfetch",
     "ffmpegthumbs",
 ];
 
@@ -579,6 +581,13 @@ pub fn test(iso: &Path) -> Result<(), String> {
          echo CHECK-$(grep -cE 'OK .*(ntsync|All that should|package needs|file is missing)' /tmp/check)",
         "CHECK-4",
         240,
+    )?;
+    // What the system is, beside its own logo.
+    m.run(
+        "fastfetch --pipe false > /tmp/ff; echo LOGO-$(grep -c '38;2;255;122;61.*▄▄▄▄▄▄▄▄▄▄' /tmp/ff)-$(\
+         grep -ac 'SegOS Linux' /tmp/ff)",
+        "LOGO-3-1",
+        60,
     )?;
     // Title bars that programs draw have all their buttons, and what Hyprland
     // and niri start with is here.

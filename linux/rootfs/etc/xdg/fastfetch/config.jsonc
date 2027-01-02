@@ -1,0 +1,36 @@
+// What `fastfetch` shows on SegOS. Your own goes before this one:
+// `fastfetch --gen-config` makes ~/.config/fastfetch/config.jsonc.
+{
+    "$schema": "https://github.com/fastfetch-cli/fastfetch/raw/master/doc/json_schema.json",
+    "logo": {
+        "type": "file",
+        "source": "/usr/share/segos/logo.txt",
+        "color": { "1": "38;2;255;122;61", "2": "38;2;96;66;50" },
+        "padding": { "top": 1, "left": 1, "right": 3 }
+    },
+    "display": { "color": { "keys": "38;2;255;122;61", "title": "38;2;255;122;61" } },
+    "modules": [
+        "title",
+        "separator",
+        "os",
+        { "type": "command", "key": "SegOS", "text": "pacman -Q segos-linux 2>/dev/null | sed 's/^[^ ]* //; s/-[0-9]*$//'" },
+        "host",
+        "kernel",
+        "uptime",
+        "packages",
+        "shell",
+        "display",
+        "de",
+        "wm",
+        "terminal",
+        "cpu",
+        "gpu",
+        "memory",
+        "swap",
+        "disk",
+        "battery",
+        "locale",
+        "break",
+        "colors"
+    ]
+}
