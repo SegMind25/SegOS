@@ -64,7 +64,7 @@ fn compile(c: &Path, out: &Path) -> Result<(), String> {
 
 /// Builds one Rust test with rustc, statically linked against musl: an
 /// ordinary Linux binary, as a Linux user's `rustc` would build it.
-fn compile_rust(rs: &Path, out: &Path) -> Result<(), String> {
+pub fn compile_rust(rs: &Path, out: &Path) -> Result<(), String> {
     let rustc = std::env::var("RUSTC").unwrap_or_else(|_| "rustc".into());
     // The tests of 32-bit programs say so in their name.
     let small = rs

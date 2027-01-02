@@ -8,6 +8,7 @@
 
 mod arch;
 mod artix;
+mod bench;
 mod cpio;
 mod desktop;
 mod fat;
@@ -48,6 +49,8 @@ commands:
   test      check the userland tests on this Linux machine, boot the kernel
             test suite in QEMU, then boot SegOS and type commands into its
             shell over the serial port; fail if anything fails
+  bench [kernel|linux]  start both systems in QEMU, or one, and measure them
+            (target/bench.txt; with --release)
   release   build the disc, and next to it in target/release-files what
             installed systems update from (needs SEGOS_UPDATE_KEY)
   key FILE  make the secret key that signs updates
@@ -165,7 +168,11 @@ fn main() -> ExitCode {
             }
         };
     }
-    let result = parse_opts(&args[1..]).and_then(|opts| match cmd.as_str() {
+    // (`bench` may have the system's name after it.)
+    let which = args
+        .get(1)
+        .filter(|a| cmd == "bench" && !a.starts_with('-'));
+    let result = parse_opts(&args[1 + which.is_some() as usize..]).and_then(|opts| match cmd.as_str() {
         "build" => build_all(&opts, Kernel::Normal).map(|_| ()),
         "image" => image(&opts, Kernel::Normal).map(|img| println!("{}", img.display())),
         "iso" => iso(&opts).map(|iso| println!("{}", iso.display())),
@@ -176,6 +183,7 @@ fn main() -> ExitCode {
             release::use_key(&key);
             iso(&opts).and_then(|iso| install::test(&iso, &opts))
         }),
+        "bench" => bench::run(&opts, which.map(String::as_str)),
         "test-secure-boot" => secureboot::test(&opts),
         "release" => release(&opts).map(|dir| println!("{}", dir.display())),
         "run" => image(&opts, Kernel::Normal).and_then(|img| run(&img, &opts)),

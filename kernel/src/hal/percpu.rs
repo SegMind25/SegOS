@@ -24,6 +24,8 @@ pub struct PerCpu {
     pub index: u32,
     pub lapic_id: u32,
     pub ticks: AtomicU64,
+    /// Interrupts of every kind, for /proc/stat.
+    pub interrupts: AtomicU64,
     /// Time spent running programs and kernel threads, for /proc/stat.
     pub user_ns: AtomicU64,
     pub kernel_ns: AtomicU64,
@@ -58,6 +60,7 @@ pub fn init(index: u32, lapic_id: u32, tss: *mut TaskStateSegment) {
         index,
         lapic_id,
         ticks: AtomicU64::new(0),
+        interrupts: AtomicU64::new(0),
         user_ns: AtomicU64::new(0),
         kernel_ns: AtomicU64::new(0),
         slice_ns: AtomicU64::new(0),
