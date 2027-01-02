@@ -1416,6 +1416,27 @@ api! { more;
         (*io, *io.add(1)) = (0, n as u64);
         if ok != 0 { 0 } else { 0xc000_0008 }
     }
+    fn NtQueryVolumeInformationFile(h: u64, io: *mut u64, p: *mut u32, n: u32, kind: u32) -> u32 {
+        // FileFsDeviceInformation: what kind of device, and its qualities.
+        // (Programs tell a console by it.)
+        if kind != 4 {
+            return 0xc000_0003;
+        }
+        if n < 8 {
+            return 0xc000_0004;
+        }
+        let mut mode = 0;
+        *p = match GetFileType(h) {
+            _ if GetConsoleMode(h, &mut mode) != 0 => 0x50,
+            1 => 0x07, // a disk
+            2 => 0x15, // such as NUL
+            3 => 0x11, // a pipe
+            _ => return 0xc000_0008,
+        };
+        *p.add(1) = 0;
+        (*io, *io.add(1)) = (0, 8);
+        0
+    }
     fn NtOpenFile(to: *mut u64, access: u32, what: *const u64, io: *mut u64, share: u32, how: u32) -> u32 {
         NtCreateFile(to, access, what, io, 0, 0, share, 1, how, 0, 0)
     }

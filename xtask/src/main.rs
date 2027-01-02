@@ -1655,6 +1655,11 @@ fn shell_session(img: &Path) -> Result<(), String> {
             "/usr/share/segos-test/wintest.exe x 'y z'",
             "WINDOWS-3-true-7003000-true-[child a b]-7-x+y z",
         ));
+        // It knows a console from a pipe and a file.
+        steps.push((
+            "W=/usr/share/segos-test/wintest.exe; printf TERMINAL-; $W terminal; $W terminal | cat; $W terminal > /tmp/term; cat /tmp/term; echo",
+            "TERMINAL-true-false-false-",
+        ));
     }
     if rootfs.join("python3").exists() {
         // A user's pseudo-terminals are the user's (one opens as they do).

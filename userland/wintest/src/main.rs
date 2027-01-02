@@ -1,7 +1,8 @@
 //! A Windows program: built for Windows and run on SegOS by the tests,
 //! through segwin. Without arguments it tries files, threads and the like
 //! and prints what came out; `window FILE` opens a green window, and
-//! writes what is typed there up to a full stop to FILE.
+//! writes what is typed there up to a full stop to FILE; `terminal` says
+//! whether it prints to one.
 
 #![cfg_attr(windows, allow(unsafe_op_in_unsafe_fn))]
 
@@ -14,6 +15,10 @@ fn main() {
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
+        Some("terminal") => {
+            use std::io::IsTerminal;
+            print!("{}-", std::io::stdout().is_terminal());
+        }
         Some("window") => window::open(&args[2]),
         Some("child") => {
             println!("child {}", args[2]);
