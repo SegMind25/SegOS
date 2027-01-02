@@ -244,6 +244,21 @@ pub fn user_entry(pml4: u64, virt: u64) -> Option<u64> {
     (*e & flags::PRESENT != 0).then_some(*e)
 }
 
+/// Whether the page is there, as it looks without the address space's lock:
+/// a hint. (The tables themselves stay until the address space goes.)
+pub fn seems_present(pml4: u64, virt: u64) -> bool {
+    let mut table_phys = pml4;
+    for level in (0..4).rev() {
+        let t = phys_to_virt(table_phys).cast::<u64>();
+        let e = unsafe { t.add(index(virt, level)).read_volatile() };
+        if e & flags::PRESENT == 0 {
+            return false;
+        }
+        table_phys = e & ADDR_MASK;
+    }
+    true
+}
+
 pub fn entry_phys(entry: u64) -> u64 {
     entry & ADDR_MASK
 }

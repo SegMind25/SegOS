@@ -292,14 +292,17 @@ fn up(cg: &Arc<Cgroup>) -> impl Iterator<Item = Arc<Cgroup>> {
 /// what it used, and holds it here while its cgroup is over a limit or
 /// frozen. A fatal signal lets it go.
 pub fn on_return_to_user() {
-    let task = crate::task::current();
-    let Some(u) = task.user() else { return };
+    crate::task::sched::with_current(|t| t.user().map(charge));
+}
+
+fn charge(u: &crate::proc::UserThread) {
     let ran = u.cpu_ns.load(Ordering::Relaxed);
-    let charged = u.cgroup_cpu_ns.swap(ran, Ordering::Relaxed);
+    let charged = u.cgroup_cpu_ns.load(Ordering::Relaxed);
     let pages = u.try_mm().map_or(0, |mm| mm.take_new_pages());
     if ran == charged && pages == 0 {
         return;
     }
+    let charged = u.cgroup_cpu_ns.swap(ran, Ordering::Relaxed);
     let cg = of(&u.process);
     if cg.is_root() {
         cg.cpu_ns

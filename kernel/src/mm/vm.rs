@@ -672,7 +672,8 @@ impl AddressSpace {
 
     /// Maps the page holding `addr` if a region allows the access. Returns
     /// the page's frame. `force` ignores the protection (for the kernel
-    /// filling in a read-only executable segment).
+    /// filling in a read-only executable segment). A new empty page is made
+    /// of `spare` if there is one.
     fn fault_in(
         &self,
         r: &Regions,
@@ -680,6 +681,7 @@ impl AddressSpace {
         write: bool,
         exec: bool,
         force: bool,
+        spare: &mut Option<u64>,
     ) -> KResult<u64> {
         let pml4 = self.pml4;
         let page = page_down(addr);
@@ -712,18 +714,9 @@ impl AddressSpace {
                     }
                     return Ok(cached);
                 }
-                let Some(phys) = frame::alloc_zeroed() else {
-                    frame::free(cached);
-                    return Err(Errno::ENOMEM);
-                };
-                unsafe {
-                    core::ptr::copy_nonoverlapping(
-                        phys_to_virt(cached),
-                        phys_to_virt(phys),
-                        PAGE_SIZE as usize,
-                    )
-                };
+                let copy = frame::alloc_copy(cached);
                 frame::free(cached);
+                let phys = copy.ok_or(Errno::ENOMEM)?;
                 if paging::map_user(pml4, page, phys, vma.page_flags()).is_err() {
                     frame::free(phys);
                     return Err(Errno::ENOMEM);
@@ -731,7 +724,10 @@ impl AddressSpace {
                 return Ok(phys);
             }
         }
-        let phys = frame::alloc_zeroed().ok_or(Errno::ENOMEM)?;
+        let phys = spare
+            .take()
+            .or_else(frame::alloc_zeroed)
+            .ok_or(Errno::ENOMEM)?;
         if paging::map_user(pml4, page, phys, vma.page_flags()).is_err() {
             frame::free(phys);
             return Err(Errno::ENOMEM);
@@ -749,11 +745,8 @@ impl AddressSpace {
             paging::set_user_entry(pml4, page, old | page_flags | flags::PRESENT);
             return Ok(old);
         }
-        let new = frame::alloc_zeroed().ok_or(Errno::ENOMEM)?;
+        let new = frame::alloc_copy(old).ok_or(Errno::ENOMEM)?;
         self.new_pages.fetch_add(1, Ordering::Relaxed);
-        unsafe {
-            core::ptr::copy_nonoverlapping(phys_to_virt(old), phys_to_virt(new), PAGE_SIZE as usize)
-        };
         // First every CPU forgets the old page, and only then is there a new
         // one: or a thread could write to that while another still reads the
         // old one, and misses what was written before something it does see.
@@ -803,6 +796,21 @@ impl AddressSpace {
         if addr >= USER_END {
             return false;
         }
+        // Most writes to a page not there yet want an empty one. It is
+        // cleared before the lock is taken, so that threads that do so at
+        // once need not wait for each other's.
+        let mut spare = None;
+        if write && !paging::seems_present(self.pml4, page_down(addr)) {
+            spare = frame::alloc_zeroed();
+        }
+        let done = self.resolve(addr, write, exec, &mut spare);
+        if let Some(phys) = spare {
+            frame::free(phys);
+        }
+        done
+    }
+
+    fn resolve(&self, addr: u64, write: bool, exec: bool, spare: &mut Option<u64>) -> bool {
         let r = self.inner.lock();
         let Some(vma) = r.find(addr) else {
             return false;
@@ -819,7 +827,7 @@ impl AddressSpace {
             paging::protect_user(self.pml4, page_down(addr), vma.page_flags());
             return true;
         }
-        self.fault_in(&r, addr, write, exec, false).is_ok()
+        self.fault_in(&r, addr, write, exec, false, spare).is_ok()
     }
 
     /// Walks `[addr, addr + len)` page by page, giving `f` each piece's
@@ -844,7 +852,7 @@ impl AddressSpace {
         while done < len {
             let a = addr + done as u64;
             let in_page = (PAGE_SIZE - a % PAGE_SIZE).min((len - done) as u64) as usize;
-            let phys = self.fault_in(&r, a, write, false, force)?;
+            let phys = self.fault_in(&r, a, write, false, force, &mut None)?;
             f(
                 unsafe { phys_to_virt(phys).add((a % PAGE_SIZE) as usize) },
                 done,

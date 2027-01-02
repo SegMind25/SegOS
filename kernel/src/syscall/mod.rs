@@ -75,8 +75,7 @@ pub fn from_32bit(frame: &mut TrapFrame) {
 fn enter(frame: &mut TrapFrame, small: bool) {
     x86::enable_interrupts();
     let mut nr = frame.rax;
-    let traced = {
-        let task = crate::task::current();
+    let traced = crate::task::sched::with_current(|task| {
         let u = task.user().unwrap();
         u.orig_rax.store(nr, Ordering::Relaxed);
         let traced = crate::proc::ptrace::syscall_traced(u);
@@ -88,7 +87,7 @@ fn enter(frame: &mut TrapFrame, small: bool) {
             nr = u.orig_rax.load(Ordering::Relaxed);
         }
         traced
-    };
+    });
     let a = if small {
         [
             frame.rbx, frame.rcx, frame.rdx, frame.rsi, frame.rdi, frame.rbp,
@@ -133,9 +132,8 @@ fn enter(frame: &mut TrapFrame, small: bool) {
     }
     // exit, exit_group or a fatal signal: leave now that no reference to
     // the thread or its memory is held on this stack.
-    let pending = crate::task::current()
-        .user()
-        .and_then(|u| u.take_pending_exit());
+    let pending =
+        crate::task::sched::with_current(|t| t.user().and_then(|u| u.take_pending_exit()));
     if let Some(status) = pending {
         crate::proc::exit(status);
     }
