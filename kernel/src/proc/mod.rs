@@ -398,6 +398,9 @@ impl UserThread {
     }
 
     pub fn take_pending_exit(&self) -> Option<i32> {
+        if !self.exit_pending() {
+            return None;
+        }
         let s = self.pending_exit.swap(NO_EXIT, Ordering::Relaxed);
         (s != NO_EXIT).then_some(s)
     }
@@ -1199,6 +1202,7 @@ fn exit_thread(status: i32) -> ! {
         }
         if last {
             let group = p.group_exit.load(Ordering::Acquire);
+            task::sched::ending();
             end_process(&p, if group != NO_EXIT { group } else { status });
         } else if u.tid == p.pid {
             // The group leader stays until the whole group has gone (a

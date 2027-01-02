@@ -12,7 +12,7 @@ use crate::proc::UserThread;
 use alloc::boxed::Box;
 use alloc::sync::Arc;
 use core::cell::UnsafeCell;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicU64, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicI32, AtomicU8, AtomicU32, AtomicU64, Ordering};
 use wait::WaitQueue;
 
 #[allow(unused_imports)]
@@ -45,6 +45,11 @@ pub struct Task {
     /// When interruptible waits end with EAGAIN (monotonic ns; 0: never),
     /// see [`wait::with_limit`].
     pub(crate) wait_limit: AtomicU64,
+    /// When it first woke another since it last slept (0: it did not), and
+    /// how often in a row it went to sleep right after that; see
+    /// `sched::make_ready`.
+    pub(crate) woke_at: AtomicU64,
+    pub(crate) hands_over: AtomicI32,
 }
 
 unsafe impl Send for Task {}
@@ -113,6 +118,8 @@ impl Task {
             stack,
             user,
             wait_limit: AtomicU64::new(0),
+            woke_at: AtomicU64::new(0),
+            hands_over: AtomicI32::new(0),
         }
     }
 

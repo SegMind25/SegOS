@@ -242,6 +242,11 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
         return_to_user(frame);
         return;
     }
+    if frame.vector >= 32 {
+        let count = &super::percpu::this_cpu().interrupts;
+        count.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+        super::percpu::set_in_interrupt(true);
+    }
     match frame.vector {
         vector::BREAKPOINT => {
             crate::debug!("breakpoint at {:#x}", frame.rip);
@@ -272,14 +277,19 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
         v if v == super::apic::TIMER_VECTOR as u64 => {
             super::apic::eoi();
             let cpu = super::percpu::this_cpu();
-            cpu.ticks
-                .fetch_add(1, core::sync::atomic::Ordering::Relaxed);
-            super::apic::retune(cpu.index as usize);
-            crate::cpufreq::tick(cpu);
-            if cpu.index == 0 {
-                crate::time::tick();
+            let tick = super::apic::tick_due(cpu);
+            if tick {
+                crate::cpufreq::tick(cpu);
+                if cpu.index == 0 {
+                    crate::time::tick();
+                }
             }
-            crate::task::sched::preempt();
+            let woke = crate::time::expire(cpu.index);
+            super::apic::arm(cpu);
+            if tick || woke {
+                super::percpu::set_in_interrupt(false);
+                crate::task::sched::preempt();
+            }
         }
         v if v == super::apic::TLB_VECTOR as u64 => {
             super::tlb::answer();
@@ -306,6 +316,7 @@ extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
         ),
         v => crate::warn!("unexpected interrupt vector {v}"),
     }
+    super::percpu::set_in_interrupt(false);
     if frame.came_from_user() {
         return_to_user(frame);
     }

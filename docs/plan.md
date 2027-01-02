@@ -51,7 +51,7 @@ architectures other than x86-64 (aarch64 later).
  │  vfs:      dentries, mounts, ext4, tmpfs, procfs, sysfs, dev │
  │  net:      sockets, unix, TCP/IP (smoltcp first), netlink    │
  │  drivers:  virtio, NVMe, AHCI, xHCI/USB HID, e1000, DRM/KMS  │
- │  sched:    SMP, per-CPU run queues, preemption               │
+ │  sched:    SMP, one shared run queue, preemption             │
  ├──────────────────────────────────────────────────────────────┤
  │ segkernel-hal: x86-64 only (the one place for `unsafe` asm)  │
  │  GDT/IDT, APIC/x2APIC, HPET/TSC, ACPI, PCI(e), IOMMU*        │

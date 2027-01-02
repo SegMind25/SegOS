@@ -97,6 +97,7 @@ extern "sysv64" fn kmain(boot: &'static BootInfo) -> ! {
     vdso::init();
     hal::percpu::init(0, hal::apic::id(), hal::gdt::bsp_tss());
     task::sched::init_cpu();
+    hal::apic::start_timer();
     hal::smp::start_aps(boot.rsdp);
     cpufreq::init();
     // The AP trampoline was the last user of segboot's identity map.

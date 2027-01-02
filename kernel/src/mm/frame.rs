@@ -159,6 +159,16 @@ pub fn alloc_zeroed() -> Option<u64> {
     Some(phys)
 }
 
+/// Allocates a frame that holds what `src` does, without clearing it first.
+pub fn alloc_copy(src: u64) -> Option<u64> {
+    let phys = ALLOCATOR.lock().as_mut()?.alloc()?;
+    refs(phys).store(1, Ordering::Relaxed);
+    unsafe {
+        core::ptr::copy_nonoverlapping(phys_to_virt(src), phys_to_virt(phys), PAGE_SIZE as usize)
+    };
+    Some(phys)
+}
+
 /// Adds a reference to an allocated frame (it is now shared).
 pub fn get(phys: u64) {
     let old = refs(phys).fetch_add(1, Ordering::Relaxed);

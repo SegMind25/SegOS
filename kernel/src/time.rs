@@ -1,5 +1,5 @@
 //! Time: uptime from the TSC (nanoseconds), wall-clock time from the RTC
-//! read at boot, the scheduler tick, and sleeping threads woken by it.
+//! read at boot, and sleeping threads, woken by their CPU's timer.
 //!
 //! The TSC frequency is measured against the PIT at boot (in
 //! `apic::calibrate_10ms`). Modern CPUs keep the TSC constant-rate and in
@@ -9,8 +9,8 @@ use crate::abi::KResult;
 use crate::sync::SpinLock;
 use crate::task::Task;
 use crate::task::wait::WaitQueue;
+use alloc::collections::BTreeMap;
 use alloc::sync::Arc;
-use alloc::vec::Vec;
 use core::sync::atomic::{AtomicU64, Ordering};
 
 /// Nanoseconds of timer ticks so far (the clock before the TSC is
@@ -28,14 +28,39 @@ static SLEPT: AtomicU64 = AtomicU64::new(0);
 /// The monotonic time while suspended (it stands still); 0 otherwise.
 static FROZEN_AT: AtomicU64 = AtomicU64::new(0);
 
-/// Sleeping threads and when to wake them (a list: there are few).
-static TIMERS: SpinLock<Vec<Timer>> = SpinLock::new(Vec::new());
+/// Sleeping threads and when to wake them, soonest first: a tree, so that
+/// adding, removing and finding the next one cost O(log n). Each CPU has
+/// those that went to sleep on it, and its timer goes off for them.
+static TIMERS: [SpinLock<Timers>; QUEUES] = [const { SpinLock::new(Timers::new()) }; QUEUES];
+const QUEUES: usize = 64;
 
-struct Timer {
-    deadline: u64,
+/// A moment, and a number that makes it one timer's only.
+type Key = (u64, u64);
+
+struct Timers {
+    monotonic: BTreeMap<Key, Arc<Task>>,
     /// On the clock that goes on in suspend.
-    boot: bool,
-    task: Arc<Task>,
+    boot: BTreeMap<Key, Arc<Task>>,
+}
+
+impl Timers {
+    const fn new() -> Self {
+        Self {
+            monotonic: BTreeMap::new(),
+            boot: BTreeMap::new(),
+        }
+    }
+    fn of(&mut self, boot: bool) -> &mut BTreeMap<Key, Arc<Task>> {
+        if boot {
+            &mut self.boot
+        } else {
+            &mut self.monotonic
+        }
+    }
+}
+
+fn timers(cpu: u32) -> &'static SpinLock<Timers> {
+    &TIMERS[cpu as usize % QUEUES]
 }
 
 static POLLS: AtomicU64 = AtomicU64::new(0);
@@ -43,27 +68,51 @@ static POLLS: AtomicU64 = AtomicU64::new(0);
 /// Called by the bootstrap CPU's timer interrupt.
 pub fn tick() {
     TICKS.fetch_add(NS_PER_SEC / crate::hal::apic::tick_hz(), Ordering::Relaxed);
-    let (now, boot) = (monotonic_ns(), boot_ns());
     // About ten times a second, whatever the rate.
-    let polls = boot / (NS_PER_SEC / 10);
+    let polls = boot_ns() / (NS_PER_SEC / 10);
     if POLLS.swap(polls, Ordering::Relaxed) != polls {
         crate::power::poll();
     }
-    let mut due = Vec::new();
-    {
-        let mut timers = TIMERS.lock();
-        let mut i = 0;
-        while i < timers.len() {
-            if timers[i].deadline <= if timers[i].boot { boot } else { now } {
-                due.push(timers.swap_remove(i).task);
-            } else {
-                i += 1;
-            }
+    if crate::power::asleep() {
+        // The other CPUs' timers stand still.
+        for cpu in 1..QUEUES as u32 {
+            expire(cpu);
         }
     }
-    for t in due {
-        crate::task::kick(&t);
+}
+
+/// Wakes the threads whose time has come among those of `cpu`; whether
+/// there was one.
+pub fn expire(cpu: u32) -> bool {
+    let mut any = false;
+    for (boot, now) in [(false, monotonic_ns()), (true, boot_ns())] {
+        loop {
+            let task = {
+                let mut t = timers(cpu).lock();
+                let t = t.of(boot);
+                match t.first_key_value() {
+                    Some((k, _)) if k.0 <= now => t.pop_first().unwrap().1,
+                    _ => break,
+                }
+            };
+            crate::task::kick(&task);
+            any = true;
+        }
     }
+    any
+}
+
+/// When the next of the threads of `cpu` is to wake, on the boot clock.
+pub fn next_timer(cpu: u32) -> u64 {
+    let t = timers(cpu).lock();
+    let first = |m: &BTreeMap<Key, Arc<Task>>| m.first_key_value().map_or(u64::MAX, |(k, _)| k.0);
+    let monotonic = match first(&t.monotonic) {
+        // (That clock may stand still.)
+        u64::MAX => u64::MAX,
+        _ if FROZEN_AT.load(Ordering::Acquire) != 0 => u64::MAX,
+        at => at.saturating_add(SLEPT.load(Ordering::Acquire)),
+    };
+    first(&t.boot).min(monotonic)
 }
 
 /// Wakes the calling thread at `deadline` (monotonic ns) if it is asleep
@@ -73,21 +122,37 @@ pub fn wake_at(deadline: u64) -> TimerGuard {
 }
 
 fn set_timer(deadline: u64, boot: bool) -> TimerGuard {
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let key = (deadline, NEXT.fetch_add(1, Ordering::Relaxed));
     let task = crate::task::current();
-    TIMERS.lock().push(Timer {
-        deadline,
-        boot,
-        task: task.clone(),
-    });
-    TimerGuard(task)
+    crate::hal::x86::without_interrupts(|| {
+        let cpu = crate::hal::percpu::this_cpu();
+        timers(cpu.index).lock().of(boot).insert(key, task);
+        let slept = if boot {
+            0
+        } else {
+            SLEPT.load(Ordering::Acquire)
+        };
+        crate::hal::apic::arm_for(cpu, deadline.saturating_add(slept));
+        TimerGuard {
+            cpu: cpu.index,
+            boot,
+            key,
+        }
+    })
 }
 
 /// Removes the timer `wake_at` set, if it has not fired.
-pub struct TimerGuard(Arc<Task>);
+pub struct TimerGuard {
+    cpu: u32,
+    boot: bool,
+    key: Key,
+}
 
 impl Drop for TimerGuard {
     fn drop(&mut self) {
-        TIMERS.lock().retain(|t| !Arc::ptr_eq(&t.task, &self.0));
+        let task = timers(self.cpu).lock().of(self.boot).remove(&self.key);
+        drop(task); // (Not with the lock held: it may be the last.)
     }
 }
 
@@ -181,7 +246,7 @@ pub fn sleep_ms(ms: u64) {
     sleep_ns(ms * 1_000_000)
 }
 
-/// Sleeps at least `ns` nanoseconds (to the next timer tick after it).
+/// Sleeps at least `ns` nanoseconds.
 /// The kernel's own threads (the one that reads the USB keyboard, say) go
 /// on doing so while the machine is suspended.
 pub fn sleep_ns(ns: u64) {
