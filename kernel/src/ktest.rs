@@ -57,6 +57,10 @@ const TESTS: &[(&str, fn())] = &[
         wake_while_switching,
     ),
     (
+        "sched: threads that answer each other cost few interrupts",
+        answers_are_cheap,
+    ),
+    (
         "poll: an event wakes only who waits for its object",
         poll_wakes_its_own,
     ),
@@ -516,12 +520,41 @@ fn thread_churn() {
 /// often on the run queue again before its CPU has left it. No two CPUs
 /// may then wait for each other's.
 fn wake_while_switching() {
+    play_ball(6, 20_000);
+}
+
+/// A CPU that is called again and again is awake already, and needs no
+/// interrupt each time.
+fn answers_are_cheap() {
+    const ROUNDS: usize = 5_000;
+    let interrupts = || {
+        let mut n = 0;
+        percpu::for_each(|c| n += c.interrupts.load(Ordering::Relaxed));
+        n
+    };
+    // (The machine may have other things to do once.)
+    let least = (0..3)
+        .map(|_| {
+            let before = interrupts();
+            play_ball(1, ROUNDS);
+            interrupts() - before
+        })
+        .min()
+        .unwrap();
+    assert!(
+        least < ROUNDS as u64 / 4,
+        "{least} interrupts for {ROUNDS} answers"
+    );
+}
+
+/// `pairs` of threads: each has its turn `rounds` times, when the other
+/// has had its own.
+fn play_ball(pairs: usize, rounds: usize) {
     struct Ball {
         turn: AtomicUsize,
         wait: task::wait::WaitQueue,
     }
-    const ROUNDS: usize = 20_000;
-    let threads: Vec<_> = (0..6)
+    let threads: Vec<_> = (0..pairs)
         .flat_map(|_| {
             let ball = Arc::new(Ball {
                 turn: AtomicUsize::new(0),
@@ -530,7 +563,7 @@ fn wake_while_switching() {
             (0..2).map(move |side| {
                 let ball = ball.clone();
                 task::spawn(move || {
-                    for _ in 0..ROUNDS {
+                    for _ in 0..rounds {
                         ball.wait
                             .wait_until(|| ball.turn.load(Ordering::Acquire) % 2 == side);
                         ball.turn.fetch_add(1, Ordering::AcqRel);
