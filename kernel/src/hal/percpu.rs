@@ -41,9 +41,9 @@ pub struct PerCpu {
     pub(super) tlb_done: AtomicU64,
     /// An interrupt is being handled.
     pub(super) in_interrupt: AtomicBool,
-    /// This CPU left a task in the queue for itself and called no other: 1
-    /// in this system call, 2 in an earlier one.
-    pub(crate) owed: AtomicU32,
+    /// A task the running thread woke and will leave this CPU to; no other
+    /// CPU sees it. (Only this CPU uses it, interrupts off.)
+    pub(crate) handed: UnsafeCell<Option<Arc<Task>>>,
     /// When the next tick is due, and when the timer was set to go off
     /// (boot clock; see `apic::arm`).
     pub(super) next_tick: AtomicU64,
@@ -133,7 +133,7 @@ pub fn init(index: u32, lapic_id: u32, tss: *mut TaskStateSegment) {
         tlb_asked: AtomicU64::new(0),
         tlb_done: AtomicU64::new(0),
         in_interrupt: AtomicBool::new(false),
-        owed: AtomicU32::new(0),
+        handed: UnsafeCell::new(None),
         next_tick: AtomicU64::new(u64::MAX),
         armed: AtomicU64::new(u64::MAX),
     }));
