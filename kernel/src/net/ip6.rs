@@ -518,7 +518,7 @@ fn router(f: &Arc<Iface>, src: Ip, m: &[u8]) {
             25 if v.len() >= 22 => {
                 let forever = v[2..6].iter().any(|&b| b != 0);
                 let mut dns = f.dns6.lock();
-                for s in v[6..].chunks_exact(16) {
+                for s in v[6..].as_chunks::<16>().0.iter() {
                     let s = with_scope(addr_at(s, 0), f.index);
                     dns.retain(|d| *d != s);
                     if forever && dns.len() < 3 {

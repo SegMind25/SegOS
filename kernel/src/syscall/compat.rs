@@ -345,15 +345,15 @@ impl Call<'_> {
     fn words32(&self, at: u64, n: usize) -> KResult<Vec<u32>> {
         let mut b = vec![0u8; n * 4];
         self.mm().copy_from(at, &mut b)?;
-        let word = |c: &[u8]| u32::from_le_bytes(c.try_into().unwrap());
-        Ok(b.chunks_exact(4).map(word).collect())
+        let word = |c: &[u8; 4]| u32::from_le_bytes(*c);
+        Ok(b.as_chunks::<4>().0.iter().map(word).collect())
     }
 
     fn words64(&self, at: u64, n: usize) -> KResult<Vec<u64>> {
         let mut b = vec![0u8; n * 8];
         self.mm().copy_from(at, &mut b)?;
-        let word = |c: &[u8]| u64::from_le_bytes(c.try_into().unwrap());
-        Ok(b.chunks_exact(8).map(word).collect())
+        let word = |c: &[u8; 8]| u64::from_le_bytes(*c);
+        Ok(b.as_chunks::<8>().0.iter().map(word).collect())
     }
 
     fn write32(&self, at: u64, w: &[u32]) -> KResult<()> {

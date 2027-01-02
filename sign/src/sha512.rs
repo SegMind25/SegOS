@@ -85,8 +85,8 @@ const K: [u64; 80] = [
 
 fn block(h: &mut [u64; 8], b: &[u8]) {
     let mut w = [0u64; 80];
-    for (i, c) in b.chunks_exact(8).enumerate() {
-        w[i] = u64::from_be_bytes(c.try_into().unwrap());
+    for (i, c) in b.as_chunks::<8>().0.iter().enumerate() {
+        w[i] = u64::from_be_bytes(*c);
     }
     for i in 16..80 {
         let (a, e) = (w[i - 15], w[i - 2]);
@@ -143,11 +143,10 @@ pub fn sha512_of(parts: &[&[u8]]) -> [u8; 64] {
             }
             block(&mut h, &buf);
         }
-        let mut whole = p.chunks_exact(128);
-        for b in &mut whole {
+        let (whole, rest) = p.as_chunks::<128>();
+        for b in whole {
             block(&mut h, b);
         }
-        let rest = whole.remainder();
         buf[..rest.len()].copy_from_slice(rest);
         held = rest.len();
     }
@@ -160,7 +159,7 @@ pub fn sha512_of(parts: &[&[u8]]) -> [u8; 64] {
     buf[112..].copy_from_slice(&(len * 8).to_be_bytes());
     block(&mut h, &buf);
     let mut out = [0u8; 64];
-    for (o, x) in out.chunks_exact_mut(8).zip(h) {
+    for (o, x) in out.as_chunks_mut::<8>().0.iter_mut().zip(h) {
         o.copy_from_slice(&x.to_be_bytes());
     }
     out

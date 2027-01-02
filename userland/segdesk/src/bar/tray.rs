@@ -552,7 +552,9 @@ fn pixmap(all: &Any, size: i32) -> Option<Image> {
     sizes.sort_by_key(|s| if s.0 >= size { s.0 } else { 10_000 - s.0 });
     let (w, h, b) = *sizes.first()?;
     let px = b
-        .chunks_exact(4)
+        .as_chunks::<4>()
+        .0
+        .iter()
         .take((w * h) as usize)
         .map(|p| crate::gfx::rgba(u32::from_be_bytes([0, p[1], p[2], p[3]]), p[0]))
         .collect();

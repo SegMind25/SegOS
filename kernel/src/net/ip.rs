@@ -23,11 +23,11 @@ pub const PROTO_UDP: u8 = 17;
 
 /// The Internet checksum of `data`, continuing from `sum`.
 pub fn checksum(data: &[u8], mut sum: u32) -> u16 {
-    let mut chunks = data.chunks_exact(2);
-    for c in &mut chunks {
+    let (chunks, rest) = data.as_chunks::<2>();
+    for c in chunks {
         sum += u16::from_be_bytes([c[0], c[1]]) as u32;
     }
-    if let [b] = chunks.remainder() {
+    if let [b] = rest {
         sum += (*b as u32) << 8;
     }
     while sum >> 16 != 0 {
@@ -516,7 +516,7 @@ pub mod tests {
         }
         let next = |x: u32| x.wrapping_mul(1_103_515_245).wrapping_add(12345);
         let r = RANDOM
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |x| Some(next(x)))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |x| Some(next(x)))
             .unwrap_or(0);
         let r = (r >> 8) % 1000;
         if r < lose {

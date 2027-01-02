@@ -360,7 +360,7 @@ impl Ring {
             if n > 0 {
                 let part = &mut data[..(n * FRAME) as usize];
                 s.load(s.hw_ptr, part);
-                for (x, b) in sum.iter_mut().zip(part.chunks_exact(2)) {
+                for (x, b) in sum.iter_mut().zip(part.as_chunks::<2>().0.iter()) {
                     *x += i16::from_le_bytes([b[0], b[1]]) as i32;
                 }
                 if s.silence_size > 0 {
@@ -405,7 +405,7 @@ impl Ring {
             let mut data = [0u8; (CHUNK * FRAME) as usize];
             let data = &mut data[..(n * FRAME) as usize];
             unsafe { core::ptr::copy_nonoverlapping(p, data.as_mut_ptr(), data.len()) };
-            for (i, b) in data.chunks_exact_mut(2).enumerate() {
+            for (i, b) in data.as_chunks_mut::<2>().0.iter_mut().enumerate() {
                 let v = (i16::from_le_bytes([b[0], b[1]]) as i64 * gain[i % 2]) >> 16;
                 b.copy_from_slice(&(v as i16).to_le_bytes());
             }

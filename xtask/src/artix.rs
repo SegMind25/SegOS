@@ -90,6 +90,22 @@ pub fn packages() -> Result<Packages, String> {
     Ok(packages)
 }
 
+/// Has `all` done with the lists of packages as they are here; if that
+/// fails, once more with the newest ones. The mirrors keep only each
+/// package's newest version: with an old list, one that was never fetched
+/// may be gone.
+pub fn with_lists<T>(all: impl Fn(Packages) -> Result<T, String>) -> Result<T, String> {
+    let e = match all(packages()?) {
+        Ok(done) => return Ok(done),
+        Err(e) => e,
+    };
+    println!("xtask: {e}: with the newest lists of packages");
+    for r in REPOS {
+        let _ = std::fs::remove_file(repo().join(format!("{r}/os/x86_64/{r}.db")));
+    }
+    all(packages()?)
+}
+
 /// `want` and all that it depends on, as files in the repositories.
 pub fn with_dependencies(
     packages: &Packages,
@@ -189,11 +205,11 @@ fn tarball() -> Result<PathBuf, String> {
     if out.exists() {
         return Ok(out);
     }
-    let packages = packages()?;
-    let base = with_dependencies(&packages, BASE)?;
-    let all: Vec<&str> = BASE.iter().chain(EXTRA).copied().collect();
-    let files = with_dependencies(&packages, &all)?;
-    download(&files)?;
+    let base = with_lists(|packages| {
+        let all: Vec<&str> = BASE.iter().chain(EXTRA).copied().collect();
+        download(&with_dependencies(&packages, &all)?)?;
+        with_dependencies(&packages, BASE)
+    })?;
     let work = root().join("target/artix-build");
     unpack(&base, &work)?;
     let script = root().join("xtask/src/artix.sh");

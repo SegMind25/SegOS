@@ -1216,7 +1216,7 @@ fn stroke(g: &mut Gui, h: u64, pts: &[(i32, i32)]) -> Bool {
 
 fn bezier(p: &[(i32, i32)]) -> Vec<(i32, i32)> {
     let mut out = vec![p[0]];
-    for k in p[1..].chunks_exact(3) {
+    for k in p[1..].as_chunks::<3>().0.iter() {
         let a = out[out.len() - 1];
         for i in 1..=24 {
             let t = i as f32 / 24.0;
