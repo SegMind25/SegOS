@@ -74,10 +74,10 @@ pub struct Field {
     pub text: String,
     /// In characters.
     pub cursor: usize,
-    /// All of it is replaced by what is typed next.
-    pub all: bool,
-    /// Not all of it then, but as many characters (a name without its end).
-    pub most: Option<usize>,
+    /// Where a selection began, which goes on to the cursor.
+    mark: Option<usize>,
+    /// It shows as dots, and cannot be copied.
+    pub secret: bool,
 }
 
 impl Field {
@@ -88,53 +88,104 @@ impl Field {
             ..Field::default()
         }
     }
+    /// The same with all of it selected.
+    pub fn chosen(text: &str) -> Field {
+        let mut f = Field::new(text);
+        f.mark = Some(0);
+        f
+    }
+    /// Selects the first `n` characters (a name without its end).
+    pub fn choose(&mut self, n: usize) {
+        (self.mark, self.cursor) = (Some(0), n);
+    }
     fn at(&self, i: usize) -> usize {
         self.text
             .char_indices()
             .nth(i)
             .map_or(self.text.len(), |(b, _)| b)
     }
-    fn insert(&mut self, s: &str) {
-        if std::mem::take(&mut self.all) {
-            let n = self.most.take().unwrap_or(usize::MAX);
-            self.text.replace_range(..self.at(n), "");
-            self.cursor = 0;
+    /// How its first `n` characters look.
+    fn shown(&self, n: usize) -> String {
+        if self.secret {
+            return "\u{2022}".repeat(n.min(self.text.chars().count()));
         }
+        self.text[..self.at(n)].into()
+    }
+    /// What is selected, in characters.
+    fn range(&self) -> Option<(usize, usize)> {
+        let m = self.mark.filter(|&m| m != self.cursor)?;
+        Some((m.min(self.cursor), m.max(self.cursor)))
+    }
+    fn selected(&self) -> Option<&str> {
+        let (a, b) = self.range()?;
+        Some(&self.text[self.at(a)..self.at(b)])
+    }
+    fn insert(&mut self, s: &str) {
+        if let Some((a, b)) = self.range() {
+            self.text.replace_range(self.at(a)..self.at(b), "");
+            self.cursor = a;
+        }
+        self.mark = None;
         let s: String = s.chars().filter(|c| !c.is_control()).collect();
         self.text.insert_str(self.at(self.cursor), &s);
         self.cursor += s.chars().count();
     }
+    /// Where the word before or after the cursor ends.
+    fn word(&self, on: bool) -> usize {
+        let all: Vec<char> = self.text.chars().collect();
+        let part = |i: usize| all.get(i).is_some_and(|c| c.is_alphanumeric());
+        let mut i = self.cursor.min(all.len());
+        if on {
+            while i < all.len() && !part(i) {
+                i += 1;
+            }
+            while part(i) {
+                i += 1;
+            }
+        } else {
+            while i > 0 && !part(i - 1) {
+                i -= 1;
+            }
+            while i > 0 && part(i - 1) {
+                i -= 1;
+            }
+        }
+        i
+    }
     fn key(&mut self, k: &Key) {
         let n = self.text.chars().count();
-        let all = self.all;
-        if k.ctrl {
-            if k.ch == Some('a') {
-                self.all = true;
-                self.most = None;
-            }
-            return;
+        if k.ctrl && k.ch == Some('a') {
+            return self.choose(n);
         }
-        match k.code {
-            code::BACKSPACE | code::DELETE if all => self.insert(""),
-            code::BACKSPACE if self.cursor > 0 => {
-                self.text.remove(self.at(self.cursor - 1));
-                self.cursor -= 1;
+        let to = match k.code {
+            code::BACKSPACE | code::DELETE if self.range().is_some() => return self.insert(""),
+            code::BACKSPACE | code::DELETE => {
+                let to = match (k.code == code::DELETE, k.ctrl) {
+                    (on, true) => self.word(on),
+                    (true, _) => (self.cursor + 1).min(n),
+                    _ => self.cursor.saturating_sub(1),
+                };
+                self.mark = Some(to);
+                return self.insert("");
             }
-            code::DELETE if self.cursor < n => {
-                self.text.remove(self.at(self.cursor));
-            }
-            code::LEFT => self.cursor = self.cursor.saturating_sub(1),
-            code::RIGHT => self.cursor = (self.cursor + 1).min(n),
-            code::HOME => self.cursor = 0,
-            code::END => self.cursor = n,
+            code::LEFT if k.ctrl => self.word(false),
+            code::RIGHT if k.ctrl => self.word(true),
+            // (From a selection to its end, as everywhere.)
+            code::LEFT if !k.shift && self.range().is_some() => self.range().unwrap().0,
+            code::RIGHT if !k.shift && self.range().is_some() => self.range().unwrap().1,
+            code::LEFT => self.cursor.saturating_sub(1),
+            code::RIGHT => (self.cursor + 1).min(n),
+            code::HOME => 0,
+            code::END => n,
             _ => {
-                if let Some(c) = k.ch.filter(|_| !k.alt) {
+                if let Some(c) = k.ch.filter(|_| !k.alt && !k.ctrl) {
                     self.insert(c.encode_utf8(&mut [0; 4]));
                 }
                 return;
             }
-        }
-        self.all = false;
+        };
+        self.mark = k.shift.then(|| self.mark.unwrap_or(self.cursor));
+        self.cursor = to;
     }
 }
 
@@ -188,6 +239,10 @@ pub struct Ui {
     pub copied_files: Option<(String, String, bool)>,
     /// Set to have the clipboard's files in `pasted_files` in the next frame.
     pub want_files: bool,
+    /// Set to what was selected with the mouse, for the middle button.
+    pub marked: Option<String>,
+    /// Set to have that in `pasted` in the next frame.
+    pub want_marked: bool,
     pub pasted_files: Option<(String, bool)>,
     /// Which field has the keyboard, and which widget the mouse holds.
     pub focus: u32,
@@ -228,6 +283,8 @@ impl Ui {
             copied: None,
             copied_files: None,
             want_files: false,
+            marked: None,
+            want_marked: false,
             pasted_files: None,
             focus: 0,
             held: 0,
@@ -531,11 +588,20 @@ impl Ui {
 
     /// A line of text to type in; true when Enter was pressed in it.
     pub fn field(&mut self, id: u32, r: Rect, f: &mut Field, hint: &str) -> bool {
-        if self.clicked(r) {
-            self.focus = id;
+        // (No other part of a window has such a number.)
+        let held = id | 1 << 30;
+        let inner = Rect::new(r.x + 8, r.y, r.w - 16, r.h);
+        // Long text is moved left so that the cursor shows.
+        let moved = |ui: &mut Ui, f: &Field| {
+            let before = ui.font.width(&f.shown(f.cursor), 13);
+            (before - inner.w + 4).max(0)
+        };
+        let middle = self.mclick && self.over(r);
+        let drag = self.held == held && self.click == 0;
+        if self.clicked(r) || middle || (drag && self.down) {
             let mut n = 0;
-            let mut at = r.x + 8;
-            for c in f.text.chars() {
+            let mut at = inner.x - if self.focus == id { moved(self, f) } else { 0 };
+            for c in f.shown(usize::MAX).chars() {
                 let w = self.font.width(c.encode_utf8(&mut [0; 4]), 13);
                 if at + w / 2 > self.mx {
                     break;
@@ -543,9 +609,19 @@ impl Ui {
                 at += w;
                 n += 1;
             }
+            self.focus = id;
             f.cursor = n;
-            f.all = self.click == 2;
-            f.most = None;
+            if middle {
+                f.mark = None;
+                self.want_marked = true;
+            } else if self.click == 2 {
+                f.choose(f.text.chars().count());
+            } else if self.click == 1 {
+                (self.held, f.mark) = (held, Some(n));
+            }
+        } else if drag && !f.secret {
+            // (Let go: the middle button pastes it from here.)
+            self.marked = f.selected().map(String::from).or(self.marked.take());
         } else if self.click > 0 && self.focus == id {
             self.focus = 0;
         }
@@ -560,10 +636,15 @@ impl Ui {
                 if matches!(k.code, code::ENTER | code::KPENTER) {
                     entered = true;
                 } else if k.ctrl && matches!(k.ch, Some('c' | 'x')) {
-                    self.copied = Some(f.text.clone());
-                    if k.ch == Some('x') {
-                        *f = Field::default();
+                    if f.secret {
+                        continue;
                     }
+                    // (All of it if nothing is selected.)
+                    let some = f.selected().map(String::from);
+                    if k.ch == Some('x') && some.is_some() {
+                        f.insert("");
+                    }
+                    self.copied = some.or_else(|| Some(f.text.clone()));
                 } else {
                     f.key(&k);
                 }
@@ -587,23 +668,21 @@ impl Ui {
             c.round_rect(r, t.radius.min(7), rgb(edge & 0xff_ffff));
             c.round_rect(r.grow(-1), t.radius.min(7) - 1, rgb(deep));
         }
-        let inner = Rect::new(r.x + 8, r.y, r.w - 16, r.h);
         let saved = self.clip;
         self.clip = inner.intersect(&saved).unwrap_or(Rect::new(0, 0, 0, 0));
         if f.text.is_empty() {
             self.label(inner, 13, hint, t.dim);
         }
-        let before = self.font.width(&f.text[..f.at(f.cursor)], 13);
-        // Long text moves left so that the cursor shows.
-        let x = inner.x - (before - inner.w + 4).max(0);
-        if f.all && focused {
-            let n = f.at(f.most.unwrap_or(usize::MAX));
-            let w = self.font.width(&f.text[..n], 13);
-            let mark = Rect::new(x, r.y + 5, w, r.h - 10);
+        let before = self.font.width(&f.shown(f.cursor), 13);
+        let x = inner.x - moved(self, f);
+        if let Some((a, b)) = f.range().filter(|_| focused) {
+            let a = self.font.width(&f.shown(a), 13);
+            let b = self.font.width(&f.shown(b), 13);
+            let mark = Rect::new(x + a, r.y + 5, b - a, r.h - 10);
             self.canvas().fill(mark, rgba(t.accent, 110));
         }
         let line = Rect::new(x, r.y, 1 << 20, r.h);
-        self.label(line, 13, &f.text, t.text);
+        self.label(line, 13, &f.shown(usize::MAX), t.text);
         if focused {
             let at = Rect::new(x + before, r.y + 6, 1 + t.pixel as i32, r.h - 12);
             self.fill(at, t.text);
@@ -921,6 +1000,14 @@ impl Window<'_> {
                 self.ui.pasted_files = None;
             }
         }
+        if std::mem::take(&mut self.ui.want_marked) {
+            self.ui.pasted = self.clip.paste_marked(&mut self.wl);
+            self.app.frame(&mut self.ui);
+            self.ui.one_shot_done();
+        }
+        if let Some(t) = self.ui.marked.take() {
+            self.clip.marked.put(&mut self.wl, self.serial, t);
+        }
         if let Some((text, list, cut)) = self.ui.copied_files.take() {
             let (wl, serial) = (&mut self.wl, self.serial);
             self.clip.copy_files(wl, serial, text, list, cut);
@@ -932,8 +1019,13 @@ impl Window<'_> {
     }
 
     fn press(&mut self, code: u32) {
-        let k = key_of(code, self.mods);
-        if k.ctrl && k.ch.is_some_and(|c| c.eq_ignore_ascii_case(&'v')) {
+        let mut k = key_of(code, self.mods);
+        // Insert with Control and Shift is the older way.
+        let old = k.code == 110 && k.ctrl != k.shift;
+        if old && k.ctrl {
+            (k.code, k.ch) = (46, Some('c'));
+        }
+        if old && k.shift || k.ctrl && k.ch.is_some_and(|c| c.eq_ignore_ascii_case(&'v')) {
             self.ui.pasted = self.clip.paste(&mut self.wl);
         }
         self.ui.keys.push(k);
@@ -965,6 +1057,7 @@ impl Window<'_> {
                 "wl_shm" => (&mut ids.shm, 1),
                 "xdg_wm_base" => (&mut ids.wm, 2),
                 "wl_seat" => (&mut ids.seat, 5),
+                crate::clip::MARKED => (&mut self.clip.marked.manager, 1),
                 "wl_data_device_manager" => (&mut self.clip.manager, 3),
                 "zxdg_decoration_manager_v1" => (&mut ids.frames, 1),
                 other => match self.sharp.slot(other) {
@@ -1216,6 +1309,65 @@ mod tests {
         assert_eq!(f.text, "a");
         typed(&mut f, &[(30, 4), (48, 0)]); // Control+A, b
         assert_eq!(f.text, "b");
+    }
+
+    #[test]
+    fn a_field_is_marked_with_the_mouse() {
+        let mut ui = Ui::new(300, 60);
+        let r = Rect::new(0, 10, 300, 30);
+        let mut f = Field::new("some words here");
+        let edge = 8 + ui.font.width("some", 13);
+        (ui.mx, ui.my, ui.click, ui.down) = (1, 20, 1, true);
+        ui.field(5, r, &mut f, "");
+        ui.one_shot_done();
+        ui.mx = edge + 1;
+        ui.field(5, r, &mut f, "");
+        ui.down = false;
+        ui.field(5, r, &mut f, "");
+        assert_eq!(ui.marked.take().as_deref(), Some("some"));
+        ui.held = 0;
+        let copy = |ui: &mut Ui, f: &mut Field| {
+            ui.keys.push(key_of(46, 4));
+            ui.field(5, r, f, "");
+            ui.copied.take()
+        };
+        assert_eq!(copy(&mut ui, &mut f).as_deref(), Some("some"));
+        // What shows as dots stays there.
+        f.secret = true;
+        ui.field(5, r, &mut f, "");
+        assert_eq!(copy(&mut ui, &mut f), None);
+        assert_eq!(ui.marked, None);
+        assert_eq!(f.shown(3), "\u{2022}\u{2022}\u{2022}");
+    }
+
+    #[test]
+    fn parts_of_a_field() {
+        let press = |f: &mut Field, code, ctrl, shift| {
+            let (alt, ch) = (false, None);
+            f.key(&Key {
+                code,
+                ctrl,
+                shift,
+                alt,
+                ch,
+            });
+        };
+        let mut f = Field::new("one two three");
+        press(&mut f, code::LEFT, true, true);
+        assert_eq!(f.selected(), Some("three"));
+        f.insert("2\n");
+        assert_eq!(f.text, "one two 2");
+        press(&mut f, code::HOME, false, false);
+        press(&mut f, code::RIGHT, false, true);
+        press(&mut f, code::RIGHT, false, true);
+        assert_eq!(f.selected(), Some("on"));
+        press(&mut f, code::BACKSPACE, false, false);
+        assert_eq!((f.text.as_str(), f.cursor), ("e two 2", 0));
+        press(&mut f, code::END, false, false);
+        press(&mut f, code::BACKSPACE, true, false);
+        assert_eq!(f.text, "e two ");
+        press(&mut f, code::BACKSPACE, false, false);
+        assert_eq!((f.text.as_str(), f.cursor), ("e two", 5));
     }
 
     #[test]

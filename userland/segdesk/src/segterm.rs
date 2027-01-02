@@ -6,12 +6,12 @@
 //!     segterm [-e COMMAND...]
 
 use crate::buffers::Buffers;
-use crate::clip::Clip;
+use crate::clip::{self, Clip};
 use crate::font::Font;
 use crate::gfx::{Canvas, Rect, lerp};
 use crate::sharp::{Scale, Sharp};
-use crate::sys::{self, POLLERR, POLLHUP, POLLIN, PollFd};
-use crate::term::{self, Term};
+use crate::sys::{self, POLLERR, POLLHUP, POLLIN, POLLOUT, PollFd};
+use crate::term::{self, Place, Term};
 use crate::wire::{Args, Event, messages};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Write};
@@ -33,6 +33,9 @@ const TIOCSCTTY: u64 = 0x540e;
 const TIOCGPTN: u64 = 0x8004_5430;
 const TIOCSPTLCK: u64 = 0x4004_5431;
 const O_NOCTTY: i32 = 0o400;
+const O_NONBLOCK: i32 = 0o4000;
+/// Two clicks within this time, and this near, are a double one.
+const DOUBLE: Duration = Duration::from_millis(400);
 
 const MONO: &str = "DejaVuSansMono";
 const MONO_BOLD: &str = "DejaVuSansMono-Bold";
@@ -160,9 +163,16 @@ struct App {
     serial: u32,
     /// The pointer, in the window.
     at: (i32, i32),
-    /// What the mouse selected: from cell to cell (column, row).
-    sel: Option<[(usize, usize); 2]>,
+    /// What the mouse selected: from where it was pressed to where it is,
+    /// each a piece (a letter's place, a word, a line).
+    sel: Option<[[Place; 2]; 2]>,
+    /// The selected text: a selection goes when a program writes over it.
+    chosen: String,
     selecting: bool,
+    /// The last press, and how many came right after each other.
+    pressed: (Instant, (i32, i32), u32),
+    /// What the program has not taken yet.
+    typed: Vec<u8>,
     done: bool,
 }
 
@@ -201,7 +211,7 @@ fn spawn(mut cmd: Command) -> io::Result<(File, Child)> {
     let master = OpenOptions::new()
         .read(true)
         .write(true)
-        .custom_flags(O_NOCTTY)
+        .custom_flags(O_NOCTTY | O_NONBLOCK)
         .open("/dev/ptmx")?;
     let mfd = master.as_raw_fd();
     sys::ioctl_bytes(mfd, TIOCSPTLCK, &mut 0i32.to_ne_bytes())?;
@@ -276,7 +286,10 @@ fn run(args: &[String]) -> io::Result<()> {
         serial: 0,
         at: (0, 0),
         sel: None,
+        chosen: String::new(),
         selecting: false,
+        pressed: (Instant::now(), (-99, 0), 0),
+        typed: Vec::new(),
         done: false,
     };
     app.set_winsize();
@@ -402,6 +415,7 @@ impl App {
                     self.ids.seat = self.bind(name, &iface, ver.min(5))
                 }
                 "wl_data_device_manager" => self.clip.manager = self.bind(name, &iface, ver.min(3)),
+                clip::MARKED => self.clip.marked.manager = self.bind(name, &iface, 1),
                 other => {
                     if self.sharp.slot(other).is_some() {
                         let id = self.bind(name, &iface, 1);
@@ -484,7 +498,13 @@ impl App {
             let _ = (a.u32(), op == 0 && a.u32() != 0);
             self.at = (a.i32() >> 8, a.i32() >> 8);
             if self.selecting {
-                let to = self.cell();
+                // Above and below the window there may be more.
+                if self.at.1 < 0 {
+                    self.term.scroll_view(1);
+                } else if self.at.1 >= self.h {
+                    self.term.scroll_view(-1);
+                }
+                let to = self.piece();
                 if let Some(s) = &mut self.sel {
                     s[1] = to;
                 }
@@ -495,16 +515,47 @@ impl App {
             self.serial = serial;
             match (button, state) {
                 (0x110, 1) => {
-                    self.sel = Some([self.cell(); 2]);
+                    let (then, at, n) = self.pressed;
+                    let near = (at.0 - self.at.0).abs() + (at.1 - self.at.1).abs() < 6;
+                    let n = if near && then.elapsed() < DOUBLE {
+                        n % 3 + 1
+                    } else {
+                        1
+                    };
+                    self.pressed = (Instant::now(), self.at, n);
+                    // With Shift, the selection goes on to here.
+                    let here = self.piece();
+                    self.sel = match self.sel {
+                        Some([a, _]) if self.mods & 1 != 0 => Some([a, here]),
+                        _ => Some([here; 2]),
+                    };
                     self.selecting = true;
                     self.dirty = true;
                 }
                 (0x110, _) => {
                     self.selecting = false;
-                    self.sel = self.sel.filter(|s| s[0] != s[1]);
+                    self.chosen = self.selected();
+                    if self.chosen.is_empty() {
+                        self.sel = None;
+                    }
+                    let (wl, serial) = (&mut self.wl, self.serial);
+                    self.clip.marked.put(wl, serial, self.chosen.clone());
                     self.dirty = true;
                 }
-                (0x112, 1) => self.paste(),
+                (0x112, 1) => {
+                    let text = self.clip.paste_marked(&mut self.wl);
+                    self.paste(text);
+                }
+                // The right button copies what is selected, else pastes.
+                (0x111, 1) if self.sel.is_some() => {
+                    self.copy();
+                    self.sel = None;
+                    self.dirty = true;
+                }
+                (0x111, 1) => {
+                    let text = self.clip.paste(&mut self.wl);
+                    self.paste(text);
+                }
                 _ => {}
             }
         } else if obj == ids.pointer && op == 4 {
@@ -516,7 +567,6 @@ impl App {
                 if lines != 0.0 {
                     self.wheel -= lines * 10.0;
                     self.term.scroll_view(-(lines as isize) * 3);
-                    self.sel = None;
                     self.dirty = true;
                 }
             }
@@ -534,6 +584,8 @@ impl App {
         let cols = ((w - 2 * PAD) / self.cw).max(2) as usize;
         let rows = ((h - 2 * PAD) / self.ch).max(2) as usize;
         self.term.resize(cols, rows);
+        // (The lines may be other ones now.)
+        self.sel = None;
         self.set_winsize();
         self.dirty = true;
     }
@@ -548,39 +600,50 @@ impl App {
         )
     }
 
-    /// The selection, its first cell first.
-    fn range(&self) -> Option<[(usize, usize); 2]> {
+    /// What a click here selects: a place between letters, with the second
+    /// click a word, with the third a line.
+    fn piece(&self) -> [Place; 2] {
+        let (x, y) = self.cell();
+        let line = self.term.line_at(y);
+        match self.pressed.2 {
+            2 => {
+                let x = (self.at.0 - PAD).max(0) / self.cw;
+                let last = self.term.cols - 1;
+                self.term.word(((x as usize).min(last), line))
+            }
+            3 => [(0, line), (self.term.cols, line)],
+            _ => [(x, line); 2],
+        }
+    }
+
+    /// The selection, its first place first.
+    fn range(&self) -> Option<[Place; 2]> {
         let [a, b] = self.sel?;
-        Some(if (a.1, a.0) <= (b.1, b.0) {
-            [a, b]
-        } else {
-            [b, a]
-        })
+        let order = |p: &Place| (p.1, p.0);
+        let all = [a[0], a[1], b[0], b[1]];
+        let first = all.into_iter().min_by_key(order)?;
+        Some([first, all.into_iter().max_by_key(order)?])
+    }
+
+    fn selected(&self) -> String {
+        let r = self.range().filter(|r| r[0] != r[1]);
+        r.map_or(String::new(), |[a, b]| self.term.text(a, b))
     }
 
     fn copy(&mut self) {
-        let Some([a, b]) = self.range() else { return };
-        let lines: Vec<String> = (a.1..=b.1)
-            .map(|y| {
-                let from = if y == a.1 { a.0 } else { 0 };
-                let to = if y == b.1 { b.0 } else { self.term.cols };
-                let s: String = (from..to).map(|x| self.term.shown(x, y).ch).collect();
-                s.trim_end().into()
-            })
-            .collect();
-        let text = lines.join("\n");
+        let text = self.selected();
         self.clip.copy(&mut self.wl, self.serial, text);
     }
 
-    fn paste(&mut self) {
-        let Some(s) = self.clip.paste(&mut self.wl) else {
-            return;
-        };
-        // An escape in what is pasted could end the bracket early.
-        let s = s
-            .replace('\x1b', "")
-            .replace("\r\n", "\r")
-            .replace('\n', "\r");
+    fn paste(&mut self, text: Option<String>) {
+        let Some(s) = text else { return };
+        // (Its Escape could end the bracket early, other control characters
+        // are as keys that stop or end programs.)
+        let s = s.replace("\r\n", "\r").replace('\n', "\r");
+        let s: String = s
+            .chars()
+            .filter(|c| !c.is_control() || matches!(c, '\r' | '\t'))
+            .collect();
         let s = if self.term.bracketed_paste {
             format!("\x1b[200~{s}\x1b[201~")
         } else {
@@ -590,8 +653,20 @@ impl App {
         self.write_pty(s.as_bytes());
     }
 
+    /// What does not fit now goes later: a program that gets more than it
+    /// takes may be waiting for us to read what it says.
     fn write_pty(&mut self, data: &[u8]) {
-        let _ = self.pty.write_all(data);
+        self.typed.extend_from_slice(data);
+        while !self.typed.is_empty() {
+            match self.pty.write(&self.typed) {
+                Ok(n) if n > 0 => {
+                    self.typed.drain(..n);
+                }
+                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
+                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
+                _ => self.typed.clear(),
+            }
+        }
     }
 
     fn key(&mut self, key: u32, down: bool) {
@@ -614,9 +689,18 @@ impl App {
             if key == 46 {
                 self.copy();
             } else {
-                self.paste();
+                let text = self.clip.paste(&mut self.wl);
+                self.paste(text);
             }
             return;
+        }
+        // Control+Insert and Shift+Insert, as in other programs.
+        if key == 110 && self.mods & 0xd == 4 {
+            return self.copy();
+        }
+        if key == 110 && self.mods & 0xd == 1 {
+            let text = self.clip.paste(&mut self.wl);
+            return self.paste(text);
         }
         let bytes = key_bytes(key, self.mods, self.term.app_cursor);
         if bytes.is_empty() {
@@ -652,7 +736,11 @@ impl App {
                 },
                 PollFd {
                     fd: self.pty.as_raw_fd(),
-                    events: POLLIN,
+                    events: if self.typed.is_empty() {
+                        POLLIN
+                    } else {
+                        POLLIN | POLLOUT
+                    },
                     revents: 0,
                 },
             ];
@@ -667,7 +755,7 @@ impl App {
                 match self.pty.read(&mut buf) {
                     Ok(n) if n > 0 => {
                         self.term.feed(&buf[..n]);
-                        if !self.selecting {
+                        if self.sel.is_some() && !self.selecting && self.selected() != self.chosen {
                             self.sel = None;
                         }
                         let reply = std::mem::take(&mut self.term.reply);
@@ -680,10 +768,14 @@ impl App {
                         }
                         self.dirty = true;
                     }
+                    Err(e) if e.kind() == io::ErrorKind::WouldBlock => {}
                     _ => break,
                 }
             } else if p[1].revents & (POLLHUP | POLLERR) != 0 {
                 break;
+            }
+            if p[1].revents & POLLOUT != 0 {
+                self.write_pty(&[]);
             }
             if let Some((key, at)) = self.repeat
                 && Instant::now() >= at
@@ -766,8 +858,8 @@ impl App {
                     fg = lerp(fg, bg, 100);
                 }
                 if let Some([a, b]) = sel
-                    && (y, x) >= (a.1, a.0)
-                    && (y, x) < (b.1, b.0)
+                    && (t.line_at(y), x) >= (a.1, a.0)
+                    && (t.line_at(y), x) < (b.1, b.0)
                 {
                     bg = lerp(BG, CURSOR, 110) & 0xff_ffff;
                 }

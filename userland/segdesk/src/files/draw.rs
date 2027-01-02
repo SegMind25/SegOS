@@ -169,9 +169,7 @@ impl Files {
     }
 
     pub fn type_path(&mut self, ui: &mut Ui) {
-        let mut f = Field::new(&self.here().at.to_string_lossy());
-        f.all = true;
-        self.typing = Some(f);
+        self.typing = Some(Field::chosen(&self.here().at.to_string_lossy()));
         self.finding = None;
         ui.focus = 1;
     }
