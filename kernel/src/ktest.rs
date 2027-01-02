@@ -192,6 +192,10 @@ const TESTS: &[(&str, fn())] = &[
         "fpu: a made-up state is made harmless",
         crate::hal::fpu::tests::made_up_state,
     ),
+    (
+        "random: ChaCha20, every length, what goes in",
+        crate::random::self_test,
+    ),
     ("ip: fragments", crate::net::ip::tests::fragments),
     ("ip: checksums", crate::net::ip::tests::sums),
     ("ip6: addresses", crate::net::ip6::tests::addresses),

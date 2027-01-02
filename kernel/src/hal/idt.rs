@@ -229,6 +229,9 @@ pub fn exception_name(vector: u64) -> &'static str {
 
 #[unsafe(no_mangle)]
 extern "C" fn trap_dispatch(frame: &mut TrapFrame) {
+    if frame.vector >= 32 && frame.vector != vector::SYSCALL32 {
+        crate::random::interrupt(frame.rip);
+    }
     if frame.vector == vector::SYSCALL32 && frame.came_from_user() {
         if frame.is_32bit() {
             return crate::syscall::from_32bit(frame);

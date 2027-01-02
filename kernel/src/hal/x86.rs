@@ -174,6 +174,17 @@ pub fn rdrand() -> Option<u64> {
     None
 }
 
+/// A number straight from the CPU's source of noise, if it has RDSEED. (It
+/// is soon empty when many ask.)
+pub fn rdseed() -> Option<u64> {
+    if cpuid(0, 0).0 < 7 || cpuid(7, 0).1 & (1 << 18) == 0 {
+        return None;
+    }
+    let (v, ok): (u64, u8);
+    unsafe { asm!("rdseed {}", "setc {}", out(reg) v, out(reg_byte) ok, options(nomem, nostack)) };
+    (ok != 0).then_some(v)
+}
+
 pub unsafe fn invlpg(addr: u64) {
     unsafe { asm!("invlpg [{}]", in(reg) addr, options(nostack, preserves_flags)) }
 }
