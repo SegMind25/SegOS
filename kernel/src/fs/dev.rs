@@ -178,6 +178,10 @@ impl Inode for Device {
     fn write_stream(&self, data: &[u8], nonblock: bool) -> KResult<usize> {
         match self.kind {
             Kind::Full => Err(Errno::ENOSPC),
+            Kind::Random => {
+                crate::random::stir(data);
+                Ok(data.len())
+            }
             Kind::Console | Kind::Tty => crate::tty::console().write(data, nonblock),
             Kind::Ptmx => Err(Errno::EIO),
             _ => Ok(data.len()),
