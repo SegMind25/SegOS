@@ -16,9 +16,9 @@ use crate::root;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-pub const VERSION: &str = "159.0.1";
+pub const VERSION: &str = "162.0.2";
 /// From the release's SHA256SUMS file.
-const SHA256: &str = "469ce17120018e1c95411d254cf3c5f8db2dd1768a7acde5a2a089b00072ac65";
+const SHA256: &str = "3d49013a713e8b3d17782bfc691fc1990f8a29b95c6548b6916b9c7a15106a31";
 
 fn url() -> String {
     format!(
