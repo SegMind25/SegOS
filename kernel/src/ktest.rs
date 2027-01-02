@@ -350,7 +350,20 @@ fn suspends() {
     let (mono, boot) = (time::monotonic_ns(), time::boot_ns());
     let at = time::realtime_ns() / time::NS_PER_SEC + 2;
     crate::power::set_alarm(&alloc::format!("{at}")).unwrap();
+    // A thread of the kernel's own that goes on, and keeps the CPU from
+    // being idle for long.
+    let over = Arc::new(AtomicUsize::new(0));
+    let busy = {
+        let over = over.clone();
+        task::spawn(move || {
+            while over.load(Ordering::Acquire) == 0 {
+                time::sleep_ms(5);
+            }
+        })
+    };
     crate::power::set_state("mem").unwrap();
+    over.store(1, Ordering::Release);
+    busy.join();
     let asleep = time::boot_ns() - boot;
     let awake = time::monotonic_ns() - mono;
     assert!(asleep >= time::NS_PER_SEC, "back after {asleep} ns");

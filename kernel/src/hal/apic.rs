@@ -46,6 +46,10 @@ static BASE: AtomicU64 = AtomicU64::new(0);
 static PER_10MS: AtomicU32 = AtomicU32::new(0);
 /// The tick rate now (see `set_tick_hz`).
 static TICK_HZ: AtomicU64 = AtomicU64::new(HZ);
+/// When the bootstrap CPU is to look at the power button, the alarm and the
+/// battery again. A tick puts it off and nothing else: a thread that wakes
+/// every few milliseconds would do so for ever.
+static LOOK_AT: AtomicU64 = AtomicU64::new(0);
 /// While the machine is suspended.
 static SLOW: AtomicBool = AtomicBool::new(false);
 
@@ -65,6 +69,15 @@ pub fn set_tick_hz(hz: u64) {
 /// before.
 pub fn slow_tick(on: bool) {
     SLOW.store(on, Ordering::Relaxed);
+}
+
+/// The tick `cpu` must have whatever it does.
+fn look_at(cpu: &PerCpu) -> u64 {
+    if cpu.index == 0 {
+        LOOK_AT.load(Ordering::Relaxed)
+    } else {
+        u64::MAX
+    }
 }
 
 /// Nanoseconds from one tick to the next. The bootstrap CPU has some when
@@ -116,6 +129,9 @@ pub fn tick_due(cpu: &PerCpu) -> bool {
     }
     cpu.ticks.fetch_add(1, Ordering::Relaxed);
     // In step with the last one, unless that was long ago.
+    if cpu.index == 0 {
+        LOOK_AT.store(now + period(true), Ordering::Relaxed);
+    }
     let idle = cpu.is_idle();
     let next = (due + period(idle)).max(now + period(idle) / 2);
     cpu.next_tick.store(next, Ordering::Relaxed);
@@ -125,22 +141,16 @@ pub fn tick_due(cpu: &PerCpu) -> bool {
 /// This CPU goes to sleep with nothing to do. Interrupts are off.
 pub fn idle_tick() {
     let cpu = super::percpu::this_cpu();
-    let next = if cpu.index == 0 {
-        crate::time::boot_ns() + period(true)
-    } else {
-        u64::MAX
-    };
+    let next = look_at(cpu);
     cpu.next_tick.store(next, Ordering::Relaxed);
     // (Coming too early once costs less than setting it each time.)
-    if cpu.armed.load(Ordering::Relaxed) == u64::MAX && next != u64::MAX {
-        arm(cpu);
-    }
+    arm_for(cpu, next);
 }
 
 /// This CPU has something to do again. Interrupts are off.
 pub fn busy_tick() {
     let cpu = super::percpu::this_cpu();
-    let next = crate::time::boot_ns() + period(false);
+    let next = (crate::time::boot_ns() + period(false)).min(look_at(cpu));
     cpu.next_tick.store(next, Ordering::Relaxed);
     // (It may have been stopped for a suspend.)
     if cpu.armed.load(Ordering::Relaxed) == u64::MAX && !SLOW.load(Ordering::Relaxed) {
