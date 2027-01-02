@@ -305,7 +305,10 @@ pub fn with_current<R>(f: impl FnOnce(&Task) -> R) -> R {
 
 /// The running task is about to end: the one it wakes now can have this CPU.
 pub fn ending() {
-    with_current(|me| me.hands_over.store(SURE, Ordering::Relaxed));
+    with_current(|me| {
+        me.woke_at.store(0, Ordering::Relaxed);
+        me.hands_over.store(SURE, Ordering::Relaxed);
+    });
 }
 
 /// The running task, if the scheduler runs on this CPU yet.
@@ -314,41 +317,47 @@ pub fn try_current() -> Option<Arc<Task>> {
 }
 
 /// Puts a blocked or new task on the run queue, and wakes a CPU for it if
-/// one sleeps, unless enough of them look out for work, or the thread that
-/// woke it always sleeps right afterwards: then this CPU is free for it
-/// sooner than any other.
+/// one sleeps, unless enough of them look out for work. But when the thread
+/// that woke it always sleeps right afterwards, this CPU keeps it: it is
+/// free for it sooner than any other.
 pub(crate) fn make_ready(task: Arc<Task>) {
+    let Some(task) = hand_over(task) else { return };
     let last = task.last_cpu.load(Ordering::Relaxed);
     let queued = {
         let mut q = RUN_QUEUE.lock();
         q.push(task);
         q.len()
     };
-    if LOOKING.load(Ordering::SeqCst) < queued && !hand_over(queued) {
+    if LOOKING.load(Ordering::SeqCst) < queued {
         percpu::wake_idle(last, queued);
     }
 }
 
-/// Whether the thread that runs here is about to leave this CPU to the one
-/// task in the queue. If it does not, `schedule`, or `settle` after its next
-/// system call, calls another CPU.
-fn hand_over(queued: usize) -> bool {
+/// Keeps `task` for this CPU if the thread that runs here is about to leave
+/// it, and nobody else waits; otherwise gives it back. If the thread does
+/// not sleep after all, `schedule` or `settle` puts it on the queue.
+fn hand_over(task: Arc<Task>) -> Option<Arc<Task>> {
     x86::without_interrupts(|| {
         let cpu = this_cpu();
+        let handed = unsafe { &mut *cpu.handed.get() };
         let Some(me) = (unsafe { (*cpu.current.get()).as_ref() }) else {
-            return false;
+            return Some(task);
         };
         if cpu.in_interrupt() || me.user().is_none() {
-            return false;
+            return Some(task);
         }
         if me.woke_at.load(Ordering::Relaxed) == 0 {
             me.woke_at.store(crate::time::boot_ns(), Ordering::Relaxed);
         }
-        let sure = queued <= 1 && me.hands_over.load(Ordering::Relaxed) >= SURE;
-        if sure {
-            cpu.owed.store(1, Ordering::Relaxed);
+        if me.hands_over.load(Ordering::Relaxed) < SURE
+            || handed.is_some()
+            || QUEUED.load(Ordering::Relaxed) != 0
+            || rt_priority(&task) != 0
+        {
+            return Some(task);
         }
-        sure
+        *handed = Some(task);
+        None
     })
 }
 
@@ -368,31 +377,24 @@ fn learn(me: &Task, sleeps: bool, owed: bool) {
     me.hands_over.store(sure, Ordering::Relaxed);
 }
 
-/// The end of a system call, interrupts off: a task left to this CPU in an
-/// earlier one has waited long enough.
+/// The end of a system call, interrupts off: a task kept for this CPU too
+/// long goes to the others.
 #[inline]
 pub fn settle() {
-    let cpu = this_cpu();
-    if cpu.owed.load(Ordering::Relaxed) != 0 {
-        call_in(cpu);
+    let handed = unsafe { &mut *this_cpu().handed.get() };
+    if handed.is_some() {
+        give_up(handed);
     }
 }
 
 #[cold]
-fn call_in(cpu: &percpu::PerCpu) {
-    match cpu.owed.load(Ordering::Relaxed) {
-        1 => cpu.owed.store(2, Ordering::Relaxed),
-        _ => {
-            cpu.owed.store(0, Ordering::Relaxed);
-            if let Some(me) = unsafe { (*cpu.current.get()).as_ref() } {
-                learn(me, false, true);
-            }
-            let queued = QUEUED.load(Ordering::Relaxed);
-            if queued > 0 {
-                percpu::wake_idle(cpu.index, queued);
-            }
+fn give_up(handed: &mut Option<Arc<Task>>) {
+    with_current(|me| {
+        if crate::time::boot_ns() - me.woke_at.load(Ordering::Relaxed) >= SOON_NS {
+            learn(me, false, true);
+            handed.take().into_iter().for_each(make_ready);
         }
-    }
+    });
 }
 
 /// Called from the timer interrupt.
@@ -425,23 +427,26 @@ pub fn schedule() {
         u.end_slice(now);
     }
 
-    let owed = cpu.owed.swap(0, Ordering::Relaxed) != 0;
-    learn(cur, cur.state() == State::Blocked, owed);
+    let handed = unsafe { (*cpu.handed.get()).take() };
+    let was_handed = handed.is_some();
+    learn(cur, cur.state() != State::Running, was_handed);
     let next = {
         let mut q = RUN_QUEUE.lock();
         if !cur_is_idle && cur.cas_state(State::Running, State::Ready) {
             q.push(cur.clone());
         }
-        match q.pop(cur) {
-            Some(t) => t,
-            None if cur_is_idle => idle.clone(),
-            // A blocked or dead task cannot continue; a woken one (Ready,
-            // already queued) would have been popped above.
-            None => idle.clone(),
+        match handed {
+            Some(t) if q.len() == 0 && !t.on_cpu.load(Ordering::Acquire) => t,
+            other => {
+                other.into_iter().for_each(|t| q.push(t));
+                // (A blocked or dead task cannot continue; a woken one is
+                // Ready and in the queue.)
+                q.pop(cur).unwrap_or_else(|| idle.clone())
+            }
         }
     };
     let queued = QUEUED.load(Ordering::Relaxed);
-    if owed && queued > 0 {
+    if was_handed && queued > 0 {
         percpu::wake_idle(cpu.index, queued);
     }
 
@@ -471,6 +476,8 @@ pub fn schedule() {
     let next_rsp = unsafe { *next.rsp.get() };
 
     if cur_is_idle {
+        // (It may come from the interrupt that ended the sleep.)
+        percpu::set_idling(cpu.index, false);
         crate::hal::apic::busy_tick();
     }
     // Address space, user kernel stack, FS/GS bases, FPU registers.
