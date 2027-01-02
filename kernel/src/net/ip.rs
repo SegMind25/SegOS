@@ -516,7 +516,7 @@ pub mod tests {
         }
         let next = |x: u32| x.wrapping_mul(1_103_515_245).wrapping_add(12345);
         let r = RANDOM
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |x| Some(next(x)))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |x| Some(next(x)))
             .unwrap_or(0);
         let r = (r >> 8) % 1000;
         if r < lose {

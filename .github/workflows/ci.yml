@@ -24,6 +24,8 @@ jobs:
           cargo test -q -p seglinux-init -p segdesk
           cargo clippy -p segboot -p seglinux-boot --target x86_64-unknown-uefi -- -D warnings
           cargo clippy -p segkernel --target x86_64-unknown-none -- -D warnings
+          cargo clippy -p segkernel --features ktest --target x86_64-unknown-none -- -D warnings
+          cargo clippy -p segkernel --features gpu-model --target x86_64-unknown-none -- -D warnings
 
   # What each of them does is independent of the others: side by side.
   ubuntu:
